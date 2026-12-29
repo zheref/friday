@@ -53,6 +53,8 @@ function useEditorMode(): [EditorMode, (m: EditorMode) => void] {
 
 interface EditorProps {
   value: string;
+  /** A checkbox ticked in the preview (defaults to onChange): lets a caller tell it from typing. */
+  onToggleTask?: (next: string) => void;
   onChange: (v: string) => void;
   placeholder?: string;
   label?: string;
@@ -63,7 +65,7 @@ interface EditorProps {
 }
 
 /** Markdown editor: Write / Split / Preview, a quiet formatting toolbar, and shortcuts. */
-export function MarkdownEditor({ value: raw, onChange, placeholder, label, minHeight = "min-h-64", autoFocus, onBlur, onKeyDown }: EditorProps) {
+export function MarkdownEditor({ value: raw, onChange, onToggleTask, placeholder, label, minHeight = "min-h-64", autoFocus, onBlur, onKeyDown }: EditorProps) {
   // Work on the text as the textarea holds it (LF only): its selection offsets count in it.
   const value = useMemo(() => editorText(raw), [raw]);
   const [mode, setMode] = useEditorMode();
@@ -182,7 +184,7 @@ export function MarkdownEditor({ value: raw, onChange, placeholder, label, minHe
         {showPreview && (
           <div className={`${minHeight} max-h-[70vh] overflow-y-auto px-4 py-3`} tabIndex={mode === "preview" ? 0 : -1} onKeyDown={mode === "preview" ? onKeyDown : undefined}>
             {value.trim() ? (
-              <MarkdownView source={value} onToggleTask={onChange} />
+              <MarkdownView source={value} onToggleTask={onToggleTask ?? onChange} />
             ) : (
               <p className="text-sm text-muted">Nothing to preview.</p>
             )}

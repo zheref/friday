@@ -28,18 +28,29 @@ export function fold(s: string): string {
 }
 
 // Folded long texts (document bodies), so each keystroke doesn't re-fold every document. Keyed by
-// the text itself: rebuilt document objects (after any edit) still hit the cache. Bounded.
+// the text itself: rebuilt document objects (after any edit) still hit the cache. An LRU (Map
+// order, refreshed on every hit) whose room grows with the set being searched: a ranking pass
+// walks every document in the same order, so a fixed cap below the document count would make
+// each miss evict the next document needed — every keystroke re-folding everything. With room
+// for twice the documents, every live body stays; stale texts (from edits) age out first.
 const foldCache = new Map<string, string>();
-const FOLD_CACHE_MAX = 4_000;
+const FOLD_CACHE_MIN = 4_000;
+let foldCacheMax = FOLD_CACHE_MIN;
+/** Folds computed (cache misses) since start: lets tests prove warm searches re-fold nothing. */
+export const foldStats = { misses: 0 };
 
 function foldCached(s: string): string {
   if (s.length < 256) return fold(s);
   let f = foldCache.get(s);
-  if (f === undefined) {
-    if (foldCache.size >= FOLD_CACHE_MAX) foldCache.clear();
-    f = fold(s);
+  if (f !== undefined) {
+    foldCache.delete(s); // refresh: most recently used last
     foldCache.set(s, f);
+    return f;
   }
+  foldStats.misses++;
+  f = fold(s);
+  while (foldCache.size >= foldCacheMax) foldCache.delete(foldCache.keys().next().value!);
+  foldCache.set(s, f);
   return f;
 }
 
@@ -217,6 +228,7 @@ export function searchDocs(docs: SearchDoc[], query: string, opts: SearchOptions
 export function rankDocs(docs: SearchDoc[], query: string, opts: Omit<SearchOptions, "limit"> = {}): SearchHit[] {
   const tokens = tokenize(query);
   if (!tokens.length) return [];
+  foldCacheMax = Math.max(FOLD_CACHE_MIN, 2 * docs.length);
   const hits: SearchHit[] = [];
   for (const doc of docs) {
     if (opts.types && !opts.types.includes(doc.type)) continue;

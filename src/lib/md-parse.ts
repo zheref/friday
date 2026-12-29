@@ -174,13 +174,38 @@ function parseLinkDest(s: string, open: number): { url: string; end: number } | 
   return { url: url.replace(/\\(.)/g, "$1"), end: j + 1 };
 }
 
-const BARE_URL = /^https?:\/\/[^\s<>"'`]+/i;
+const MAX_BARE_URL = 2050;
+const URL_STOP = new Set(["<", ">", '"', "'", "`"]);
+const URL_TAIL_PUNCT = new Set([".", ",", ";", ":", "!", "?", "*", "_", "~"]);
 
-function trimUrlTail(url: string): string {
-  let u = url.replace(/[.,;:!?*_~]+$/, "");
-  // Drop an unbalanced trailing ")" — "(see https://x.y/z)" shouldn't take the paren.
-  while (u.endsWith(")") && (u.match(/\(/g)?.length ?? 0) < (u.match(/\)/g)?.length ?? 0)) u = u.slice(0, -1);
-  return u;
+/**
+ * The bare http(s) URL starting at s[i] (at most MAX_BARE_URL chars, up to a blank or one of
+ * <>"'`), its tail trimmed, or null. One forward and one backward pass: linear. (The regexes it
+ * replaces retried a trailing-punctuation run from every char, and recounted every paren per
+ * unbalanced ")" — quadratic in the URL's length.)
+ */
+export function scanBareUrl(s: string, i: number): string | null {
+  const head = s.slice(i, i + 8).toLowerCase();
+  const n = head.startsWith("https://") ? 8 : head.startsWith("http://") ? 7 : 0;
+  if (!n) return null;
+  const limit = Math.min(s.length, i + MAX_BARE_URL);
+  let e = i + n;
+  while (e < limit && !URL_STOP.has(s[e]) && !/\s/.test(s[e])) e++;
+  if (e === i + n) return null; // nothing after the scheme
+  // Trailing punctuation never belongs to the URL ("see https://x.y.").
+  while (e > i + n && URL_TAIL_PUNCT.has(s[e - 1])) e--;
+  // Drop unbalanced trailing ")" — "(see https://x.y/z)" shouldn't take the paren.
+  let open = 0;
+  let close = 0;
+  for (let k = i; k < e; k++) {
+    if (s[k] === "(") open++;
+    else if (s[k] === ")") close++;
+  }
+  while (s[e - 1] === ")" && open < close) {
+    e--;
+    close--;
+  }
+  return s.slice(i, e);
 }
 
 function parseInline(s: string, depth = 0): Inline[] {
@@ -298,9 +323,8 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
     }
 
     if ((c === "h" || c === "H") && !isAlnum(s[i - 1])) {
-      const m = BARE_URL.exec(s.slice(i, i + 2050));
-      if (m) {
-        const url = trimUrlTail(m[0]);
+      const url = scanBareUrl(s, i);
+      if (url) {
         const href = safeHref(url);
         if (href) {
           flush();

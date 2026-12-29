@@ -25,7 +25,12 @@ type SectionProps = { ctx: ProjectContext; refresh: () => void };
  * A jump from the palette or search. Acted on only once the target's OWN project context is
  * loaded (resolveDeepLink); then the item opens (or is confirmed missing) and is acknowledged.
  */
-type DeepLinkProps = { deepLink?: DeepLink | null; onOpened?: () => void };
+type DeepLinkProps = {
+  deepLink?: DeepLink | null;
+  onOpened?: () => void;
+  /** The user opened a record (or a new one) here themselves: a navigation (Navigator.record). */
+  onUserOpen?: () => void;
+};
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
 
@@ -84,10 +89,12 @@ const changes = <F extends object>(d: Draft<F>) => draftChanges(d, Object.keys(d
 
 // ---- Notes ------------------------------------------------------------------
 
-export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps & DeepLinkProps) {
+export function NotesSection({ ctx, refresh, deepLink, onOpened, onUserOpen }: SectionProps & DeepLinkProps) {
   const toast = useToast();
   const ed = useRecordEditor(ctx.notes, noteForm, EMPTY_NOTE);
   const { open, start } = ed;
+  // A pending palette lookup must not then replace the editor the user opened (Navigator).
+  const userStart = (r: Note | "new") => (onUserOpen?.(), start(r));
   const { title, body } = ed.form;
 
   useEffect(() => {
@@ -145,14 +152,14 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps 
 
   return (
     <div className="space-y-3">
-      <button className="btn" onClick={() => start("new")}>
+      <button className="btn" onClick={() => userStart("new")}>
         + New note
       </button>
       {!ctx.notes.length && <Empty>Notes hold the project’s working memory — research, meeting notes, scratch.</Empty>}
       {ctx.notes.map((n) => (
         <button
           key={n.id}
-          onClick={() => start(n)}
+          onClick={() => userStart(n)}
           className="block w-full rounded-lg border border-line bg-surface/60 px-4 py-3 text-left transition-colors hover:border-line-strong"
         >
           <div className="flex items-baseline justify-between gap-3">
@@ -174,10 +181,11 @@ const noteForm = (n: Note) => ({ title: n.title, body: n.body });
 const EMPTY_DECISION = { title: "", status: "accepted" as Decision["status"], context: "", decision: "", consequences: "" };
 const decisionForm = (d: Decision) => ({ title: d.title, status: d.status, context: d.context, decision: d.decision, consequences: d.consequences });
 
-export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionProps & DeepLinkProps) {
+export function DecisionsSection({ ctx, refresh, deepLink, onOpened, onUserOpen }: SectionProps & DeepLinkProps) {
   const toast = useToast();
   const ed = useRecordEditor(ctx.decisions, decisionForm, EMPTY_DECISION);
   const { open, start, form } = ed;
+  const userStart = (r: Decision | "new") => (onUserOpen?.(), start(r));
 
   useEffect(() => {
     const d = resolveDeepLink<Decision>(deepLink ?? null, ctx.project.id, "decision");
@@ -244,7 +252,7 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionPr
 
   return (
     <div className="space-y-3">
-      <button className="btn" onClick={() => start("new")}>
+      <button className="btn" onClick={() => userStart("new")}>
         + Log decision
       </button>
       {!ctx.decisions.length && <Empty>A decisions log keeps the “why” — so you and your agents don’t relitigate it.</Empty>}
@@ -256,7 +264,7 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionPr
                 d.status === "accepted" ? "bg-cyan" : d.status === "proposed" ? "bg-amber" : "bg-line-strong"
               }`}
             />
-            <button onClick={() => start(d)} className="block w-full rounded-lg border border-line bg-surface/60 px-4 py-3 text-left hover:border-line-strong">
+            <button onClick={() => userStart(d)} className="block w-full rounded-lg border border-line bg-surface/60 px-4 py-3 text-left hover:border-line-strong">
               <div className="flex items-baseline justify-between gap-3">
                 <span className={`font-medium ${d.status === "superseded" || d.status === "rejected" ? "text-muted line-through" : ""}`}>{d.title}</span>
                 <span className="font-mono text-[11px] text-muted">

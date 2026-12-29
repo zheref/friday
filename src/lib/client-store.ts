@@ -137,6 +137,14 @@ interface OverviewState {
 export type OverviewChange = "edit" | "toggle";
 
 /**
+ * What an overview editor's save is. Text the user typed, or anything done to a restored failed
+ * draft (that text IS their writing), is an "edit". A draft changed only by ticking checkboxes
+ * in the editor's preview was built on the shown (possibly server's, older) text: a "toggle",
+ * which never replaces a kept failed draft.
+ */
+export const editorChange = (typed: boolean, restoring: boolean): OverviewChange => (typed || restoring ? "edit" : "toggle");
+
+/**
  * Overview (project description) saves, kept PER PROJECT at the workspace level so they survive
  * the overview component unmounting (switching views, switching projects) and remounting.
  *
@@ -307,7 +315,7 @@ export function isNavigation(patch: Record<string, string | null>): boolean {
 
 /**
  * The workspace's navigation generation, with the rules for what moves the user in one place:
- * a URL update (unless query-only), a tab switch, and an async lookup that will navigate when it
+ * a URL update (unless query-only), a tab switch, a record opened by hand, and an async lookup that will navigate when it
  * lands (a search jump). A lookup acts only if nothing moved the user since it started.
  */
 export class Navigator {
@@ -317,6 +325,10 @@ export class Navigator {
   }
   /** Switching the project's tab (Tasks, Notes, Decisions…) moves the user too. */
   tab() {
+    this.gen.next();
+  }
+  /** Opening a note or decision (or a new one) by hand moves the user too, even on the same tab. */
+  record() {
     this.gen.next();
   }
   lookup(): number {

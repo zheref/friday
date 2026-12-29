@@ -12,6 +12,8 @@ import {
   type IndexState,
   contextFailure,
   Navigator,
+  editorChange,
+  type OverviewChange,
   OverviewSaves,
   ProjectLoads,
   projectTaskList,
@@ -403,6 +405,7 @@ function WorkspaceInner() {
     [nav, loadCtx, toast, navGen],
   );
   const clearDeepLink = useCallback(() => setDeepLink(null), []);
+  const userOpenedRecord = useCallback(() => navGen.record(), [navGen]);
 
   const actions = useMemo<PaletteAction[]>(
     () => [
@@ -805,7 +808,7 @@ function WorkspaceInner() {
                 key={`desc-${ctx.project.id}`}
                 shown={overviews.current!.shown(ctx.project)}
                 failed={overviews.current!.failedDraft(ctx.project.id)}
-                onSave={(description) => void overviews.current!.push(ctx.project, description, "edit")}
+                onSave={(description, change) => void overviews.current!.push(ctx.project, description, change)}
                 onToggle={(description) => void overviews.current!.push(ctx.project, description, "toggle")}
                 onRetry={() => void overviews.current!.retry(ctx.project)}
                 onDiscard={() => overviews.current!.discard(ctx.project.id)}
@@ -899,8 +902,8 @@ function WorkspaceInner() {
                     )}
                   </div>
                 )}
-                {tab === "notes" && <NotesSection ctx={ctx} refresh={refresh} deepLink={deepLink} onOpened={clearDeepLink} />}
-                {tab === "decisions" && <DecisionsSection ctx={ctx} refresh={refresh} deepLink={deepLink} onOpened={clearDeepLink} />}
+                {tab === "notes" && <NotesSection ctx={ctx} refresh={refresh} deepLink={deepLink} onOpened={clearDeepLink} onUserOpen={userOpenedRecord} />}
+                {tab === "decisions" && <DecisionsSection ctx={ctx} refresh={refresh} deepLink={deepLink} onOpened={clearDeepLink} onUserOpen={userOpenedRecord} />}
                 {tab === "links" && <LinksSection ctx={ctx} refresh={refresh} projects={projects ?? []} onOpen={select} />}
                 {tab === "files" && <FilesSection ctx={ctx} refresh={refresh} />}
               </div>
@@ -1059,8 +1062,8 @@ function ProjectDescription({
   shown: string;
   /** The user's text from a save that failed (kept so it is never lost), or null. */
   failed: string | null;
-  /** Text written in the editor. */
-  onSave: (v: string) => void;
+  /** The editor's text, and whether it was typed ("edit") or only preview-ticked ("toggle"). */
+  onSave: (v: string, change: OverviewChange) => void;
   /** A checkbox ticked in the rendered overview. */
   onToggle: (v: string) => void;
   onRetry: () => void;
@@ -1077,8 +1080,15 @@ function ProjectDescription({
     if (editing) dispatch({ t: "rebase", incoming: { text: shown } });
   }, [shown, editing]);
   const value = d.value.text;
-  const setValue = (text: string) => dispatch({ t: "edit", patch: { text } });
+  // Whether the user typed, vs only ticked checkboxes in the editor's preview (editorChange).
+  const typed = useRef(false);
+  const setValue = (text: string) => {
+    typed.current = true;
+    dispatch({ t: "edit", patch: { text } });
+  };
+  const tickInPreview = (text: string) => dispatch({ t: "edit", patch: { text } });
   const open = (restore?: string) => {
+    typed.current = false;
     dispatch({ t: "open", base: { text: shown } });
     if (restore !== undefined) dispatch({ t: "edit", patch: { text: restore } });
     setRestoring(restore !== undefined);
@@ -1089,7 +1099,7 @@ function ProjectDescription({
     const { text } = draftChanges(d, ["text"]);
     setEditing(false);
     if (restoring) onDiscard();
-    if (text !== undefined) onSave(text);
+    if (text !== undefined) onSave(text, editorChange(typed.current, restoring));
   };
   const cancel = () => setEditing(false);
   if (editing) {
@@ -1105,6 +1115,7 @@ function ProjectDescription({
           minHeight="min-h-28"
           value={value}
           onChange={setValue}
+          onToggleTask={tickInPreview}
           placeholder="Project overview (Markdown) — goals, constraints, where things live…"
           onKeyDown={(e) => {
             if (e.key === "Escape") (e.stopPropagation(), cancel());
