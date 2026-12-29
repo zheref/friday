@@ -1,30 +1,30 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { ownerLabel } from "@/lib/assignments";
-import { type BoardColumn, KeyedSerialQueue, OptimisticTasks, replaceTask, type TaskPatch } from "@/lib/board";
+import { type BoardColumn, KeyedSerialQueue, type TaskPatch } from "@/lib/board";
 import { announceLocked, api, clearLocalApiCaches, copyText, onLockedElsewhere } from "@/lib/client";
+import {
+  EMPTY_INDEX_STATE,
+  type IndexPart,
+  type IndexState,
+  overviewCommit,
+  overviewEditor,
+  OverviewSaves,
+  ProjectLoads,
+  settlePart,
+  startRound,
+  summarize,
+  TaskStore,
+} from "@/lib/client-store";
 import { deadlineBucket, localYmd } from "@/lib/dates";
 import { activeFilterCount, filterTasks, filtersFromParams, filtersToParams, isFinished, type TaskFilters, withFinished } from "@/lib/filters";
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
+import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
-import {
-  CoalescingSaver,
-  cursorIndex,
-  type DeepLink,
-  EMPTY_INDEX,
-  filterKey,
-  freshest,
-  indexComplete,
-  type IndexPart,
-  Latest,
-  mergeIndex,
-  moveCursor,
-  tasksReady,
-  type WorkspaceIndex,
-} from "@/lib/workspace-state";
+import { cursorIndex, type DeepLink, filterKey, moveCursor } from "@/lib/workspace-state";
 
 import { Board } from "./Board";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
@@ -95,18 +95,22 @@ function WorkspaceInner() {
   );
 
   // ---- data -----------------------------------------------------------------------
+  //
+  // Server data is stored only as it arrived (ctxState, index) — never with optimistic edits
+  // mixed in. The TaskStore keeps the newest server copy of every task (by updatedAt) plus the
+  // patches in flight; views render store.view(task). See lib/client-store.ts.
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [ctx, setCtx] = useState<ProjectContext | null>(null);
-  const [index, setIndex] = useState<WorkspaceIndex>(EMPTY_INDEX);
-  const [indexLoading, setIndexLoading] = useState(false);
+  const [ctxState, setCtx] = useState<ProjectContext | null>(null);
+  const [index, setIndex] = useState<IndexState>(EMPTY_INDEX_STATE);
   const [indexRev, setIndexRev] = useState(0);
   const [tab, setTab] = useState<Tab>("tasks");
   const [deepLink, setDeepLink] = useState<DeepLink | null>(null);
   // The keyboard cursor follows a TASK (by id), not a row number, across list changes.
   const [cursorId, setCursorId] = useState<string | null>(null);
-  const optimistic = useRef(new OptimisticTasks()).current;
+  const [storeRev, bump] = useReducer((x: number) => x + 1, 0);
+  const store = useRef(new TaskStore()).current;
   const patchQueue = useRef(new KeyedSerialQueue()).current;
-  const ctxLoads = useRef(new Latest()).current;
+  const indexRound = useRef(0);
   const [offline, setOffline] = useState(false);
   const [help, setHelp] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -117,6 +121,13 @@ function WorkspaceInner() {
   const newTaskRef = useRef<HTMLInputElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   const today = localYmd();
+
+  // The selection RIGHT NOW, for async callbacks that outlive the render that created them.
+  const selectedRef = useRef(selectedId);
+  selectedRef.current = selectedId;
+  const ctxLoads = useRef(new ProjectLoads(() => selectedRef.current)).current;
+  // Only ever render the context of the selected project.
+  const ctx = ctxState && ctxState.project.id === selectedId ? ctxState : null;
 
   const select = useCallback(
     (id: string | null) => {
@@ -139,46 +150,45 @@ function WorkspaceInner() {
     }
   }, []);
 
+  /**
+   * Load the context of the CURRENTLY selected project (read at call time, so a callback from
+   * an old project's save refreshes the project on screen, never the old one). Its answer is
+   * applied only if it's still the latest load and the project is still selected.
+   */
   const loadCtx = useCallback(async () => {
-    // A ticket per load: an answer for a project no longer selected, or one overtaken by a later
-    // refresh, is dropped instead of overwriting newer data.
-    const ticket = ctxLoads.take();
-    if (!selectedId) return setCtx(null);
+    const ticket = ctxLoads.start();
+    if (!ticket.projectId) return setCtx(null);
     try {
-      const next = await api.project(selectedId);
-      if (!ctxLoads.isCurrent(ticket)) return;
-      // Replay patches still in flight, so a refresh never undoes a pending move on screen.
-      setCtx({ ...next, tasks: optimistic.overlayAll(next.tasks) });
+      const next = await api.project(ticket.projectId);
+      if (!ctxLoads.accept(ticket)) return;
+      store.ingest(next.tasks);
+      setCtx(next);
     } catch (e) {
-      if (!ctxLoads.isCurrent(ticket)) return;
+      if (!ctxLoads.accept(ticket)) return;
       setCtx(null);
       if ((e as { status?: number }).status === 404) nav({ p: null, task: null });
     }
-  }, [selectedId, nav, ctxLoads, optimistic]);
+  }, [nav, ctxLoads, store]);
 
   // The cross-project index (Deadlines, Assignments, Search, palette) loads only when needed.
+  // Each part is published the moment IT settles: a slow or failed /links never holds back the
+  // tasks the Deadlines and Assignments views need.
   const wantIndex = palette || view !== "project";
-  // Four independent loads: a failed /links must not hold back the tasks Deadlines and
-  // Assignments need. Failures are tracked (and retried on reconnect or by the user).
   useEffect(() => {
     if (!wantIndex) return;
-    let live = true;
-    setIndexLoading(true);
-    const loads: Record<IndexPart, Promise<unknown[]>> = { tasks: api.tasks(), notes: api.notes(), decisions: api.decisions(), links: api.links() };
-    const parts = Object.keys(loads) as IndexPart[];
-    Promise.allSettled(parts.map((k) => loads[k])).then((settled) => {
-      if (!live) return;
-      const results = Object.fromEntries(parts.map((k, i) => [k, settled[i]])) as Record<IndexPart, PromiseSettledResult<unknown[]>>;
-      setIndex((prev) => {
-        const next = mergeIndex(prev, results);
-        return next.tasks ? { ...next, tasks: optimistic.overlayAll(next.tasks) } : next;
-      });
-      setIndexLoading(false);
-    });
-    return () => {
-      live = false;
-    };
-  }, [wantIndex, indexRev, optimistic]);
+    const round = ++indexRound.current;
+    setIndex((prev) => startRound(prev, round));
+    const loads: Record<IndexPart, () => Promise<unknown[]>> = { tasks: api.tasks, notes: api.notes, decisions: api.decisions, links: api.links };
+    for (const part of Object.keys(loads) as IndexPart[]) {
+      loads[part]().then(
+        (value) => {
+          if (part === "tasks") store.ingest(value as Task[]);
+          setIndex((prev) => settlePart(prev, round, part, { ok: true, value }));
+        },
+        () => setIndex((prev) => settlePart(prev, round, part, { ok: false })),
+      );
+    }
+  }, [wantIndex, indexRev, store]);
   const retryIndex = useCallback(() => setIndexRev((r) => r + 1), []);
 
   const refresh = useCallback(() => {
@@ -187,6 +197,23 @@ function WorkspaceInner() {
     setIndexRev((r) => r + 1);
   }, [loadProjects, loadCtx]);
 
+  // Overview saves live here, per project, so they survive the overview unmounting.
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const overviews = useRef<OverviewSaves | null>(null);
+  overviews.current ??= new OverviewSaves(
+    async (projectId, description) => {
+      const saved = await api.updateProject(projectId, { description });
+      refreshRef.current(); // refreshes whatever is selected NOW
+      return saved;
+    },
+    (_id, e) => toastRef.current(`Couldn’t save the overview — ${(e as Error).message}`, "error"),
+  );
+
+  useEffect(() => store.subscribe(bump), [store]);
+  useEffect(() => overviews.current!.subscribe(bump), []);
   useEffect(() => {
     loadProjects();
     api.session().then(setSession).catch(() => {});
@@ -197,7 +224,7 @@ function WorkspaceInner() {
     () =>
       onLockedElsewhere(() => {
         setCtx(null);
-        setIndex(EMPTY_INDEX);
+        setIndex(EMPTY_INDEX_STATE);
         setProjects(null);
         const here = `${window.location.pathname}${window.location.search}`;
         window.location.replace(`/unlock?next=${encodeURIComponent(here)}`);
@@ -205,8 +232,8 @@ function WorkspaceInner() {
     [],
   );
   useEffect(() => {
-    loadCtx();
-  }, [loadCtx]);
+    void loadCtx();
+  }, [selectedId, loadCtx]);
   useEffect(() => {
     // Auto-select the first project on first load.
     if (!selectedId && projects?.length) nav({ p: projects[0].id });
@@ -224,58 +251,54 @@ function WorkspaceInner() {
 
   // ---- optimistic task updates -------------------------------------------------------
   /**
-   * Show the change at once everywhere the task appears, then persist it. A task's PATCHes go
-   * out one at a time, in order; the ledger (lib/board.ts) keeps what's shown = last server copy
-   * + every patch still pending, so overlapping edits, failures and refreshes compose correctly.
+   * Show the change at once (store.begin), persist it, then confirm or drop it. A task's
+   * PATCHes go out one at a time, in order. Resolves false (after a toast) if it failed.
    */
   const patchTask = useCallback(
     (task: Task, patch: TaskPatch): Promise<boolean> => {
-      const show = (t: Task | null) => {
-        if (!t) return;
-        setCtx((c) => c && { ...c, tasks: replaceTask(c.tasks, t) });
-        setIndex((w) => (w.tasks ? { ...w, tasks: replaceTask(w.tasks, t) } : w));
-      };
-      const { seq, display } = optimistic.begin(task, patch);
-      show(display);
+      const seq = store.begin(task, patch);
       return patchQueue.run(task.id, async () => {
         try {
-          const saved = await api.updateTask(task.id, patch);
-          show(optimistic.succeed(task.id, seq, saved));
+          store.succeed(task.id, seq, await api.updateTask(task.id, patch));
           return true;
         } catch (e) {
-          show(optimistic.fail(task.id, seq));
+          store.fail(task.id, seq);
           toast(`Couldn’t update “${task.title}” — ${(e as Error).message}. Change undone.`, "error");
           return false;
         }
       });
     },
-    [toast, optimistic, patchQueue],
+    [toast, store, patchQueue],
   );
   const moveTask = useCallback((t: Task, to: BoardColumn) => void patchTask(t, { status: to }), [patchTask]);
 
   // ---- derived ------------------------------------------------------------------------
-  const allTasks = useMemo(() => index.tasks ?? [], [index.tasks]);
-  const projectTasks = useMemo(() => ctx?.tasks ?? [], [ctx]);
+  const indexTasks = index.data.tasks as Task[] | null;
+  // storeRev is in the deps on purpose: re-derive whenever the task store changes.
+  const allTasks = useMemo(() => (indexTasks ?? []).map(store.view), [indexTasks, store, storeRev]);
+  const projectTasks = useMemo(() => (ctx?.tasks ?? []).map(store.view), [ctx, store, storeRev]);
   const visibleTasks = useMemo(
     () => (board ? filterTasks(projectTasks, { ...filters, status: [], done: true }, today) : filterTasks(projectTasks, filters, today)),
     [projectTasks, filters, board, today],
   );
   const cursor = cursorIndex(visibleTasks, cursorId);
-  const owner = useMemo(() => ownerLabel(index.tasks ?? projectTasks), [index.tasks, projectTasks]);
-  // The project context and the cross-project index are loaded separately; show whichever copy
-  // of the task is NEWER (an agent may have changed it since the context loaded).
-  const openTaskObj = freshest(ctx?.tasks.find((t) => t.id === openTaskId), index.tasks?.find((t) => t.id === openTaskId));
+  const owner = useMemo(() => ownerLabel(indexTasks ? allTasks : projectTasks), [indexTasks, allTasks, projectTasks]);
+  // The panel edits against the newest SERVER copy (from either list, whichever is newer): its
+  // draft never rebases onto an optimistic copy, so a failed save leaves the draft intact.
+  const openRaw = ctx?.tasks.find((t) => t.id === openTaskId) ?? indexTasks?.find((t) => t.id === openTaskId);
+  const openTaskObj = openRaw ? store.confirmedCopy(openRaw) : null;
+  const indexSummary = summarize(index);
   const overdue = useMemo(() => allTasks.filter((t) => !isFinished(t.status) && deadlineBucket(t.deadline, today) === "overdue").length, [allTasks, today]);
   const docs = useMemo<SearchDoc[]>(
     () =>
       buildSearchDocs({
         projects: projects ?? [],
-        tasks: index.tasks ?? undefined,
-        notes: index.notes ?? undefined,
-        decisions: index.decisions ?? undefined,
-        links: index.links ?? undefined,
+        tasks: indexTasks ? allTasks : undefined,
+        notes: (index.data.notes as Note[] | null) ?? undefined,
+        decisions: (index.data.decisions as Decision[] | null) ?? undefined,
+        links: (index.data.links as ProjectLink[] | null) ?? undefined,
       }),
-    [projects, index],
+    [projects, index, indexTasks, allTasks],
   );
 
   const copyProject = useCallback(async () => {
@@ -322,24 +345,27 @@ function WorkspaceInner() {
         setTab("tasks");
         nav({ view: null, p: doc.projectId, task: doc.id });
       } else if (doc.type === "note" || doc.type === "decision") {
-        setTab(doc.type === "note" ? "notes" : "decisions");
-        // The target lives in doc.projectId: the section waits for THAT context to load.
-        setDeepLink({ kind: doc.type, id: doc.id, projectId: doc.projectId });
-        nav({ view: null, p: doc.projectId, task: null });
+        // Fetch the record itself: the search index or the loaded context may hold an older
+        // copy (or none, for a note an agent just created). The section opens THIS copy once
+        // its project's context is on screen.
+        const kind = doc.type;
+        (kind === "note" ? api.note(doc.id) : api.decision(doc.id)).then(
+          (item: Note | Decision) => {
+            setTab(kind === "note" ? "notes" : "decisions");
+            setDeepLink({ kind, item, projectId: item.projectId });
+            if (item.projectId === selectedRef.current) void loadCtx();
+            nav({ view: null, p: item.projectId, task: null });
+          },
+          (e: { status?: number; message?: string }) => toast(e.status === 404 ? "That item no longer exists" : `Couldn’t open it — ${e.message}`, "error"),
+        );
       } else {
         setTab("links");
         nav({ view: null, p: doc.projectId, task: null });
       }
     },
-    [nav],
+    [nav, loadCtx, toast],
   );
-  const clearDeepLink = useCallback(
-    (missing: boolean) => {
-      setDeepLink(null);
-      if (missing) toast("That item no longer exists", "error");
-    },
-    [toast],
-  );
+  const clearDeepLink = useCallback(() => setDeepLink(null), []);
 
   const actions = useMemo<PaletteAction[]>(
     () => [
@@ -496,7 +522,7 @@ function WorkspaceInner() {
     }
     announceLocked();
     setCtx(null);
-    setIndex(EMPTY_INDEX);
+    setIndex(EMPTY_INDEX_STATE);
     setProjects(null);
     window.location.assign("/unlock");
   }
@@ -643,20 +669,18 @@ function WorkspaceInner() {
             </header>
             <section className="flex-1 overflow-y-auto px-8 py-6">
               <div className="max-w-4xl space-y-5">
-                {index.failed.length > 0 && !indexLoading && (tasksReady(index) || view === "search") && (
-                  <IndexError partial offline={offline} onRetry={retryIndex} />
-                )}
+                {indexSummary === "partial" && (indexTasks || view === "search") && <IndexError partial offline={offline} onRetry={retryIndex} />}
                 {view === "search" ? (
                   <SearchView
-                    // Whatever has loaded is searchable; after a failed round, at least the projects are.
-                    docs={index.tasks || index.notes || index.decisions || index.links || (!indexLoading && index.failed.length) ? docs : null}
+                    // Whatever has loaded is searchable; once the round has settled, at least the projects are.
+                    docs={indexSummary !== "loading" || Object.values(index.data).some(Boolean) ? docs : null}
                     q={searchQ}
                     types={searchTypes}
                     onChange={(s, types) => nav({ s: s.trim() ? s : null, types: types.length ? types.join(",") : null })}
                     onPick={pick}
                   />
-                ) : !tasksReady(index) ? (
-                  index.failed.includes("tasks") && !indexLoading ? (
+                ) : !indexTasks ? (
+                  index.status.tasks === "failed" ? (
                     <IndexError offline={offline} onRetry={retryIndex} />
                   ) : (
                     <Empty>{offline ? "Offline — reconnect to load your workspace." : "Loading…"}</Empty>
@@ -731,7 +755,11 @@ function WorkspaceInner() {
                 </a>
               </div>
 
-              <ProjectDescription key={`desc-${ctx.project.id}`} project={ctx.project} onSave={(description) => patchProject({ description })} />
+              <ProjectDescription
+                key={`desc-${ctx.project.id}`}
+                shown={overviews.current!.shown(ctx.project)}
+                onSave={(description) => void overviews.current!.push(ctx.project, description)}
+              />
 
               <div className="mt-4 flex gap-1" role="tablist">
                 {TABS.map((t, i) => {
@@ -833,6 +861,7 @@ function WorkspaceInner() {
 
       {openTaskObj && (
         <TaskPanel
+          shownStatus={store.view(openTaskObj).status}
           key={openTaskObj.id}
           task={openTaskObj}
           attachments={ctx && ctx.project.id === openTaskObj.projectId ? ctx.attachments.filter((a) => a.taskId === openTaskObj.id) : null}
@@ -846,7 +875,8 @@ function WorkspaceInner() {
         <CommandPalette
           onClose={() => setPalette(false)}
           docs={docs}
-          indexing={!indexComplete(index)}
+          index={indexSummary}
+          onRetry={retryIndex}
           actions={actions}
           onPick={pick}
           onSeeAll={(s) => nav({ view: "search", s, task: null })}
@@ -951,36 +981,23 @@ function TaskRow({ task, active, onOpen, onToggle }: { task: Task; active: boole
   );
 }
 
-function ProjectDescription({ project, onSave }: { project: Project; onSave: (v: string) => Promise<boolean> }) {
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(project.description);
-  // What the overview SHOWS: ticking a checkbox updates it at once, and saves coalesce (one in
-  // flight, the newest queued), each sending the whole current text — so two quick ticks can't
-  // each compute a document from the stale description and undo one another.
-  const [shown, setShown] = useState(project.description);
-  const onSaveRef = useRef(onSave);
-  onSaveRef.current = onSave;
-  const saver = useRef<CoalescingSaver<string> | null>(null);
-  saver.current ??= new CoalescingSaver(project.description, (v) => onSaveRef.current(v), (confirmed) => setShown(confirmed));
-  useEffect(() => {
-    // A refresh while saves are pending would show an intermediate value; wait for them.
-    if (saver.current!.busy) return;
-    saver.current!.reset(project.description);
-    setShown(project.description);
-    setValue(project.description);
-  }, [project.description]);
-  const toggle = useCallback((next: string) => {
-    setShown(next);
-    void saver.current!.push(next);
-  }, []);
+/**
+ * The overview. `shown` and the saves live at the workspace level (OverviewSaves), so they
+ * survive this component unmounting. The editor's draft is the user's alone: it starts from
+ * what's shown when Edit is opened and nothing (a refresh, a finished save) replaces it.
+ */
+function ProjectDescription({ shown, onSave }: { shown: string; onSave: (v: string) => void }) {
+  const [ed, dispatch] = useReducer(overviewEditor, { editing: false, value: shown });
+  const { editing, value } = ed;
+  const setValue = (v: string) => dispatch({ t: "type", value: v });
+  const open = () => dispatch({ t: "open", shown });
+  const toggle = onSave;
   const commit = () => {
-    setEditing(false);
-    if (value !== shown) {
-      setShown(value);
-      void saver.current!.push(value);
-    }
+    const v = overviewCommit(ed, shown);
+    dispatch({ t: "close" });
+    if (v !== null) onSave(v);
   };
-  const cancel = () => (setValue(shown), setEditing(false));
+  const cancel = () => dispatch({ t: "close" });
   if (editing) {
     return (
       <div
@@ -1021,12 +1038,12 @@ function ProjectDescription({ project, onSave }: { project: Project; onSave: (v:
           <MarkdownView source={shown} className="text-[13px]" onToggleTask={toggle} />
         </div>
       ) : (
-        <button onClick={() => setEditing(true)} className="text-sm text-muted hover:text-ink">
+        <button onClick={open} className="text-sm text-muted hover:text-ink">
           + Add an overview…
         </button>
       )}
       {shown && (
-        <button onClick={() => (setValue(shown), setEditing(true))} className="btn-ghost absolute right-0 top-0 py-0.5 text-[11px] opacity-0 group-hover:opacity-100 focus:opacity-100">
+        <button onClick={open} className="btn-ghost absolute right-0 top-0 py-0.5 text-[11px] opacity-0 group-hover:opacity-100 focus:opacity-100">
           Edit
         </button>
       )}

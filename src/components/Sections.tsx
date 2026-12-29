@@ -13,7 +13,7 @@ import {
   type ProjectContext,
 } from "@/lib/storage/types";
 
-import { type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
+import { changedFields, type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
 
 import { MarkdownEditor } from "./Markdown";
 import { Empty, useToast } from "./ui";
@@ -23,7 +23,7 @@ type SectionProps = { ctx: ProjectContext; refresh: () => void };
  * A jump from the palette or search. Acted on only once the target's OWN project context is
  * loaded (resolveDeepLink); then the item opens (or is confirmed missing) and is acknowledged.
  */
-type DeepLinkProps = { deepLink?: DeepLink | null; onOpened?: (missing: boolean) => void };
+type DeepLinkProps = { deepLink?: DeepLink | null; onOpened?: () => void };
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
 
@@ -42,17 +42,22 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps 
   }
 
   useEffect(() => {
-    const r = resolveDeepLink(deepLink ?? null, ctx.project.id, ctx.notes, "note");
-    if (r.state === "wait") return;
-    if (r.state === "open") open(r.item);
-    onOpened?.(r.state === "missing");
-  }, [deepLink, ctx.project.id, ctx.notes, onOpened]);
+    const n = resolveDeepLink<Note>(deepLink ?? null, ctx.project.id, "note");
+    if (!n) return;
+    open(n);
+    onOpened?.();
+  }, [deepLink, ctx.project.id, onOpened]);
 
   async function save() {
     if (!title.trim()) return toast("Title required", "error");
     try {
       if (editing === "new") await api.createNote({ projectId: ctx.project.id, title, body });
-      else if (editing) await api.updateNote(editing.id, { title, body });
+      else if (editing) {
+        // Only what changed since this editor opened: never re-send (revert) an agent's edit
+        // to the other field.
+        const patch = changedFields({ title, body }, editing);
+        if (Object.keys(patch).length) await api.updateNote(editing.id, patch);
+      }
       setEditing(null);
       refresh();
     } catch (e) {
@@ -127,17 +132,20 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionPr
   }
 
   useEffect(() => {
-    const r = resolveDeepLink(deepLink ?? null, ctx.project.id, ctx.decisions, "decision");
-    if (r.state === "wait") return;
-    if (r.state === "open") open(r.item);
-    onOpened?.(r.state === "missing");
-  }, [deepLink, ctx.project.id, ctx.decisions, onOpened]);
+    const d = resolveDeepLink<Decision>(deepLink ?? null, ctx.project.id, "decision");
+    if (!d) return;
+    open(d);
+    onOpened?.();
+  }, [deepLink, ctx.project.id, onOpened]);
 
   async function save() {
     if (!form.title.trim()) return toast("Title required", "error");
     try {
       if (editing === "new") await api.createDecision({ projectId: ctx.project.id, ...form });
-      else if (editing) await api.updateDecision(editing.id, form);
+      else if (editing) {
+        const patch = changedFields(form, editing);
+        if (Object.keys(patch).length) await api.updateDecision(editing.id, patch);
+      }
       setEditing(null);
       refresh();
     } catch (e) {

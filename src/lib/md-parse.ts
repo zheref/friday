@@ -47,6 +47,8 @@ export const MAX_TABLE_COLS = 64;
 export const MAX_TABLE_CELLS = 10_000;
 /** Blocks (paragraphs, list items, cells' parents…) per document; the rest renders as plain text. */
 export const MAX_BLOCKS = 10_000;
+/** Inline nodes (text runs, line breaks, emphasis, links…) per document; past it, plain text. */
+export const MAX_INLINES = 20_000;
 /** Paragraphs longer than this render as plain text (no inline parsing). */
 const MAX_INLINE_SOURCE = 20_000;
 /** How far ahead an opening delimiter looks for its closer. */
@@ -175,13 +177,27 @@ function trimUrlTail(url: string): string {
   return u;
 }
 
-export function parseInline(s: string, depth = 0): Inline[] {
+function parseInline(s: string, depth = 0): Inline[] {
+  const out = parseInlineNodes(s, depth);
+  budget.inlines -= out.length;
+  return out;
+}
+
+function parseInlineNodes(s: string, depth: number): Inline[] {
   const out: Inline[] = [];
+  // Out of inline budget: the whole run is one text node (whitespace, newlines included).
+  if (budget.inlines <= 0) {
+    pushText(out, s);
+    return out;
+  }
   if (depth >= MAX_INLINE_DEPTH || s.length > MAX_INLINE_SOURCE) {
-    s.split("\n").forEach((part, k) => {
-      if (k) out.push({ t: "br" });
-      pushText(out, part);
-    });
+    const parts = s.split("\n");
+    if (parts.length * 2 > budget.inlines) pushText(out, s);
+    else
+      parts.forEach((part, k) => {
+        if (k) out.push({ t: "br" });
+        pushText(out, part);
+      });
     return out;
   }
   let i = 0;
@@ -191,6 +207,11 @@ export function parseInline(s: string, depth = 0): Inline[] {
     buf = "";
   };
   while (i < s.length) {
+    // Budget spent (children deduct their own): the rest of this run is plain text.
+    if (out.length >= budget.inlines) {
+      buf += s.slice(i);
+      break;
+    }
     const c = s[i];
 
     if (c === "\\" && i + 1 < s.length) {
@@ -363,7 +384,7 @@ function startsBlock(lines: Line[], i: number): boolean {
  * 4 KB table header can otherwise ask for 100k cells, and every rendered node costs the browser.
  * Reset by parseMarkdown (parsing is synchronous, so one module-level budget is safe).
  */
-const budget = { cells: MAX_TABLE_CELLS, blocks: MAX_BLOCKS };
+const budget = { cells: MAX_TABLE_CELLS, blocks: MAX_BLOCKS, inlines: MAX_INLINES };
 
 function parseBlocks(lines: Line[], depth: number): Block[] {
   const out: Block[] = [];
@@ -538,6 +559,7 @@ export function parseMarkdown(src: string): Block[] {
   const text = src.slice(0, MAX_SOURCE).replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
   budget.cells = MAX_TABLE_CELLS;
   budget.blocks = MAX_BLOCKS;
+  budget.inlines = MAX_INLINES;
   return parseBlocks(
     text.split("\n").map((s, n) => ({ s, n })),
     0,

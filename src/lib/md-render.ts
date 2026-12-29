@@ -29,11 +29,11 @@ function inline(nodes: Inline[], key = "i"): ReactNode[] {
       case "strong":
       case "em":
       case "del":
-        return h(n.t, { key: id }, ...inline(n.c, id));
+        return h(n.t, { key: id }, inline(n.c, id));
       case "link":
         return isExternalHref(n.href)
-          ? h("a", { key: id, href: n.href, target: "_blank", rel: "noopener noreferrer nofollow" }, ...inline(n.c, id))
-          : h("a", { key: id, href: n.href }, ...inline(n.c, id));
+          ? h("a", { key: id, href: n.href, target: "_blank", rel: "noopener noreferrer nofollow" }, inline(n.c, id))
+          : h("a", { key: id, href: n.href }, inline(n.c, id));
     }
   });
 }
@@ -42,7 +42,7 @@ function listItem(item: ListItem, key: string, opts: RenderOptions): ReactNode {
   // Tight items (a single paragraph) render their text directly, without a <p>.
   if (item.checked === null) {
     const content = item.c.length === 1 && item.c[0].t === "paragraph" ? inline(item.c[0].c, key) : blocks(item.c, opts, key);
-    return h("li", { key }, ...content);
+    return h("li", { key }, content);
   }
   const box = h("input", {
     type: "checkbox",
@@ -55,7 +55,7 @@ function listItem(item: ListItem, key: string, opts: RenderOptions): ReactNode {
   const [first, ...rest] = item.c;
   const head = first?.t === "paragraph" ? inline(first.c, `${key}.l`) : [];
   const tail = first?.t === "paragraph" ? rest : item.c;
-  return h("li", { key, className: "task" }, h("label", null, box, ...head), ...blocks(tail, opts, key));
+  return h("li", { key, className: "task" }, h("label", null, box, head), blocks(tail, opts, key));
 }
 
 function blocks(nodes: Block[], opts: RenderOptions, key = "b"): ReactNode[] {
@@ -63,21 +63,21 @@ function blocks(nodes: Block[], opts: RenderOptions, key = "b"): ReactNode[] {
     const id = `${key}.${k}`;
     switch (b.t) {
       case "heading":
-        return h(HEADING_TAGS[b.level - 1], { key: id }, ...inline(b.c, id));
+        return h(HEADING_TAGS[b.level - 1], { key: id }, inline(b.c, id));
       case "paragraph":
-        return h("p", { key: id }, ...inline(b.c, id));
+        return h("p", { key: id }, inline(b.c, id));
       case "code":
         return h("pre", { key: id }, h("code", b.lang ? { "data-lang": b.lang } : null, b.v));
       case "quote":
-        return h("blockquote", { key: id }, ...blocks(b.c, opts, id));
+        return h("blockquote", { key: id }, blocks(b.c, opts, id));
       case "hr":
         return h("hr", { key: id });
       case "list": {
         const items = b.items.map((it, j) => listItem(it, `${id}.${j}`, opts));
         const cls = b.items.some((it) => it.checked !== null) ? "contains-task-list" : undefined;
         return b.ordered
-          ? h("ol", { key: id, start: b.start !== 1 ? b.start : undefined, className: cls }, ...items)
-          : h("ul", { key: id, className: cls }, ...items);
+          ? h("ol", { key: id, start: b.start !== 1 ? b.start : undefined, className: cls }, items)
+          : h("ul", { key: id, className: cls }, items);
       }
       case "table":
         return h(
@@ -86,12 +86,12 @@ function blocks(nodes: Block[], opts: RenderOptions, key = "b"): ReactNode[] {
           h(
             "table",
             null,
-            h("thead", null, h("tr", null, ...b.head.map((c, j) => h("th", { key: j, className: b.align[j] ? ALIGN_CLASS[b.align[j]!] : undefined }, ...inline(c, `${id}.h${j}`))))),
+            h("thead", null, h("tr", null, b.head.map((c, j) => h("th", { key: j, className: b.align[j] ? ALIGN_CLASS[b.align[j]!] : undefined }, inline(c, `${id}.h${j}`))))),
             h(
               "tbody",
               null,
-              ...b.rows.map((row, r) =>
-                h("tr", { key: r }, ...row.map((c, j) => h("td", { key: j, className: b.align[j] ? ALIGN_CLASS[b.align[j]!] : undefined }, ...inline(c, `${id}.${r}.${j}`)))),
+              b.rows.map((row, r) =>
+                h("tr", { key: r }, row.map((c, j) => h("td", { key: j, className: b.align[j] ? ALIGN_CLASS[b.align[j]!] : undefined }, inline(c, `${id}.${r}.${j}`)))),
               ),
             ),
           ),

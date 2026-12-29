@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { indexHint, type IndexSummary } from "@/lib/client-store";
 import { fold, highlightRuns, matchToken, type SearchDoc, searchDocs, type SearchHit, tokenize } from "@/lib/search";
 
 export interface PaletteAction {
@@ -69,15 +70,18 @@ function rankActions(actions: PaletteAction[], q: string) {
 interface Props {
   onClose: () => void;
   docs: SearchDoc[];
-  /** The full index is still loading (only projects are searchable yet). */
-  indexing: boolean;
+  /** The cross-project index: still loading, all loaded, or finished with some parts failed. */
+  index: IndexSummary;
+  /** Reload the parts that failed (shown with a "partial" index). */
+  onRetry: () => void;
   actions: PaletteAction[];
   onPick: (doc: SearchDoc) => void;
   onSeeAll: (q: string) => void;
 }
 
 /** ⌘K: jump to anything, or run an action. Arrows/Enter/Esc; mouse works too. */
-export function CommandPalette({ onClose, docs, indexing, actions, onPick, onSeeAll }: Props) {
+export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick, onSeeAll }: Props) {
+  const hint = indexHint(index);
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLUListElement>(null);
@@ -180,7 +184,16 @@ export function CommandPalette({ onClose, docs, indexing, actions, onPick, onSee
             maxLength={200}
             spellCheck={false}
           />
-          {indexing && <span className="text-[11px] text-muted">indexing…</span>}
+          {hint && (
+            <span role="status" className={`flex items-center gap-2 text-[11px] ${hint.retry ? "text-amber" : "text-muted"}`}>
+              {hint.text}
+              {hint.retry && (
+                <button className="btn-ghost py-0 text-[11px] underline" onMouseDown={(e) => e.preventDefault()} onClick={onRetry}>
+                  Retry
+                </button>
+              )}
+            </span>
+          )}
         </div>
         <ul ref={list} id="palette-list" role="listbox" className="max-h-[min(60vh,440px)] overflow-y-auto p-1.5">
           {items.map((it, i) => {

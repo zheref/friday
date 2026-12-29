@@ -1,33 +1,9 @@
-// Pure state helpers for the workspace UI: which copy of a record to trust, which fields an edit
-// really changed, where a deep link lands, how the keyboard cursor follows a task, and how the
-// cross-project index loads in parts. No React, so each is unit-tested directly.
+// Pure state helpers for the workspace UI: which fields an edit really changed, where a deep
+// link lands, and how the keyboard cursor follows a task. No React, so each is unit-tested
+// directly. (Server data, optimistic state and the index live in client-store.ts.)
 
 import { filtersFromParams, filtersToParams } from "./filters";
-import type { Decision, Note, ProjectLink, Task } from "./storage/types";
-
-// ---- freshness ----------------------------------------------------------------------------
-
-/** The newer of two copies of the same record (by updatedAt; ties keep `a`). */
-export function freshest<T extends { updatedAt: string }>(a: T | null | undefined, b: T | null | undefined): T | null {
-  if (!a) return b ?? null;
-  if (!b) return a;
-  return b.updatedAt > a.updatedAt ? b : a;
-}
-
-/**
- * Guards async loads against out-of-order answers: take a ticket before the request, and keep
- * the answer only if no newer ticket was taken since (the user moved on to another project, or
- * a later refresh superseded this one).
- */
-export class Latest {
-  private n = 0;
-  take(): number {
-    return ++this.n;
-  }
-  isCurrent(ticket: number): boolean {
-    return ticket === this.n;
-  }
-}
+import type { Decision, Note, Task } from "./storage/types";
 
 // ---- edits ------------------------------------------------------------------------------------
 
@@ -61,24 +37,29 @@ export function rebaseDraft<T extends Pick<Task, EditField>>(draft: T, startedFr
 
 // ---- deep links --------------------------------------------------------------------------------
 
-export interface DeepLink {
+export interface DeepLink<T extends Note | Decision = Note | Decision> {
   kind: "note" | "decision";
-  id: string;
-  /** The project the target lives in. Nothing happens until THAT project's context is loaded. */
+  /** The record as just FETCHED from the server (not a copy from a possibly stale context). */
+  item: T;
+  /** The project it lives in. Nothing happens until THAT project's context is on screen. */
   projectId: string;
 }
 
-export type DeepLinkResolution<T> = { state: "wait" } | { state: "open"; item: T } | { state: "missing" };
-
 /**
- * Where a palette/search jump to a note or decision lands, given the context currently loaded.
- * "wait" while another project's context is still on screen (the jump keeps its target);
- * "open" once the right context is here and has the record; "missing" if it doesn't (deleted).
+ * Open the jump's record once its own project's context is on screen; until then, wait (the
+ * link keeps its target). The record opened is the freshly fetched one, so a same-project jump
+ * to a note an agent just created or changed opens the current version, never a stale copy.
  */
-export function resolveDeepLink<T extends Note | Decision>(link: DeepLink | null, loadedProjectId: string | null, items: T[], kind: DeepLink["kind"]): DeepLinkResolution<T> {
-  if (!link || link.kind !== kind || loadedProjectId !== link.projectId) return { state: "wait" };
-  const item = items.find((x) => x.id === link.id);
-  return item ? { state: "open", item } : { state: "missing" };
+export function resolveDeepLink<T extends Note | Decision>(link: DeepLink | null, loadedProjectId: string | null, kind: DeepLink["kind"]): T | null {
+  if (!link || link.kind !== kind || loadedProjectId !== link.projectId) return null;
+  return link.item as T;
+}
+
+/** Only the fields of a note/decision form that differ from the copy the editor opened. */
+export function changedFields<T extends object>(form: T, opened: Partial<T>): Partial<T> {
+  const out: Partial<T> = {};
+  for (const k of Object.keys(form) as (keyof T)[]) if (form[k] !== opened[k]) out[k] = form[k];
+  return out;
 }
 
 // ---- keyboard cursor ------------------------------------------------------------------------------
@@ -102,97 +83,3 @@ export function filterKey(params: URLSearchParams): string {
   return filtersToParams(filtersFromParams(params)).toString();
 }
 
-// ---- cross-project index ----------------------------------------------------------------------------
-
-export const INDEX_PARTS = ["tasks", "notes", "decisions", "links"] as const;
-export type IndexPart = (typeof INDEX_PARTS)[number];
-
-export interface WorkspaceIndex {
-  tasks: Task[] | null;
-  notes: Note[] | null;
-  decisions: Decision[] | null;
-  links: ProjectLink[] | null;
-  /** Parts whose LAST load failed (the previous value, if any, is kept and shown). */
-  failed: IndexPart[];
-}
-
-export const EMPTY_INDEX: WorkspaceIndex = Object.freeze({ tasks: null, notes: null, decisions: null, links: null, failed: [] }) as WorkspaceIndex;
-
-/**
- * Merge one round of independent loads: every part that loaded replaces its old value; a part
- * that failed keeps its previous value (stale beats nothing) and is listed in `failed`.
- */
-export function mergeIndex(prev: WorkspaceIndex, results: Record<IndexPart, PromiseSettledResult<unknown[]>>): WorkspaceIndex {
-  const next: WorkspaceIndex = { ...prev, failed: [] };
-  for (const part of INDEX_PARTS) {
-    const r = results[part];
-    if (r.status === "fulfilled") (next as unknown as Record<string, unknown>)[part] = r.value;
-    else next.failed.push(part);
-  }
-  return next;
-}
-
-/** Can the task views (Deadlines, Assignments) render? */
-export const tasksReady = (ix: WorkspaceIndex) => ix.tasks !== null;
-/** Is everything the palette and Search use loaded, and fresh? */
-export const indexComplete = (ix: WorkspaceIndex) => INDEX_PARTS.every((p) => ix[p] !== null) && !ix.failed.length;
-
-// ---- coalesced saves ------------------------------------------------------------------------------------
-
-/**
- * Saves a value that can change faster than it saves (an overview whose checkboxes are ticked
- * in quick succession). At most one save is in flight; while it runs, later values coalesce and
- * only the newest is sent next. Every save sends the WHOLE latest value, so no tick is lost. On
- * failure `onError` gets the last value the server confirmed, to show again.
- */
-export class CoalescingSaver<T> {
-  private inflight = false;
-  private queued: { v: T } | null = null;
-  private confirmed: T;
-  private readonly save: (v: T) => Promise<boolean>;
-  private readonly onError: (confirmed: T) => void;
-
-  constructor(confirmed: T, save: (v: T) => Promise<boolean>, onError: (confirmed: T) => void) {
-    this.confirmed = confirmed;
-    this.save = save;
-    this.onError = onError;
-  }
-
-  /** Something is being saved or waiting to be. */
-  get busy() {
-    return this.inflight || this.queued !== null;
-  }
-
-  /** The server's value changed outside this saver (a refresh): adopt it as confirmed. */
-  reset(confirmed: T) {
-    if (!this.busy) this.confirmed = confirmed;
-  }
-
-  push(v: T): Promise<void> {
-    this.queued = { v };
-    return this.pump();
-  }
-
-  private async pump(): Promise<void> {
-    if (this.inflight) return;
-    while (this.queued) {
-      const { v } = this.queued;
-      this.queued = null;
-      if (v === this.confirmed) continue;
-      this.inflight = true;
-      let ok = false;
-      try {
-        ok = await this.save(v);
-      } catch {
-        ok = false;
-      }
-      this.inflight = false;
-      if (ok) this.confirmed = v;
-      else {
-        // Drop anything queued on top of a failed save: it was computed from the failed value.
-        this.queued = null;
-        this.onError(this.confirmed);
-      }
-    }
-  }
-}

@@ -1,4 +1,5 @@
 // Regression tests for the M3 review (Codex pass 1). Each suite names the finding it pins.
+// (Pass 2's scenarios are in m3-review-2.test.ts.)
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
@@ -12,21 +13,9 @@ import { MAX_BLOCKS, MAX_TABLE_CELLS, MAX_TABLE_COLS, parseMarkdown, type Block 
 import { renderMarkdown } from "../src/lib/md-render.ts";
 import { parseTaskQueryExtras, QueryError } from "../src/lib/query-params.ts";
 import type { Decision, Note, Task } from "../src/lib/storage/types.ts";
-import {
-  CoalescingSaver,
-  cursorIndex,
-  EMPTY_INDEX,
-  editedFields,
-  filterKey,
-  freshest,
-  indexComplete,
-  Latest,
-  mergeIndex,
-  moveCursor,
-  rebaseDraft,
-  resolveDeepLink,
-  tasksReady,
-} from "../src/lib/workspace-state.ts";
+import { EMPTY_INDEX_STATE, OverviewSaves, ProjectLoads, settlePart, startRound, summarize, TaskStore } from "../src/lib/client-store.ts";
+import type { Project } from "../src/lib/storage/types.ts";
+import { cursorIndex, editedFields, filterKey, moveCursor, rebaseDraft, resolveDeepLink } from "../src/lib/workspace-state.ts";
 
 const TS = "2026-12-01T10:00:00.000Z";
 let n = 0;
@@ -48,27 +37,21 @@ const note = (id: string, projectId: string): Note => ({ id, projectId, title: i
 // ---- finding 2: cross-project note/decision navigation ------------------------------------------
 
 describe("finding 2: a jump to another project's note keeps its target until that project loads", () => {
-  const link = { kind: "note" as const, id: "note_bbbb0001", projectId: "prj_bbbb2222" };
+  const b = note("note_bbbb0001", "prj_bbbb2222");
+  const link = { kind: "note" as const, item: b, projectId: b.projectId };
 
   test("while project A's context is still on screen the link WAITS (is not consumed)", () => {
-    const aNotes = [note("note_aaaa0001", "prj_aaaa1111")];
-    assert.deepEqual(resolveDeepLink(link, "prj_aaaa1111", aNotes, "note"), { state: "wait" });
-    assert.deepEqual(resolveDeepLink(link, null, [], "note"), { state: "wait" }, "no context yet");
+    assert.equal(resolveDeepLink(link, "prj_aaaa1111", "note"), null);
+    assert.equal(resolveDeepLink(link, null, "note"), null, "no context yet");
   });
 
   test("once B's context arrives the note opens", () => {
-    const b = note("note_bbbb0001", "prj_bbbb2222");
-    assert.deepEqual(resolveDeepLink(link, "prj_bbbb2222", [b], "note"), { state: "open", item: b });
-  });
-
-  test("a target deleted meanwhile is reported missing (and then acknowledged)", () => {
-    assert.deepEqual(resolveDeepLink(link, "prj_bbbb2222", [], "note"), { state: "missing" });
+    assert.equal(resolveDeepLink(link, "prj_bbbb2222", "note"), b);
   });
 
   test("a note link never opens a decision, and no link means nothing to do", () => {
-    const d = [{ id: "note_bbbb0001", projectId: "prj_bbbb2222" } as unknown as Decision];
-    assert.deepEqual(resolveDeepLink(link, "prj_bbbb2222", d, "decision"), { state: "wait" });
-    assert.deepEqual(resolveDeepLink(null, "prj_bbbb2222", [], "note"), { state: "wait" });
+    assert.equal(resolveDeepLink(link, "prj_bbbb2222", "decision"), null);
+    assert.equal(resolveDeepLink(null, "prj_bbbb2222", "note"), null);
   });
 });
 
@@ -76,21 +59,23 @@ describe("finding 2: a jump to another project's note keeps its target until tha
 
 describe("finding 3: stale project context never overwrites newer task data", () => {
   test("out-of-order context loads: only the latest request may apply", () => {
-    const l = new Latest();
-    const forA = l.take();
-    const forB = l.take(); // the user switched to B before A answered
-    assert.ok(!l.isCurrent(forA), "A's late answer is dropped");
-    assert.ok(l.isCurrent(forB));
+    let selected = "prj_aaaa1111";
+    const loads = new ProjectLoads(() => selected);
+    const forA = loads.start();
+    selected = "prj_bbbb2222";
+    const forB = loads.start(); // the user switched to B before A answered
+    assert.ok(!loads.accept(forA), "A's late answer is dropped");
+    assert.ok(loads.accept(forB));
   });
 
   test("the task panel uses the NEWER of the context copy and the index copy", () => {
+    const store = new TaskStore();
     const old = task({ title: "old", updatedAt: "2026-12-29T09:00:00.000Z" });
     const fresh = { ...old, title: "changed by an agent", updatedAt: "2026-12-29T10:00:00.000Z" };
-    assert.equal(freshest(old, fresh), fresh);
-    assert.equal(freshest(fresh, old), fresh);
-    assert.equal(freshest(undefined, fresh), fresh);
-    assert.equal(freshest(old, null), old);
-    assert.equal(freshest(null, undefined), null);
+    store.ingest([fresh]); // the index had the newer copy
+    store.ingest([old]); // the context had the older one
+    assert.equal(store.confirmedCopy(old), fresh);
+    assert.equal(store.confirmedCopy(fresh), fresh);
   });
 
   test("Save sends ONLY the fields the user edited (the agent's change survives)", () => {
@@ -118,53 +103,53 @@ describe("finding 4: overview saves coalesce, never lose a tick", () => {
     const sent: string[] = [];
     const errors: string[] = [];
     let release: (() => void)[] = [];
-    const saver = new CoalescingSaver<string>(
-      "[ ] a [ ] b [ ] c",
-      (v) =>
-        new Promise<boolean>((res) => {
+    let ver = 0;
+    const saves = new OverviewSaves(
+      (id, v) =>
+        new Promise<Project>((res, rej) => {
           sent.push(v);
-          release.push(() => res(!fail(v)));
+          release.push(() => (fail(v) ? rej(new Error("503")) : res({ ...project, description: v, updatedAt: `2026-12-29T10:00:00.${String(++ver).padStart(3, "0")}Z` })));
         }),
-      (confirmed) => errors.push(confirmed),
+      (id) => errors.push(id),
     );
     const flush = async () => {
-      while (release.length) {
+      for (let k = 0; k < 20; k++) {
         const r = release;
         release = [];
         r.forEach((f) => f());
         await new Promise((r2) => setTimeout(r2, 0));
       }
     };
-    return { saver, sent, errors, flush };
+    return { saves, sent, errors, flush };
   }
+  const project = { id: "prj_aaaa1111", name: "A", description: "[ ] a [ ] b [ ] c", status: "active", metadata: {}, createdAt: TS, updatedAt: TS } as Project;
 
   test("two ticks before the first save finishes: the second save carries BOTH", async () => {
     const h = harness();
-    void h.saver.push("[x] a [ ] b [ ] c");
-    void h.saver.push("[x] a [x] b [ ] c");
-    void h.saver.push("[x] a [x] b [x] c"); // coalesces with the previous queued value
-    assert.ok(h.saver.busy);
+    void h.saves.push(project, "[x] a [ ] b [ ] c");
+    void h.saves.push(project, "[x] a [x] b [ ] c");
+    void h.saves.push(project, "[x] a [x] b [x] c"); // coalesces with the previous queued value
+    assert.ok(h.saves.busy(project.id));
+    assert.equal(h.saves.shown(project), "[x] a [x] b [x] c", "shown at once");
     await h.flush();
     assert.deepEqual(h.sent, ["[x] a [ ] b [ ] c", "[x] a [x] b [x] c"], "one in flight, newest queued");
-    assert.ok(!h.saver.busy);
+    assert.ok(!h.saves.busy(project.id));
+    assert.equal(h.saves.shown(project), "[x] a [x] b [x] c", "the saved version beats the older loaded project");
   });
 
   test("a failed save restores the last confirmed value and drops what was built on it", async () => {
     const h = harness((v) => v === "[x] a [ ] b [ ] c");
-    void h.saver.push("[x] a [ ] b [ ] c");
-    void h.saver.push("[x] a [x] b [ ] c");
+    void h.saves.push(project, "[x] a [ ] b [ ] c");
+    void h.saves.push(project, "[x] a [x] b [ ] c");
     await h.flush();
-    assert.deepEqual(h.errors, ["[ ] a [ ] b [ ] c"]);
+    assert.deepEqual(h.errors, [project.id]);
     assert.deepEqual(h.sent, ["[x] a [ ] b [ ] c"]);
+    assert.equal(h.saves.shown(project), project.description);
   });
 
-  test("re-sending the confirmed value is a no-op; refreshes reset only when idle", async () => {
+  test("re-sending the confirmed value is a no-op", async () => {
     const h = harness();
-    void h.saver.push("[ ] a [ ] b [ ] c");
-    await h.flush();
-    assert.deepEqual(h.sent, []);
-    h.saver.reset("server value");
-    void h.saver.push("server value");
+    void h.saves.push(project, project.description);
     await h.flush();
     assert.deepEqual(h.sent, []);
   });
@@ -281,32 +266,34 @@ describe("finding 6: datetime deadlines use the viewer's timezone everywhere", (
 // ---- finding 7: index loading ------------------------------------------------------------------------
 
 describe("finding 7: the workspace index loads in independent parts", () => {
-  const ok = (v: unknown[]) => ({ status: "fulfilled" as const, value: v });
-  const bad = { status: "rejected" as const, reason: new Error("503") };
+  const ok = (value: unknown[]) => ({ ok: true as const, value });
+  const bad = { ok: false as const };
+  const round = (prev = EMPTY_INDEX_STATE, n = prev.round + 1) => startRound(prev, n);
+  const settleAll = (ix: typeof EMPTY_INDEX_STATE, r: Record<"tasks" | "notes" | "decisions" | "links", { ok: true; value: unknown[] } | { ok: false }>) =>
+    (Object.keys(r) as (keyof typeof r)[]).reduce((acc, k) => settlePart(acc, acc.round, k, r[k]), ix);
 
   test("a failed /links still lets the task views render", () => {
-    const ix = mergeIndex(EMPTY_INDEX, { tasks: ok([task()]), notes: ok([]), decisions: ok([]), links: bad });
-    assert.ok(tasksReady(ix));
-    assert.ok(!indexComplete(ix), "search knows it's incomplete");
-    assert.deepEqual(ix.failed, ["links"]);
-    assert.equal(ix.links, null);
+    const ix = settleAll(round(), { tasks: ok([task()]), notes: ok([]), decisions: ok([]), links: bad });
+    assert.ok(ix.data.tasks);
+    assert.equal(summarize(ix), "partial", "search knows it's incomplete");
+    assert.equal(ix.data.links, null);
   });
 
   test("a failed retry keeps the previous data; a successful one clears the failure", () => {
     const t = task();
-    const first = mergeIndex(EMPTY_INDEX, { tasks: ok([t]), notes: ok([]), decisions: ok([]), links: ok([]) });
-    const second = mergeIndex(first, { tasks: bad, notes: ok([]), decisions: ok([]), links: ok([]) });
-    assert.deepEqual(second.tasks, [t], "stale beats nothing");
-    assert.deepEqual(second.failed, ["tasks"]);
-    const third = mergeIndex(second, { tasks: ok([t]), notes: ok([]), decisions: ok([]), links: ok([]) });
-    assert.deepEqual(third.failed, []);
-    assert.ok(indexComplete(third));
+    const first = settleAll(round(), { tasks: ok([t]), notes: ok([]), decisions: ok([]), links: ok([]) });
+    const second = settleAll(round(first), { tasks: bad, notes: ok([]), decisions: ok([]), links: ok([]) });
+    assert.deepEqual(second.data.tasks, [t], "stale beats nothing");
+    assert.equal(second.status.tasks, "failed");
+    const third = settleAll(round(second), { tasks: ok([t]), notes: ok([]), decisions: ok([]), links: ok([]) });
+    assert.equal(summarize(third), "complete");
   });
 
   test("tasks failing on the first load is a visible error, not endless loading", () => {
-    const ix = mergeIndex(EMPTY_INDEX, { tasks: bad, notes: bad, decisions: bad, links: bad });
-    assert.ok(!tasksReady(ix));
-    assert.deepEqual(ix.failed, ["tasks", "notes", "decisions", "links"]);
+    const ix = settleAll(round(), { tasks: bad, notes: bad, decisions: bad, links: bad });
+    assert.equal(ix.data.tasks, null);
+    assert.equal(ix.status.tasks, "failed");
+    assert.equal(summarize(ix), "partial");
   });
 });
 

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { laterThan } from "./clock";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -134,6 +135,7 @@ const PARAM_BATCH = 500;
 
 const newId = (prefix: string) => `${prefix}_${randomBytes(9).toString("base64url")}`;
 const now = () => new Date().toISOString();
+
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string") return fallback;
@@ -277,7 +279,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     this.guard(() =>
       this.run(
         `UPDATE projects SET name=$name, description=$description, status=$status, metadata=$metadata, updated_at=$ts WHERE id=$id`,
-        { id, name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: now() },
+        { id, name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: laterThan(cur.updatedAt) },
       ),
     );
     return this.getProject(id);
@@ -291,7 +293,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   private touchProject(id: string) {
-    this.run("UPDATE projects SET updated_at = $ts WHERE id = $id", { id, ts: now() });
+    const prev = this.get("SELECT updated_at FROM projects WHERE id = $id", { id })?.updated_at;
+    this.run("UPDATE projects SET updated_at = $ts WHERE id = $id", { id, ts: laterThan(typeof prev === "string" ? prev : null) });
   }
 
   // ---- tasks ----------------------------------------------------------------
@@ -438,7 +441,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
             status: next.status,
             priority: next.priority,
             deadline: next.deadline ?? null,
-            ts: now(),
+            ts: laterThan(cur.updatedAt),
           },
         );
         if (input.assignees) this.writeAssignees(id, input.assignees);
@@ -504,7 +507,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       id,
       title: next.title,
       body: next.body,
-      ts: now(),
+      ts: laterThan(cur.updatedAt),
     });
     this.touchProject(cur.projectId);
     return this.getNote(id);
@@ -587,7 +590,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
           decision: next.decision,
           consequences: next.consequences,
           decidedAt: next.decidedAt ?? null,
-          ts: now(),
+          ts: laterThan(cur.updatedAt),
         },
       ),
     );

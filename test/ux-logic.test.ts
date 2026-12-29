@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 
 import { assigneesForChoice, assignOptions, currentChoice, groupByAssignee, ownerLabel } from "../src/lib/assignments.ts";
-import { adjacentColumn, columnFor, groupForBoard, isMove, KeyedSerialQueue, OptimisticTasks, type TaskPatch } from "../src/lib/board.ts";
+import { adjacentColumn, columnFor, groupForBoard, isMove, KeyedSerialQueue, type TaskPatch } from "../src/lib/board.ts";
+import { TaskStore } from "../src/lib/client-store.ts";
 import { addDays, daysBetween, deadlineBucket, deadlineDay, deadlineLabel, groupByDeadline, isYmd, localYmd, matchesDue } from "../src/lib/dates.ts";
 import { activeFilterCount, DEFAULT_FILTERS, filterTasks, filtersFromParams, filtersToParams, matchesWho, type TaskFilters } from "../src/lib/filters.ts";
 import { parseSearchQuery, parseTaskQueryExtras, QueryError } from "../src/lib/query-params.ts";
@@ -304,78 +305,82 @@ describe("optimistic task updates (regression: overlapping mutations)", () => {
   const server = (t: Task, patch: TaskPatch, stamp: string): Task => ({ ...t, ...patch, updatedAt: stamp });
 
   test("two overlapping patches that both FAIL end at the original value", () => {
-    const o = new OptimisticTasks();
+    const o = new TaskStore();
     const a = task({ status: "todo" });
     const p1 = o.begin(a, { status: "in_progress" });
-    const p2 = o.begin(p1.display, { status: "done" });
-    assert.equal(p2.display.status, "done");
-    assert.equal(o.fail(a.id, p1.seq)?.status, "done", "the newer pending patch still shows");
-    assert.equal(o.fail(a.id, p2.seq)?.status, "todo", "not the intermediate in_progress");
-    assert.equal(o.pending(a.id), 0);
+    const p2 = o.begin(a, { status: "done" });
+    assert.equal(o.view(a).status, "done");
+    o.fail(a.id, p1);
+    assert.equal(o.view(a).status, "done", "the newer pending patch still shows");
+    o.fail(a.id, p2);
+    assert.equal(o.view(a).status, "todo", "not the intermediate in_progress");
+    assert.ok(!o.isPending(a.id));
   });
 
   test("status then deadline, both SUCCEED in order: both changes stay", () => {
-    const o = new OptimisticTasks();
+    const o = new TaskStore();
     const a = task({ status: "todo", deadline: null });
     const p1 = o.begin(a, { status: "done" });
-    const p2 = o.begin(p1.display, { deadline: "2027-01-01" });
+    const p2 = o.begin(a, { deadline: "2027-01-01" });
     // The first answer predates the second patch: it must not drop the pending deadline.
     const s1 = server(a, { status: "done" }, "2026-12-29T10:00:00.001Z");
-    const after1 = o.succeed(a.id, p1.seq, s1)!;
-    assert.equal(after1.status, "done");
-    assert.equal(after1.deadline, "2027-01-01");
+    o.succeed(a.id, p1, s1);
+    assert.deepEqual([o.view(a).status, o.view(a).deadline], ["done", "2027-01-01"]);
     const s2 = server(s1, { deadline: "2027-01-01" }, "2026-12-29T10:00:00.002Z");
-    assert.deepEqual(o.succeed(a.id, p2.seq, s2), s2);
+    o.succeed(a.id, p2, s2);
+    assert.deepEqual(o.view(a), s2);
   });
 
   test("first fails, second succeeds; and first succeeds, second fails", () => {
-    const o = new OptimisticTasks();
+    const o = new TaskStore();
     const a = task({ status: "todo", priority: "low" });
     const p1 = o.begin(a, { status: "blocked" });
-    const p2 = o.begin(p1.display, { priority: "urgent" });
-    const shown = o.fail(a.id, p1.seq)!;
-    assert.deepEqual([shown.status, shown.priority], ["todo", "urgent"]);
+    const p2 = o.begin(a, { priority: "urgent" });
+    o.fail(a.id, p1);
+    assert.deepEqual([o.view(a).status, o.view(a).priority], ["todo", "urgent"]);
     const s2 = server(a, { priority: "urgent" }, "2026-12-29T10:00:00.003Z");
-    assert.deepEqual(o.succeed(a.id, p2.seq, s2), s2);
+    o.succeed(a.id, p2, s2);
+    assert.deepEqual(o.view(a), s2);
 
     const b = task({ status: "todo", priority: "low" });
     const q1 = o.begin(b, { status: "in_progress" });
-    const q2 = o.begin(q1.display, { priority: "high" });
+    const q2 = o.begin(b, { priority: "high" });
     const sb = server(b, { status: "in_progress" }, "2026-12-29T10:00:00.004Z");
-    o.succeed(b.id, q1.seq, sb);
-    assert.deepEqual(o.fail(b.id, q2.seq), sb, "keeps the confirmed status, drops the failed priority");
+    o.succeed(b.id, q1, sb);
+    o.fail(b.id, q2);
+    assert.deepEqual(o.view(b), sb, "keeps the confirmed status, drops the failed priority");
   });
 
-  test("REVERSED response order: an older answer after a newer one is ignored", () => {
-    const o = new OptimisticTasks();
+  test("an older server copy arriving after a newer one is ignored", () => {
+    const o = new TaskStore();
     const a = task({ status: "todo" });
-    const p1 = o.begin(a, { status: "in_progress" });
-    const p2 = o.begin(p1.display, { status: "done" });
+    const p2 = o.begin(a, { status: "done" });
     const s2 = server(a, { status: "done" }, "2026-12-29T10:00:00.006Z");
-    assert.equal(o.succeed(a.id, p2.seq, s2)?.status, "done");
-    const s1 = server(a, { status: "in_progress" }, "2026-12-29T10:00:00.005Z");
-    // p1's ledger entry is gone; a late answer for it can't move the card back.
-    assert.equal(o.succeed(a.id, p1.seq, s1), null);
+    o.succeed(a.id, p2, s2);
+    o.ingest([server(a, { status: "in_progress" }, "2026-12-29T10:00:00.005Z")]);
+    assert.equal(o.view(a).status, "done", "a late, older answer can't move the card back");
   });
 
   test("a refresh during a pending patch replays the patch on the fresh copy", () => {
-    const o = new OptimisticTasks();
+    const o = new TaskStore();
     const a = task({ status: "todo", title: "old" });
     o.begin(a, { status: "done" });
     const fresh = { ...a, title: "renamed by an agent", updatedAt: "2026-12-29T11:00:00.000Z" };
-    const shown = o.overlayAll([fresh])[0];
+    o.ingest([fresh]);
+    const shown = o.view(fresh);
     assert.equal(shown.status, "done", "the pending move survives the refresh");
     assert.equal(shown.title, "renamed by an agent", "and so does the newer server data");
     const untouched = task();
-    assert.equal(o.overlayAll([untouched])[0], untouched);
+    assert.equal(o.view(untouched), untouched);
   });
 
   test("assignee patches replay by value", () => {
-    const o = new OptimisticTasks();
+    const o = new TaskStore();
     const a = task();
     const p = o.begin(a, { assignees: [{ kind: "agent", name: "codex" }] });
-    assert.deepEqual(p.display.assignees, [{ kind: "agent", name: "codex" }]);
-    assert.deepEqual(o.fail(a.id, p.seq)?.assignees, []);
+    assert.deepEqual(o.view(a).assignees, [{ kind: "agent", name: "codex" }]);
+    o.fail(a.id, p);
+    assert.deepEqual(o.view(a).assignees, []);
   });
 
   test("a task's PATCHes run one at a time, in submission order, even when one fails", async () => {

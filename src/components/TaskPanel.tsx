@@ -21,7 +21,13 @@ import { MarkdownEditor } from "./Markdown";
 import { TASK_STATUS_LABEL, useToast } from "./ui";
 
 type Props = {
+  /**
+   * The newest SERVER copy of the task. The draft is edited against it and rebases only onto
+   * newer server copies — never onto an optimistic one, so a failed save can't wipe the draft.
+   */
   task: Task;
+  /** The status as shown right now (including a quick status change still being saved). */
+  shownStatus: Task["status"];
   /** null = not loaded (the task's project isn't the open one yet). */
   attachments: Attachment[] | null;
   onClose: () => void;
@@ -30,7 +36,7 @@ type Props = {
   onPatch: (patch: TaskPatch) => Promise<boolean>;
 };
 
-export function TaskPanel({ task, attachments, onClose, onChanged, onPatch }: Props) {
+export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, onPatch }: Props) {
   const toast = useToast();
   const [draft, setDraft] = useState(task);
   const [kind, setKind] = useState<AssigneeKind>("agent");
@@ -39,8 +45,9 @@ export function TaskPanel({ task, attachments, onClose, onChanged, onPatch }: Pr
   const titleRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // A newer copy of the task (save, optimistic move, refresh, an agent's CLI edit) updates every
-  // field the user hasn't touched — unsaved edits in the others survive.
+  // A newer server copy (a confirmed save, a refresh, an agent's CLI edit) updates every field
+  // the user hasn't touched; edited fields keep the user's value until they are saved — a save
+  // that fails leaves them in the draft, Save enabled, ready to retry.
   const base = useRef(task);
   useEffect(() => {
     const prev = base.current;
@@ -58,15 +65,15 @@ export function TaskPanel({ task, attachments, onClose, onChanged, onPatch }: Pr
     if (!dirty) return;
     setSaving(true);
     // Same optimistic, per-task serialized path as board moves (the failure toast comes from it).
+    // The draft is untouched either way: on success the confirmed copy catches up with it.
     const ok = await onPatch(edits);
     setSaving(false);
     if (ok) toast("Task saved");
   }
 
   async function quickStatus(status: Task["status"]) {
-    if (status === task.status) return;
-    // The optimistic copy flows back in through `task`; the draft follows (status untouched).
-    setDraft((d) => ({ ...d, status: task.status }));
+    // A quick action, not a draft edit: it saves on its own and shows through `shownStatus`.
+    if (status === shownStatus) return;
     await onPatch({ status });
   }
 
@@ -147,7 +154,7 @@ export function TaskPanel({ task, attachments, onClose, onChanged, onPatch }: Pr
               key={s}
               onClick={() => quickStatus(s)}
               className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                draft.status === s ? "border-cyan/50 bg-cyan/10 text-cyan" : "border-line text-muted hover:text-ink"
+                shownStatus === s ? "border-cyan/50 bg-cyan/10 text-cyan" : "border-line text-muted hover:text-ink"
               }`}
             >
               {TASK_STATUS_LABEL[s]}

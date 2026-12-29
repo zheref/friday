@@ -3,13 +3,19 @@
 //
 // Timezone policy (one rule everywhere):
 //  * A date-only deadline ("2026-12-31") is that calendar day, in every timezone.
-//  * A datetime deadline is an instant; it falls on the calendar day it is IN THE VIEWER'S
-//    timezone. The browser uses its own zone; the API uses `tz=` (IANA name) when the caller
-//    sends one, else the server's zone. `today` and `tz` should describe the same viewer.
+//  * A datetime WITH an offset ("…T02:00:00Z", "…T21:00:00-05:00") is an instant; it falls on
+//    the calendar day it is IN THE VIEWER'S timezone. The browser uses its own zone; the API
+//    uses `tz=` (IANA name) when the caller sends one, else the server's zone.
+//  * A datetime WITHOUT an offset ("2026-12-30T02:00:00") is a floating wall-clock time: it
+//    names no zone, so it falls on its own written date, everywhere — never re-read in the
+//    zone of whichever machine happens to parse it.
+//  `today` and `tz` should describe the same viewer.
 
 import type { Task } from "./storage/types";
 
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** An explicit UTC offset at the end of an ISO datetime: Z, ±hh:mm or ±hhmm. */
+const OFFSET_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 /** The local calendar date of `d` as YYYY-MM-DD. */
 export function localYmd(d: Date = new Date()): string {
@@ -60,7 +66,11 @@ export function ymdIn(d: Date, timeZone?: string): string {
 export function deadlineDay(deadline: string | null | undefined, timeZone?: string): string | null {
   if (!deadline) return null;
   if (isYmd(deadline)) return deadline;
-  if (!deadline.includes("T")) return null;
+  const tAt = deadline.indexOf("T");
+  if (tAt !== 10) return null;
+  // Floating (no offset): its written date. Never `new Date()` it — that reads it in the zone
+  // of the machine running this code, so server and browser would disagree.
+  if (!OFFSET_RE.test(deadline)) return isYmd(deadline.slice(0, 10)) ? deadline.slice(0, 10) : null;
   const t = new Date(deadline);
   return Number.isNaN(t.getTime()) ? null : ymdIn(t, timeZone);
 }

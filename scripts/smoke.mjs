@@ -327,6 +327,13 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     assert.ok((await titles("due=today&today=2026-12-29&tz=America/Bogota")).includes(night), "Bogotá: due today");
     assert.ok(!(await titles("due=today&today=2026-12-29&tz=UTC")).includes(night), "UTC: not today");
     assert.ok((await titles("due=week&today=2026-12-29&tz=UTC")).includes(night), "UTC: this week");
+    // An offsetless datetime is a floating wall-clock time: its written date in every zone
+    // (independent of the server's own timezone).
+    const floating = await mk("Floating deadline", { deadline: "2026-12-30T02:00:00" });
+    for (const tz of ["America/Bogota", "UTC", "Asia/Tokyo"]) {
+      assert.ok(!(await titles(`due=today&today=2026-12-29&tz=${tz}`)).includes(floating), `${tz}: floating is not the 29th`);
+      assert.ok((await titles(`due=today&today=2026-12-30&tz=${tz}`)).includes(floating), `${tz}: floating is the 30th`);
+    }
     for (const bad of ["priority=critical", "due=soon", "today=2027-02-30", "priority=", "tz=Mars/Olympus", "tz=../../etc"]) {
       const r = await api("GET", `/tasks?${bad}`);
       assert.equal(r.status, 400, `${bad} → ${r.status}`);

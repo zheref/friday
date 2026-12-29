@@ -56,7 +56,8 @@ src/lib/md-format.ts        editor toolbar transforms (bold, italic, code, check
 src/lib/search.ts           fuzzy/substring ranking shared by the palette, Search view and GET /search
 src/lib/filters.ts          task filters (status, priority, assignee type, deadline) + URL state
 src/lib/dates.ts            deadline buckets (overdue / today / upcoming 7d / later / none)
-src/lib/board.ts            board columns + value-based optimistic update / rollback
+src/lib/board.ts            board columns + per-task request serializer
+src/lib/client-store.ts     task store (versioned server copies + pending patches), overview saves, index parts
 src/lib/assignments.ts      Assignments view grouping + quick reassignment
 src/lib/query-params.ts     validation for GET /tasks ?priority ?due ?today ?assignee=none and GET /search
 src/lib/api.ts              route helpers: validation, uniform errors, cross-origin write guard
@@ -76,7 +77,7 @@ skills/friday/SKILL.md      teaches local agents to use Friday
 
 Filters (text, status, priority, assignee type, deadline bucket) live in the URL (`?q=&status=&priority=&who=&due=&done=1`), so a filtered view can be bookmarked or shared. Task bodies, notes, decisions and project overviews use a Write / Split / Preview Markdown editor.
 
-API additions: `GET /api/v1/search?q=…[&types=task,note,…][&projectId=][&limit=]`. `GET /api/v1/tasks` also accepts `priority=high,urgent`, `due=overdue|today|week|none` (with optional `today=YYYY-MM-DD` and `tz=<IANA zone>` for the caller's own calendar day; a datetime deadline falls on its day in that zone, a date-only one never shifts) and `assignee=none`.
+API additions: `GET /api/v1/search?q=…[&types=task,note,…][&projectId=][&limit=]`. `GET /api/v1/tasks` also accepts `priority=high,urgent`, `due=overdue|today|week|none` (with optional `today=YYYY-MM-DD` and `tz=<IANA zone>` for the caller's own calendar day; a datetime deadline with an offset falls on its day in that zone; a date-only one, or a datetime without an offset, is its written date everywhere) and `assignee=none`.
 
 ## Keyboard
 

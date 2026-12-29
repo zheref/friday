@@ -81,6 +81,8 @@ export const api = {
   deleteTask: (id: string) => call(`/tasks/${id}`, { method: "DELETE" }),
   exportTask: (id: string) => text(`/tasks/${id}/export`, "Export"),
 
+  note: (id: string) => call<Note>(`/notes/${id}`),
+  decision: (id: string) => call<Decision>(`/decisions/${id}`),
   createNote: (input: { projectId: string; title: string; body?: string }) => call<Note>("/notes", { method: "POST", body: body(input) }),
   updateNote: (id: string, input: Partial<Note>) => call<Note>(`/notes/${id}`, { method: "PATCH", body: body(input) }),
   deleteNote: (id: string) => call(`/notes/${id}`, { method: "DELETE" }),

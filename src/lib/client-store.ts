@@ -1,0 +1,287 @@
+// Client-side state that outlives components and survives out-of-order network answers.
+// Plain TypeScript (no React): the workspace holds one instance of each and re-renders when they
+// emit. Every rule here is one comparison, so the async interleavings stay easy to reason about.
+//
+// The single rule for server data: a record's `updatedAt` is its version (storage guarantees it
+// strictly increases on every update). A copy from the server is kept only if it is NEWER than
+// the one we already have. So a late GET can never undo a confirmed save, and nothing that came
+// from the screen (an optimistic copy, a retained stale list) is ever treated as server data.
+
+import type { Project, Task } from "./storage/types";
+import type { TaskPatch } from "./board";
+
+type Listener = () => void;
+
+class Emitter {
+  private listeners = new Set<Listener>();
+  subscribe(fn: Listener): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+  protected emit() {
+    for (const fn of this.listeners) fn();
+  }
+}
+
+// ---- tasks ------------------------------------------------------------------------------------
+
+/**
+ * The newest server copy of every task seen, plus the patches still in flight. What a view shows
+ * for a task is view(t): the newest server copy (ours or the list's, whichever is newer) with
+ * the pending patches replayed in submission order.
+ *
+ *  - ingest(): any FULFILLED server answer (GET lists, a PATCH response). Older copies are ignored.
+ *  - begin() / succeed() / fail(): one optimistic patch. A failure removes only that patch; the
+ *    screen falls back to the confirmed copy + the other pending patches. Patches for one task are
+ *    sent one at a time (KeyedSerialQueue), so a success confirms every earlier patch too.
+ */
+export class TaskStore extends Emitter {
+  private confirmed = new Map<string, Task>();
+  private pending = new Map<string, { seq: number; patch: TaskPatch }[]>();
+  private seq = 0;
+
+  /** Feed server copies. Returns true if anything newer was learnt. */
+  ingest(tasks: readonly Task[]): boolean {
+    let changed = false;
+    for (const t of tasks) {
+      const have = this.confirmed.get(t.id);
+      if (!have || t.updatedAt > have.updatedAt) {
+        this.confirmed.set(t.id, t);
+        changed = true;
+      }
+    }
+    if (changed) this.emit();
+    return changed;
+  }
+
+  /** The newest SERVER copy we know (what an editor should diff its draft against). */
+  confirmedCopy(t: Task): Task {
+    const have = this.confirmed.get(t.id);
+    return have && have.updatedAt >= t.updatedAt ? have : t;
+  }
+
+  /** What to show for `t`: the newest server copy with pending patches replayed. */
+  view = (t: Task): Task => {
+    const base = this.confirmedCopy(t);
+    const q = this.pending.get(t.id);
+    return q?.length ? q.reduce<Task>((acc, p) => ({ ...acc, ...p.patch }), base) : base;
+  };
+
+  isPending(id: string): boolean {
+    return (this.pending.get(id)?.length ?? 0) > 0;
+  }
+
+  begin(task: Task, patch: TaskPatch): number {
+    if (!this.confirmed.has(task.id)) this.confirmed.set(task.id, this.confirmedCopy(task));
+    const seq = ++this.seq;
+    const q = this.pending.get(task.id) ?? [];
+    q.push({ seq, patch });
+    this.pending.set(task.id, q);
+    this.emit();
+    return seq;
+  }
+
+  succeed(id: string, seq: number, saved: Task) {
+    // Sent in order, so the server has applied every patch up to `seq`.
+    this.drop(id, (p) => p.seq > seq);
+    if (!this.ingest([saved])) this.emit();
+  }
+
+  fail(id: string, seq: number) {
+    this.drop(id, (p) => p.seq !== seq);
+    this.emit();
+  }
+
+  private drop(id: string, keep: (p: { seq: number }) => boolean) {
+    const q = (this.pending.get(id) ?? []).filter(keep);
+    if (q.length) this.pending.set(id, q);
+    else this.pending.delete(id);
+  }
+}
+
+// ---- project overviews ----------------------------------------------------------------------------
+
+interface OverviewState {
+  /** What the user last asked for (shown while saving, and after, until the server catches up). */
+  local: string | null;
+  /** The newest server version we know, from a PATCH response or a GET. */
+  server: { value: string; updatedAt: string } | null;
+  inflight: boolean;
+  queued: string | null;
+}
+
+/**
+ * Overview (project description) saves, kept PER PROJECT at the workspace level so they survive
+ * the overview component unmounting (switching views, switching projects) and remounting.
+ *
+ * At most one save per project is in flight; newer values queue (only the newest is kept) and
+ * every save sends the whole latest text, so quick checkbox ticks can't undo one another. What
+ * to show is shown(project): the pending local text while there is one, else the newer of the
+ * server version we saved and the project as loaded.
+ */
+export class OverviewSaves extends Emitter {
+  private states = new Map<string, OverviewState>();
+  private readonly save: (projectId: string, value: string) => Promise<Project>;
+  private readonly onError: (projectId: string, err: unknown) => void;
+
+  constructor(save: (projectId: string, value: string) => Promise<Project>, onError: (projectId: string, err: unknown) => void) {
+    super();
+    this.save = save;
+    this.onError = onError;
+  }
+
+  private state(id: string): OverviewState {
+    let s = this.states.get(id);
+    if (!s) this.states.set(id, (s = { local: null, server: null, inflight: false, queued: null }));
+    return s;
+  }
+
+  /** The text to show for `project` (as currently loaded). */
+  shown(project: Pick<Project, "id" | "description" | "updatedAt">): string {
+    const s = this.states.get(project.id);
+    if (!s) return project.description;
+    if (s.local !== null) return s.local;
+    return s.server && s.server.updatedAt > project.updatedAt ? s.server.value : project.description;
+  }
+
+  busy(projectId: string): boolean {
+    const s = this.states.get(projectId);
+    return !!s && (s.inflight || s.queued !== null);
+  }
+
+  push(project: Pick<Project, "id" | "description" | "updatedAt">, value: string): Promise<void> {
+    const s = this.state(project.id);
+    // The project as loaded may be newer than what we last saved (an agent edited it).
+    if (!s.server || project.updatedAt > s.server.updatedAt) s.server = { value: project.description, updatedAt: project.updatedAt };
+    s.local = value;
+    s.queued = value;
+    this.emit();
+    return this.pump(project.id);
+  }
+
+  private async pump(id: string): Promise<void> {
+    const s = this.state(id);
+    if (s.inflight) return;
+    while (s.queued !== null) {
+      const v = s.queued;
+      s.queued = null;
+      if (s.server && v === s.server.value) continue;
+      s.inflight = true;
+      try {
+        const saved = await this.save(id, v);
+        if (!s.server || saved.updatedAt > s.server.updatedAt) s.server = { value: saved.description, updatedAt: saved.updatedAt };
+      } catch (err) {
+        // Anything queued was built on the failed text: drop it and show the server's again.
+        s.queued = null;
+        s.local = null;
+        s.inflight = false;
+        this.emit();
+        this.onError(id, err);
+        return;
+      }
+      s.inflight = false;
+    }
+    // Idle: the server version is authoritative again (shown() still prefers it over an older GET).
+    s.local = null;
+    this.emit();
+  }
+}
+
+// ---- project context loads -------------------------------------------------------------------
+
+/**
+ * Loads of "the selected project's context". The project is read from `selected()` when a load
+ * STARTS (so a callback left over from an earlier project — a save finishing after the user
+ * moved on — refreshes the project on screen, never the old one), and its answer is accepted
+ * only if it is the latest load AND that project is still selected when it arrives.
+ */
+export class ProjectLoads {
+  private last = 0;
+  private readonly selected: () => string | null;
+  constructor(selected: () => string | null) {
+    this.selected = selected;
+  }
+  start(): { n: number; projectId: string | null } {
+    return { n: ++this.last, projectId: this.selected() };
+  }
+  accept(ticket: { n: number; projectId: string | null }): boolean {
+    return ticket.n === this.last && ticket.projectId === this.selected();
+  }
+}
+
+// ---- overview editor ------------------------------------------------------------------------------
+
+export interface OverviewEditor {
+  editing: boolean;
+  /** The user's draft. Only opening the editor and typing change it — never a refresh. */
+  value: string;
+}
+
+export type OverviewEditorAction = { t: "open"; shown: string } | { t: "type"; value: string } | { t: "close" };
+
+export function overviewEditor(s: OverviewEditor, a: OverviewEditorAction): OverviewEditor {
+  switch (a.t) {
+    case "open":
+      return { editing: true, value: a.shown };
+    case "type":
+      return s.editing ? { ...s, value: a.value } : s;
+    case "close":
+      return { ...s, editing: false };
+  }
+}
+
+/** What committing the editor should save (null: nothing changed). */
+export const overviewCommit = (s: OverviewEditor, shown: string): string | null => (s.editing && s.value !== shown ? s.value : null);
+
+// ---- cross-project index -----------------------------------------------------------------------------
+
+export const INDEX_PARTS = ["tasks", "notes", "decisions", "links"] as const;
+export type IndexPart = (typeof INDEX_PARTS)[number];
+export type PartStatus = "idle" | "loading" | "ok" | "failed";
+
+export interface IndexState<T = unknown> {
+  data: Record<IndexPart, T[] | null>;
+  status: Record<IndexPart, PartStatus>;
+  /** Which load round each part's current status belongs to (late answers of old rounds are dropped). */
+  round: number;
+}
+
+export const EMPTY_INDEX_STATE: IndexState = Object.freeze({
+  data: { tasks: null, notes: null, decisions: null, links: null },
+  status: { tasks: "idle", notes: "idle", decisions: "idle", links: "idle" },
+  round: 0,
+}) as IndexState;
+
+/** Start a load round: every part is loading (keeping whatever data it had). */
+export function startRound(prev: IndexState, round: number): IndexState {
+  return { data: prev.data, status: { tasks: "loading", notes: "loading", decisions: "loading", links: "loading" }, round };
+}
+
+/**
+ * One part of round `round` settled. Applied the moment it arrives (a slow /links never holds
+ * back /tasks); ignored if a newer round has started. A failure keeps the previous data.
+ */
+export function settlePart(prev: IndexState, round: number, part: IndexPart, result: { ok: true; value: unknown[] } | { ok: false }): IndexState {
+  if (round !== prev.round) return prev;
+  return {
+    ...prev,
+    data: result.ok ? { ...prev.data, [part]: result.value } : prev.data,
+    status: { ...prev.status, [part]: result.ok ? "ok" : "failed" },
+  };
+}
+
+export type IndexSummary = "loading" | "complete" | "partial";
+
+/** For the palette and Search: still loading / everything loaded / done, but some parts failed. */
+export function summarize(ix: IndexState): IndexSummary {
+  const st = INDEX_PARTS.map((p) => ix.status[p]);
+  if (st.some((s) => s === "loading" || s === "idle")) return "loading";
+  return st.every((s) => s === "ok") ? "complete" : "partial";
+}
+
+/** The palette's index status line: what to say, and whether to offer Retry. */
+export function indexHint(summary: IndexSummary): { text: string; retry: boolean } | null {
+  if (summary === "loading") return { text: "indexing…", retry: false };
+  if (summary === "partial") return { text: "Some results couldn’t load", retry: true };
+  return null;
+}
