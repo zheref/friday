@@ -55,7 +55,9 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
 
   // Only fields the user touched that differ from the newest server copy: Save never re-sends
   // (and so never reverts) a field someone else changed while the panel was open.
-  const edits = taskChanges(d);
+  // Fields whose last save failed after being sent: unknown on the server until saved again.
+  const [uncertain, setUncertain] = useState<ReadonlySet<string>>(() => new Set());
+  const edits = taskChanges(d, uncertain);
   const dirty = Object.keys(edits).length > 0;
 
   // One save at a time (a ref, not state: two quick ⌘S presses land before a re-render). The
@@ -83,10 +85,12 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
     const ok = await onPatch(edits).finally(() => gate.end());
     if (!alive.current) return;
     setSaving(false);
+    const keys = Object.keys(edits);
     if (ok) {
       dispatch({ t: "confirm", sent });
+      setUncertain((u) => new Set([...u].filter((k) => !keys.includes(k))));
       toast("Task saved");
-    }
+    } else setUncertain((u) => new Set([...u, ...keys])); // may have committed: keep Save on
   }
 
   async function quickStatus(status: Task["status"]) {

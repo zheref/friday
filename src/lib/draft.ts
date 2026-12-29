@@ -200,7 +200,10 @@ export class DraftSaver<T extends object> {
     if (this.id === null) {
       const r = await this.io.create(snap.value);
       this.id = r.id;
-      this.io.applied(r.saved, snap.revs);
+      // A late answer for an editor that closed (another record may be open in it now) must
+      // not touch that editor's draft: rebasing would replace its fields, confirming would
+      // clear its edit revisions.
+      if (this.io.alive()) this.io.applied(r.saved, snap.revs);
       return;
     }
     const v: Draft<T> = { value: snap.value, base: this.io.draft().base, revs: snap.revs };
@@ -218,6 +221,6 @@ export class DraftSaver<T extends object> {
       throw err;
     }
     this.uncertain = false;
-    this.io.applied(saved, submittedRevs(v, patch));
+    if (this.io.alive()) this.io.applied(saved, submittedRevs(v, patch)); // (see create, above)
   }
 }

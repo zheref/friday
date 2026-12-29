@@ -127,6 +127,12 @@ interface OverviewState {
   failed: string | null;
   /** Whether an explicit text edit (not just checkbox ticks) is among the saves since idle. */
   edited: boolean;
+  /**
+   * A save failed after being sent: the server may hold it (its response was lost), so its
+   * text is no longer known. Until a save succeeds, every value is sent — even one equal to
+   * `server.value` (check, uncheck, lost answer, Retry: the uncheck must still be sent).
+   */
+  uncertain: boolean;
 }
 
 /**
@@ -170,7 +176,7 @@ export class OverviewSaves extends Emitter {
 
   private state(id: string): OverviewState {
     let s = this.states.get(id);
-    if (!s) this.states.set(id, (s = { local: null, server: null, inflight: false, queued: null, failed: null, edited: false }));
+    if (!s) this.states.set(id, (s = { local: null, server: null, inflight: false, queued: null, failed: null, edited: false, uncertain: false }));
     return s;
   }
 
@@ -225,12 +231,14 @@ export class OverviewSaves extends Emitter {
     while (s.queued !== null) {
       const v = s.queued;
       s.queued = null;
-      if (s.server && v === s.server.value) continue;
+      if (!s.uncertain && s.server && v === s.server.value) continue;
       s.inflight = true;
       try {
         const saved = await this.save(id, v);
         if (!s.server || saved.updatedAt > s.server.updatedAt) s.server = { value: saved.description, updatedAt: saved.updatedAt };
+        s.uncertain = false;
       } catch (err) {
+        s.uncertain = true;
         // Show the server's text again, but keep the user's text (s.local already holds
         // anything queued) so it can be retried or restored. A failed batch that included an
         // explicit edit is the user's newest writing: it replaces an older failed draft. A batch

@@ -18,8 +18,13 @@ const norm = (f: keyof Task, v: unknown) => (f === "deadline" ? v || null : v);
  * What the task panel's Save sends: only fields the user touched (draft.ts revisions) that differ
  * from the newest server copy. Never a field someone else (an agent, another tab) changed.
  */
-export function taskChanges(d: Draft<Task>): TaskEdit {
-  return draftChanges(d, TASK_EDIT_FIELDS, norm) as TaskEdit;
+export function taskChanges(d: Draft<Task>, uncertain: ReadonlySet<string> = new Set()): TaskEdit {
+  const out = draftChanges(d, TASK_EDIT_FIELDS, norm) as TaskEdit;
+  // Fields of a save that failed after being sent: the server may hold that save (its answer
+  // was lost), so the base can't be trusted for them — send the user's value even if it equals
+  // it (save B over A, revert to A, B commits but its answer is lost: A must still be sent).
+  for (const f of TASK_EDIT_FIELDS) if (uncertain.has(f) && f in d.revs) (out as Record<string, unknown>)[f] = norm(f, d.value[f]);
+  return out;
 }
 
 // ---- deep links --------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { isComposing } from "@/lib/keys";
 import { type SearchDoc, SEARCH_TYPES, type SearchType, searchViewResults } from "@/lib/search";
 
 import { Highlight } from "./CommandPalette";
@@ -58,7 +59,7 @@ export function SearchView({ docs, q, types, onChange, onPick }: Props) {
         maxLength={200}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && hits[0]) onPick(hits[0].doc);
+          if (e.key === "Enter" && !isComposing(e) && hits[0]) onPick(hits[0].doc);
         }}
       />
       <div className="flex flex-wrap gap-1" role="group" aria-label="Result types">

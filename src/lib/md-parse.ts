@@ -232,8 +232,8 @@ class InlineScan {
 
   /**
    * Index of the "]" matching the "[" at `open` (within SCAN_WINDOW), or -1 — exactly what
-   * scanning from `open` finds: escaped brackets don't count, and a backtick skips to the next
-   * backtick (a code span) when that is inside the window.
+   * scanning from `open` finds: escaped brackets don't count, and a code span (a run of n
+   * backticks to the next run of exactly n, as the inline loop reads it) hides its brackets.
    *
    * Linear: bracket depth counting escapes only is precomputed (escapes are opener-independent),
    * and with no backtick between the opener and that answer the scan would find the same thing
@@ -260,8 +260,12 @@ class InlineScan {
       const c = s[j];
       if (c === "\\") j++;
       else if (c === "`") {
-        const close = this.next("`", j + 1);
-        if (close !== -1 && close < limit) j = close;
+        // A code span exactly as the inline loop reads one: a run of n backticks closes at the
+        // next run of exactly n ("[Use ``](x)`` syntax](/g)": the "](x)" is code, not the end).
+        let n = 1;
+        while (s[j + n] === "`") n++;
+        const close = this.codeCloser(n, j + n);
+        j = close !== -1 && close < limit ? close + n - 1 : j + n - 1;
       } else if (c === "[") depth++;
       else if (c === "]" && --depth === 0) break;
     }

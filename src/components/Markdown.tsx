@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { isComposing } from "@/lib/keys";
 import { applyFormat, editorText, type Format } from "@/lib/md-format";
 import { setTaskChecked } from "@/lib/md-parse";
 import { renderMarkdown } from "@/lib/md-render";
@@ -101,7 +102,7 @@ export function MarkdownEditor({ value: raw, onChange, onToggleTask, placeholder
       }
     }
     // Enter inside a list continues it ("- [ ] " → next item); on an empty item, ends it.
-    if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && !isComposing(e)) {
       const el = e.currentTarget;
       if (el.selectionStart === el.selectionEnd) {
         const at = el.selectionStart;

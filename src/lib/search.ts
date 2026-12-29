@@ -48,11 +48,14 @@ export function fold(s: string): string {
 // each miss evict the next document needed — every keystroke re-folding everything. With room
 // for twice the documents, every live body stays; stale texts (from edits) age out first.
 // Each entry remembers the pass (ranking or filtering run) that last used it. When full, the
-// oldest entry is evicted only if it wasn't used in the CURRENT pass; otherwise the new text is
-// folded without being cached. Plain LRU thrashes on a working set just over capacity: a pass
-// walks every document in the same order, so each insert evicts the next document needed —
-// 501 bodies of 16K chars against a 16M-char budget missed all 501 on every keystroke. Now the
-// resident set stays put and only the overflow is re-folded.
+// oldest entry is evicted only if it is COLD — used neither in this pass nor the previous one;
+// otherwise the new text is folded without being cached. Plain LRU thrashes on a working set
+// just over capacity: a pass walks every document in the same order, so each insert evicts the
+// next document needed (501 × 16K-char bodies against a 16M-char budget: 501 misses per
+// keystroke). Protecting only the current pass wasn't enough: when the set of bodies a query
+// needs changes ("a" → "ab" adds the one whose title stops matching), the first newcomer would
+// evict last pass's entries that this pass hasn't reached yet, cascading. Two passes of warmth
+// keep the resident set put; the overflow is re-folded, and texts nobody needs age out.
 const foldCache = new Map<string, { f: string; pass: number }>();
 const FOLD_CACHE_MIN = 4_000;
 // Also bounded by weight (characters held, key + folded value): a few huge bodies must not pin
@@ -96,7 +99,7 @@ export function foldCached(s: string): string {
   if (weight > FOLD_CACHE_MAX_CHARS / 4) return f; // one text that big isn't worth evicting for
   while (foldCache.size >= foldCacheMax || foldCacheChars + weight > FOLD_CACHE_MAX_CHARS) {
     const [old, entry] = foldCache.entries().next().value!;
-    if (entry.pass === foldPass) return f; // everything cached is in use now: don't thrash
+    if (entry.pass >= foldPass - 1) return f; // the oldest is still warm: don't thrash
     foldCacheChars -= 2 * old.length;
     foldCache.delete(old);
   }

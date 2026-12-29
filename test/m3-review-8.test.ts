@@ -6,7 +6,7 @@ import { DEFAULT_FILTERS, filterTasks, filterWithFinished, withFinished, type Ta
 import { parseMarkdown, type Inline } from "../src/lib/md-parse.ts";
 import { foldStats, rankDocs, type SearchDoc } from "../src/lib/search.ts";
 import type { Task } from "../src/lib/storage/types.ts";
-import { SLACK, linearCeiling } from "./timing.ts";
+import { SLACK, linearCeiling, pairBest } from "./timing.ts";
 
 // ---- 1. unmatched openers -----------------------------------------------------------------------
 
@@ -30,8 +30,9 @@ describe("pass 8 · 1: unmatched emphasis, code and brackets don't rescan overla
   // Each was 75–350 ms per 200 KB (every opener scanned a 1,000-char window to its end).
   for (const unit of ["*a ", "_a _", "[a", "[[a]", "![a", "[a\\]", "``a```", "**a **", "~~a ~~"]) {
     test(`200 KB of ${JSON.stringify(unit)}: fast and linear`, () => {
-      const big = best(doc(unit, 200_000));
-      const small = best(doc(unit, 50_000));
+      const bigSrc = doc(unit, 200_000);
+      const smallSrc = doc(unit, 50_000);
+      const { small, big } = pairBest(() => parseMarkdown(smallSrc), () => parseMarkdown(bigSrc));
       assert.ok(big < 60 * SLACK, `${big.toFixed(1)}ms`);
       assert.ok(big < linearCeiling(small), `${small.toFixed(1)} → ${big.toFixed(1)}ms`);
     });

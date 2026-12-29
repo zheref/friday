@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 
 import { assignOptions, optionLabel, reassignLabel } from "../src/lib/assignments.ts";
 import { parseMarkdown, type Inline } from "../src/lib/md-parse.ts";
-import { SLACK, linearCeiling } from "./timing.ts";
+import { SLACK, linearCeiling, pairBest } from "./timing.ts";
 
 const best = (src: string) => {
   let b = Infinity;
@@ -29,10 +29,10 @@ const links = (src: string): string[] => {
 describe("pass 7 · 1: a rejected bare-URL run is scanned once, not per 'https://' in it", () => {
   test('199,940 chars of repeated "https://" (was 804 ms)', () => {
     const src = paragraphs("https://".repeat(24_993));
-    const ms = best(src);
-    assert.ok(ms < 80 * SLACK, `${ms.toFixed(0)}ms`);
+    const smallSrc = paragraphs("https://".repeat(6_250));
     // Linear: 4× the input costs about 4× the time, not 16×.
-    const small = best(paragraphs("https://".repeat(6_250)));
+    const { small, big: ms } = pairBest(() => parseMarkdown(smallSrc), () => parseMarkdown(src));
+    assert.ok(ms < 80 * SLACK, `${ms.toFixed(0)}ms`);
     assert.ok(ms < linearCeiling(small), `${small.toFixed(1)} → ${ms.toFixed(1)}ms`);
   });
 

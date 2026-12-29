@@ -292,7 +292,7 @@ describe("pass 10 · 8: Search recovers projects after an initial /projects fail
   test("Workspace.tsx: every index round (opening Search / the palette, Retry) retries a failed /projects", () => {
     const src = readFileSync(new URL("../src/components/Workspace.tsx", import.meta.url), "utf8");
     const effect = src.slice(src.indexOf("const wantIndex ="), src.indexOf("const retryIndex"));
-    assert.ok(effect.includes("if (projectsFailedRef.current) void loadProjects();"));
+    assert.match(effect, /\n {4}void loadProjects\(\);/); // every round (pass 11: not only after a failure)
     assert.ok(src.includes("const indexSummary = searchSummary(summarize(index), projectsFailed);"));
   });
 });

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { indexHint, type IndexSummary } from "@/lib/client-store";
 import { FocusReturn } from "@/lib/focus-return";
+import { isComposing } from "@/lib/keys";
 import { fold, highlightRuns, matchToken, type SearchDoc, searchDocs, type SearchHit, tokenize } from "@/lib/search";
 
 export interface PaletteAction {
@@ -132,6 +133,7 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
   }
 
   function onKey(e: React.KeyboardEvent) {
+    if (isComposing(e)) return; // the IME's own Enter and arrows
     const n = items.length;
     if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
       e.preventDefault();

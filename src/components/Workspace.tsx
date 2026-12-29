@@ -110,10 +110,9 @@ function WorkspaceInner() {
   // mixed in. The TaskStore keeps the newest server copy of every task (by updatedAt) plus the
   // patches in flight; views render store.view(task). See lib/client-store.ts.
   const [projects, setProjects] = useState<Project[] | null>(null);
-  // The last /projects load failed (the list shown may be empty or stale): every index round
-  // retries it, so Search and the palette recover once the connection is back.
+  // The last /projects load failed (the list shown may be empty or stale): Search and the
+  // palette say their results are partial, with a Retry.
   const [projectsFailed, setProjectsFailed] = useState(false);
-  const projectsFailedRef = useRef(false);
   const [ctxState, setCtx] = useState<ProjectContext | null>(null);
   /** The project whose last context load failed (not 404): what's loaded stays on screen. */
   const [ctxFailed, setCtxFailed] = useState<string | null>(null);
@@ -169,12 +168,10 @@ function WorkspaceInner() {
     try {
       setProjects(await api.projects());
       setOffline(false);
-      projectsFailedRef.current = false;
       setProjectsFailed(false);
     } catch {
       setOffline(true);
       setProjects((p) => p ?? []);
-      projectsFailedRef.current = true;
       setProjectsFailed(true);
     }
   }, []);
@@ -211,12 +208,15 @@ function WorkspaceInner() {
   // Each part is published the moment IT settles: a slow or failed /links never holds back the
   // tasks the Deadlines and Assignments views need.
   const wantIndex = palette || view !== "project";
+  const wantIndexRef = useRef(wantIndex);
+  wantIndexRef.current = wantIndex;
   useEffect(() => {
     if (!wantIndex) return;
     const round = ++indexRound.current;
     setIndex((prev) => startRound(prev, round));
-    // Projects are part of what Search and the palette search: retry them if they failed.
-    if (projectsFailedRef.current) void loadProjects();
+    // Projects are part of what Search and the palette search: refresh them with the rest, so
+    // one created meanwhile (by an agent's CLI, another tab) shows up, and a failed load recovers.
+    void loadProjects();
     const loads: Record<IndexPart, () => Promise<unknown[]>> = { tasks: api.tasks, notes: api.notes, decisions: api.decisions, links: api.links };
     for (const part of Object.keys(loads) as IndexPart[]) {
       loads[part]().then(
@@ -231,7 +231,7 @@ function WorkspaceInner() {
   const retryIndex = useCallback(() => setIndexRev((r) => r + 1), []);
 
   const refresh = useCallback(() => {
-    loadProjects();
+    if (!wantIndexRef.current) loadProjects(); // otherwise the index round below loads them
     loadCtx();
     setIndexRev((r) => r + 1);
   }, [loadProjects, loadCtx]);
