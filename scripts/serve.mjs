@@ -45,7 +45,8 @@ if (!fs.existsSync(path.join(root, ".next", "BUILD_ID"))) {
 globalThis[Symbol.for("friday.trustedRemoteAddr")] = true;
 
 // Report the gate exactly as the app will enforce it (same loader; never prints the token).
-const { loadAccessConfig } = await import("../src/lib/auth.ts");
+// Plain JS (no type stripping needed), so this works on every supported Node.
+const { loadAccessConfig } = await import("../src/lib/access-config.mjs");
 const gate = loadAccessConfig(process.env, undefined, true);
 const loopbackBind = ["127.0.0.1", "::1", "localhost"].includes(hostname);
 let gateStatus;

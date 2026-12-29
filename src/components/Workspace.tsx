@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api, clearLocalApiCaches, copyText } from "@/lib/client";
+import { announceLocked, api, clearLocalApiCaches, copyText, onLockedElsewhere } from "@/lib/client";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
 
 import { DecisionsSection, FilesSection, LinksSection, NotesSection } from "./Sections";
@@ -81,6 +81,19 @@ function WorkspaceInner() {
     loadProjects();
     api.session().then(setSession).catch(() => {});
   }, [loadProjects]);
+  useEffect(
+    // Another tab locked this browser: the session cookie is gone for every tab, so drop what
+    // this tab is showing right away rather than leaving workspace data on screen until next fetch.
+    () =>
+      onLockedElsewhere(() => {
+        setOpenTaskId(null);
+        setCtx(null);
+        setProjects(null);
+        const here = `${window.location.pathname}${window.location.search}`;
+        window.location.replace(`/unlock?next=${encodeURIComponent(here)}`);
+      }),
+    [],
+  );
   useEffect(() => {
     loadCtx();
   }, [loadCtx]);
@@ -203,6 +216,10 @@ function WorkspaceInner() {
       toast("Couldn’t reach the server to sign out — this browser’s session is still valid. Try again when online.", "error");
       return;
     }
+    announceLocked();
+    setOpenTaskId(null);
+    setCtx(null);
+    setProjects(null);
     window.location.assign("/unlock");
   }
 

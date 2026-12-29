@@ -24,9 +24,25 @@ export function isSafeFilename(name: unknown): name is string {
   );
 }
 
-/** Reduce any client-supplied filename to the safe invariant above. */
+/**
+ * Reduce any client-supplied filename to the safe invariant above. Truncates by code point (never
+ * splitting a surrogate pair) and trims AFTER truncating, so the result always satisfies
+ * isSafeFilename().
+ */
 export function toSafeFilename(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? "";
-  const clean = base.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 255);
-  return clean && clean !== "." && clean !== ".." ? clean : "file";
+  const base = String(name).split(/[\\/]/).pop() ?? "";
+  const clean = Array.from(base.replace(/[\u0000-\u001f\u007f]/g, "").trim()).slice(0, 255).join("").trim();
+  return isSafeFilename(clean) ? clean : "file";
+}
+
+// ---- task fields: one definition for API writes AND backup restore ---------------
+
+export const MAX_ASSIGNEES = 20;
+export const MAX_ASSIGNEE_NAME = 120;
+
+/** YYYY-MM-DD, or an ISO datetime (minutes required, seconds/ms/offset optional). */
+const DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+
+export function isIsoDate(v: unknown): v is string {
+  return typeof v === "string" && DATE_RE.test(v) && !Number.isNaN(Date.parse(v));
 }

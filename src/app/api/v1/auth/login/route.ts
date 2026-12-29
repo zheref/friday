@@ -5,8 +5,8 @@ import {
   clearLoginFailures,
   isHttps,
   loginThrottle,
+  loginThrottleKey,
   recordLoginFailure,
-  REMOTE_ADDR_HEADER,
   safeEqual,
   sessionCookieHeader,
   signSession,
@@ -22,7 +22,7 @@ export const POST = handle(
     if (cfg.error) throw new HttpError(503, "Access gate is misconfigured on the server");
     if (!cfg.token) return NextResponse.json({ data: { authenticated: true, authRequired: false } });
 
-    const client = req.headers.get(REMOTE_ADDR_HEADER) || "unknown";
+    const client = loginThrottleKey(req.headers, cfg);
     const wait = loginThrottle(client);
     if (wait) {
       return NextResponse.json(

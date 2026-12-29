@@ -140,7 +140,7 @@ describe("validateBackup", () => {
     assert.ok(issues.some((i) => i.startsWith("tasks[0].status must be one of")));
     assert.ok(issues.some((i) => i.startsWith("tasks[1].assignees has an entry with an invalid kind")));
     assert.ok(issues.some((i) => i.startsWith("projects[0].id must be an id")));
-    assert.ok(issues.some((i) => i === "notes[0] has unknown field(s): sneaky"));
+    assert.ok(issues.some((i) => /^notes\[0\] \(note_[\w-]+\) has unknown field\(s\): sneaky$/.test(i)), "names the record");
   });
 
   test("referential integrity: unknown projects/tasks, duplicates, self links", async () => {

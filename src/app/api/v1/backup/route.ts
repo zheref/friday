@@ -1,5 +1,5 @@
 import { HttpError, handle, ok, readTextLimited } from "@/lib/api";
-import { validateBackup } from "@/lib/backup";
+import { BackupValidationError, validateBackup } from "@/lib/backup";
 import { APP_VERSION } from "@/lib/config";
 import { getStorage } from "@/lib/storage";
 
@@ -11,6 +11,22 @@ const MAX_BACKUP_BYTES = Number(process.env.FRIDAY_MAX_BACKUP_MB ?? 100) * 1024 
 /** GET /api/v1/backup — full workspace JSON (attachment metadata only). ?download sets a filename. */
 export const GET = handle(async (req) => {
   const snap = await getStorage().exportWorkspace(APP_VERSION);
+  // Never hand out a backup that POST would refuse: records written under older, looser rules
+  // (e.g. M1 deadlines or assignee lists) are reported by id instead, so they can be fixed first.
+  try {
+    validateBackup(structuredClone(snap));
+  } catch (err) {
+    if (!(err instanceof BackupValidationError)) throw err;
+    return Response.json(
+      {
+        error: {
+          message: "This workspace has records a backup could not restore; fix them, then export again",
+          issues: err.issues,
+        },
+      },
+      { status: 422, headers: { "cache-control": "no-store" } },
+    );
+  }
   const download = new URL(req.url).searchParams.has("download");
   return new Response(JSON.stringify(snap, null, 2), {
     headers: {

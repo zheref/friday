@@ -1,6 +1,6 @@
 // Workspace backup format + strict validation. Pure: no storage, no IO.
 
-import { isSafeFilename, MAX_METADATA_BYTES, metadataBytes } from "./limits";
+import { isIsoDate, isSafeFilename, MAX_ASSIGNEE_NAME, MAX_ASSIGNEES, MAX_METADATA_BYTES, metadataBytes } from "./limits";
 import {
   ASSIGNEE_KINDS,
   type Attachment,
@@ -69,13 +69,16 @@ const metadataCheck: Check = (v) =>
 const safeFilename: Check = (v) =>
   isSafeFilename(v) ? null : "must be a plain file name (no path separators, control characters, '.' or '..'; ≤255 chars)";
 const nonNegInt: Check = (v) => (Number.isInteger(v) && (v as number) >= 0 ? null : "must be a non-negative integer");
+/** Same rule as task writes (api.nullableDate): ISO-shaped date/datetime or null. */
+const deadlineCheck: Check = (v) =>
+  v === null || isIsoDate(v) ? null : "must be a date (YYYY-MM-DD), an ISO datetime, or null";
 const sha: Check = (v) => (typeof v === "string" && /^[a-f0-9]{64}$/.test(v) ? null : "must be a sha256 hex digest");
 const assigneesCheck: Check = (v) => {
   if (!Array.isArray(v)) return "must be an array";
-  if (v.length > 50) return "has more than 50 entries";
+  if (v.length > MAX_ASSIGNEES) return `has more than ${MAX_ASSIGNEES} entries`;
   for (const a of v) {
     if (!isObj(a) || !(ASSIGNEE_KINDS as readonly string[]).includes(a.kind as string)) return "has an entry with an invalid kind";
-    if (typeof a.name !== "string" || !a.name.trim() || a.name.length > 120) return "has an entry with an invalid name";
+    if (typeof a.name !== "string" || !a.name.trim() || a.name.length > MAX_ASSIGNEE_NAME) return "has an entry with an invalid name";
   }
   return null;
 };
@@ -87,7 +90,7 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
   },
   tasks: {
     id: id("tsk"), projectId: id("prj"), title: text(300, true), body: text(), status: oneOf(TASK_STATUSES),
-    priority: oneOf(TASK_PRIORITIES), deadline: isoOrNull, assignees: assigneesCheck, createdAt: iso, updatedAt: iso,
+    priority: oneOf(TASK_PRIORITIES), deadline: deadlineCheck, assignees: assigneesCheck, createdAt: iso, updatedAt: iso,
   },
   notes: { id: id("note"), projectId: id("prj"), title: text(300, true), body: text(), createdAt: iso, updatedAt: iso },
   decisions: {
@@ -103,37 +106,59 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
   },
 };
 
-const MAX_ROWS = 100_000;
+export const MAX_ROWS = 100_000;
+/** Validation stops collecting (and stops working) once this many issues are found. */
+export const MAX_ISSUES = 200;
 
-/** Validate an untrusted JSON value as a backup. Returns it typed, or throws with every issue found. */
+/** Validate an untrusted JSON value as a backup. Returns it typed, or throws with the issues found. */
 export function validateBackup(input: unknown): WorkspaceSnapshot {
   const issues: string[] = [];
   if (!isObj(input)) throw new BackupValidationError(["backup must be a JSON object"]);
   if (input.format !== BACKUP_FORMAT) issues.push(`format must be "${BACKUP_FORMAT}"`);
   if (input.version !== BACKUP_VERSION) issues.push(`version ${String(input.version)} is not supported (expected ${BACKUP_VERSION})`);
 
+  // Size limits first and fatal: never walk an oversized collection.
+  for (const collection of Object.keys(SCHEMAS)) {
+    const rows = input[collection];
+    if (Array.isArray(rows) && rows.length > MAX_ROWS) {
+      throw new BackupValidationError([...issues, `${collection} has ${rows.length} rows (limit ${MAX_ROWS})`]);
+    }
+  }
+
+  const add = (issue: string) => {
+    issues.push(issue);
+    if (issues.length >= MAX_ISSUES) {
+      throw new BackupValidationError([...issues, `stopped after ${MAX_ISSUES} issues`]);
+    }
+  };
+  /** Name the record, so a refused export says exactly what to fix. */
+  const where = (collection: string, i: number, row: Record<string, unknown>) =>
+    `${collection}[${i}]${typeof row.id === "string" && row.id.length <= 80 ? ` (${row.id})` : ""}`;
+
   for (const [collection, schema] of Object.entries(SCHEMAS)) {
     const rows = input[collection];
     if (!Array.isArray(rows)) {
-      issues.push(`${collection} must be an array`);
+      add(`${collection} must be an array`);
       continue;
     }
-    if (rows.length > MAX_ROWS) issues.push(`${collection} has more than ${MAX_ROWS} rows`);
     const seen = new Set<string>();
-    rows.forEach((row, i) => {
-      if (!isObj(row)) return issues.push(`${collection}[${i}] must be an object`);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!isObj(row)) {
+        add(`${collection}[${i}] must be an object`);
+        continue;
+      }
       for (const [field, check] of Object.entries(schema)) {
         const problem = check(row[field]);
-        if (problem) issues.push(`${collection}[${i}].${field} ${problem}`);
+        if (problem) add(`${collection}[${i}].${field} ${problem}${typeof row.id === "string" && field !== "id" ? ` (${row.id.slice(0, 80)})` : ""}`);
       }
       const extra = Object.keys(row).filter((k) => !(k in schema));
-      if (extra.length) issues.push(`${collection}[${i}] has unknown field(s): ${extra.join(", ")}`);
+      if (extra.length) add(`${where(collection, i, row)} has unknown field(s): ${extra.slice(0, 10).join(", ")}`);
       if (typeof row.id === "string") {
-        if (seen.has(row.id)) issues.push(`${collection}[${i}].id "${row.id}" is duplicated`);
+        if (seen.has(row.id)) add(`${collection}[${i}].id "${row.id.slice(0, 80)}" is duplicated`);
         seen.add(row.id);
       }
-    });
-    if (issues.length > 200) break;
+    }
   }
   if (issues.length) throw new BackupValidationError(issues);
 

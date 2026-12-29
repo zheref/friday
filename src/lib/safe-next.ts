@@ -14,6 +14,9 @@ export function safeNext(raw: string | null | undefined, origin: string): string
     return "/";
   }
   if (url.origin !== new URL(origin).origin) return "/";
+  // A same-origin URL can still normalise to a path like "//evil.example" (e.g. "/.//evil.example");
+  // handed back as a string, the browser would read that as protocol-relative → external.
+  if (url.pathname.startsWith("//") || url.pathname.startsWith("/\\")) return "/";
   if (url.pathname === "/unlock" || url.pathname.startsWith("/unlock/")) return "/";
   return `${url.pathname}${url.search}${url.hash}`;
 }

@@ -4,6 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const BASE = (process.env.FRIDAY_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
 let TOKEN = process.env.FRIDAY_ACCESS_TOKEN?.trim() || "";
@@ -65,15 +66,56 @@ Priority: low|medium|high|urgent · Assignee kinds: self|agent|person`;
 // ---- arg parsing ------------------------------------------------------------
 
 const REPEATABLE = new Set(["assignee", "meta"]);
-const BOOLEAN = new Set(["context", "pretty", "compact", "help", "download", "force", "replace"]);
+
+// Switches (flags without a value) are per command: `--context` is a switch for `projects get`
+// but takes text for `decisions create/update`.
+const GLOBAL_SWITCHES = ["pretty", "compact", "help"];
+const COMMAND_SWITCHES = {
+  seed: ["force"],
+  "backup import": ["replace"],
+  "projects get": ["context"],
+};
+
+/** Positional arguments each command accepts after `<resource> <action>`; anything extra is an error. */
+const ONE_ARG = new Set([
+  "backup import",
+  "projects get", "projects update", "projects delete", "projects export",
+  "tasks get", "tasks update", "tasks done", "tasks start", "tasks block", "tasks delete", "tasks export",
+  "notes get", "notes update", "notes delete",
+  "decisions get", "decisions update", "decisions delete",
+  "links delete",
+  "attachments get", "attachments upload", "attachments download", "attachments delete",
+]);
+export const positionalLimit = (resource, action) => (ONE_ARG.has(action ? `${resource} ${action}` : resource) ? 1 : 0);
 
 export class UsageError extends Error {}
+
+/** The first two bare words (resource, action), skipping global switches and value flags. */
+function leadingWords(argv) {
+  const words = [];
+  for (let i = 0; i < argv.length && words.length < 2; i++) {
+    const a = argv[i];
+    if (a === "-h") continue;
+    if (a.startsWith("--")) {
+      const k = a.slice(2);
+      if (!k.includes("=") && !GLOBAL_SWITCHES.includes(k)) i++; // value flag: skip its value
+      continue;
+    }
+    words.push(a);
+  }
+  return words;
+}
+
+export function switchesFor(resource, action) {
+  return new Set([...GLOBAL_SWITCHES, ...(COMMAND_SWITCHES[resource] ?? []), ...(action ? COMMAND_SWITCHES[`${resource} ${action}`] ?? [] : [])]);
+}
 
 /** Boolean flags take no value, or exactly one of these. Anything else is a usage error. */
 const TRUE_WORDS = new Set(["true", "1", "yes", "on"]);
 const FALSE_WORDS = new Set(["false", "0", "no", "off"]);
 
 export function parse(argv) {
+  const BOOLEAN = switchesFor(...leadingWords(argv));
   const pos = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
@@ -354,31 +396,66 @@ const commands = {
 
 // ---- main -------------------------------------------------------------------
 
-async function main() {
-let parsed;
-try {
-  parsed = parse(process.argv.slice(2));
-} catch (err) {
-  if (err instanceof UsageError) die(err.message);
-  throw err;
-}
-const { pos, flags } = parsed;
-if (flags.compact) PRETTY = false;
-if (typeof flags.token === "string") TOKEN = flags.token.trim();
-const [resource, action, ...rest] = pos;
-if (!resource || flags.help || resource === "help") {
-  process.stdout.write(HELP + "\n");
-  process.exit(0);
-}
-const entry = commands[resource];
-if (!entry) die(`unknown resource "${resource}". Run: friday help`);
-if (typeof entry === "function") await entry({ pos: [action, ...rest].filter(Boolean), flags });
-else {
-  const fn = entry[action];
-  if (!fn) die(`unknown action "${action ?? ""}" for ${resource}. Actions: ${Object.keys(entry).join(", ")}`);
-  await fn({ pos: rest, flags });
-}
+/**
+ * Parse argv and pick the command, rejecting anything it would otherwise silently ignore — an
+ * extra positional such as `backup import f.json --replace false` must never run as `--replace`.
+ */
+export function resolve(argv) {
+  const { pos, flags } = parse(argv);
+  const [resource, action, ...rest] = pos;
+  if (!resource || flags.help || resource === "help") return { help: true, flags };
+  if (!Object.hasOwn(commands, resource)) throw new UsageError(`unknown resource "${resource}". Run: friday help`);
+  const entry = commands[resource];
+  let fn, args, key;
+  if (typeof entry === "function") {
+    fn = entry;
+    args = [action, ...rest].filter((x) => x !== undefined);
+    key = [resource];
+  } else {
+    if (!action || !Object.hasOwn(entry, action)) {
+      throw new UsageError(`unknown action "${action ?? ""}" for ${resource}. Actions: ${Object.keys(entry).join(", ")}`);
+    }
+    fn = entry[action];
+    args = rest;
+    key = [resource, action];
+  }
+  const limit = positionalLimit(...key);
+  if (args.length > limit) {
+    throw new UsageError(`unexpected argument "${args[limit]}" for \`friday ${key.join(" ")}\`. Run: friday help`);
+  }
+  return { fn, pos: args, flags };
 }
 
-// Run only when executed (`friday …`, `node bin/friday.mjs …`), not when imported by tests.
-if (import.meta.main) await main();
+async function main() {
+  let cmd;
+  try {
+    cmd = resolve(process.argv.slice(2));
+  } catch (err) {
+    if (err instanceof UsageError) die(err.message);
+    throw err;
+  }
+  const { flags } = cmd;
+  if (flags.compact) PRETTY = false;
+  if (typeof flags.token === "string") TOKEN = flags.token.trim();
+  if (cmd.help) {
+    process.stdout.write(HELP + "\n");
+    process.exit(0);
+  }
+  await cmd.fn({ pos: cmd.pos, flags });
+}
+
+/**
+ * Run only when executed (`friday …` via the npm bin symlink, or `node bin/friday.mjs …`), not
+ * when imported by tests. Compares real paths, which works on every supported Node — unlike
+ * import.meta.main (absent before 22.18 / 24.2, where the CLI would silently do nothing).
+ */
+export function isEntryPoint(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false;
+  try {
+    return pathToFileURL(fs.realpathSync(argv1)).href === moduleUrl;
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) await main();

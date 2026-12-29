@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
-import { toSafeFilename } from "../limits";
+import { isSafeFilename, toSafeFilename } from "../limits";
 import {
   type Assignee,
   type Attachment,
@@ -661,7 +661,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
       id: String(r.id),
       projectId: String(r.project_id),
       taskId: r.task_id == null ? null : String(r.task_id),
-      filename: String(r.filename),
+      // Rows written before filenames were constrained are shown/exported in the safe form.
+      filename: isSafeFilename(String(r.filename)) ? String(r.filename) : toSafeFilename(String(r.filename)),
       mimeType: String(r.mime_type),
       size: Number(r.size),
       sha256: String(r.sha256),

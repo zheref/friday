@@ -13,141 +13,23 @@
 // disabled entirely and every client must authenticate (a client could send the header itself).
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-export const REMOTE_ADDR_HEADER = "x-friday-remote-addr";
+import { type AccessConfig, loadAccessConfig, REMOTE_ADDR_HEADER } from "./access-config.mjs";
+
+// Config loading lives in plain JS so scripts/serve.mjs can use it on any supported Node.
+export {
+  type AccessConfig,
+  expandHome,
+  loadAccessConfig,
+  MIN_TOKEN_LENGTH,
+  parseDotenv,
+  REMOTE_ADDR_HEADER,
+  TRUSTED_WRAPPER_MARK,
+  trustedWrapperActive,
+} from "./access-config.mjs";
+
 export const SESSION_COOKIE = "friday_session";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
-export const MIN_TOKEN_LENGTH = 16;
-
-/** Set on globalThis by scripts/serve.mjs, which overwrites REMOTE_ADDR_HEADER on every request. */
-export const TRUSTED_WRAPPER_MARK = Symbol.for("friday.trustedRemoteAddr");
-
-export function trustedWrapperActive(): boolean {
-  return (globalThis as Record<symbol, unknown>)[TRUSTED_WRAPPER_MARK] === true;
-}
-
-export interface AccessConfig {
-  /** The configured token, or null when the gate is off. Never log or return this. */
-  token: string | null;
-  /** When true, loopback requests must authenticate too. */
-  authLoopback: boolean;
-  /** Set when configuration exists but is unusable; the gate then fails closed. */
-  error: string | null;
-  /** Where the token came from (for diagnostics; never the value). */
-  source: "env" | "file" | "none";
-  /** True only when scripts/serve.mjs vouches for REMOTE_ADDR_HEADER; otherwise no loopback exemption. */
-  trustedRemoteAddr: boolean;
-}
-
-// ---- dotenv -------------------------------------------------------------------
-
-/**
- * Minimal, safe dotenv parser: KEY=value lines, optional `export `, '#' comments, single or
- * double quotes (double-quoted values honour \n \r \t \" \\). No variable expansion, no command
- * substitution, nothing is ever evaluated.
- */
-export function parseDotenv(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const rawLine of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
-    if (!m) continue;
-    const [, key, rest] = m;
-    let value = rest;
-    if (value.startsWith('"')) {
-      const end = findClosingQuote(value, '"');
-      value = value
-        .slice(1, end === -1 ? undefined : end)
-        .replace(/\\([nrt"\\])/g, (_, c: string) => ({ n: "\n", r: "\r", t: "\t", '"': '"', "\\": "\\" })[c]!);
-    } else if (value.startsWith("'")) {
-      const end = value.indexOf("'", 1);
-      value = value.slice(1, end === -1 ? undefined : end);
-    } else {
-      value = value.replace(/\s+#.*$/, "").trim();
-    }
-    out[key] = value;
-  }
-  return out;
-}
-
-function findClosingQuote(s: string, q: string): number {
-  for (let i = 1; i < s.length; i++) {
-    if (s[i] === "\\") i++;
-    else if (s[i] === q) return i;
-  }
-  return -1;
-}
-
-export function expandHome(p: string): string {
-  if (p === "~") return os.homedir();
-  if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
-  return p;
-}
-
-const truthy = (v: string | undefined) => v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
-
-/**
- * Resolve the access configuration. Direct env wins over the env file. The file is read only for
- * the FRIDAY_* keys this module understands; its other contents are ignored and never echoed.
- */
-export function loadAccessConfig(
-  env: Record<string, string | undefined> = process.env,
-  readFile: (p: string) => string = (p) => fs.readFileSync(p, "utf8"),
-  trustedRemoteAddr: boolean = trustedWrapperActive(),
-): AccessConfig {
-  let token = env.FRIDAY_ACCESS_TOKEN?.trim() || null;
-  // An empty variable means "unset" (so it never shadows the env file's value).
-  let authLoopbackRaw = env.FRIDAY_AUTH_LOOPBACK?.trim() || undefined;
-  let source: AccessConfig["source"] = token ? "env" : "none";
-
-  const file = env.FRIDAY_LAN_ENV_FILE?.trim();
-  if (file && (!token || authLoopbackRaw === undefined)) {
-    let parsed: Record<string, string>;
-    try {
-      parsed = parseDotenv(readFile(expandHome(file)));
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code ?? "unreadable";
-      return {
-        token: null,
-        authLoopback: true,
-        source: "file",
-        trustedRemoteAddr,
-        error: `FRIDAY_LAN_ENV_FILE could not be read (${code}); refusing non-loopback access until fixed`,
-      };
-    }
-    if (!token && parsed.FRIDAY_ACCESS_TOKEN?.trim()) {
-      token = parsed.FRIDAY_ACCESS_TOKEN.trim();
-      source = "file";
-    }
-    if (authLoopbackRaw === undefined) authLoopbackRaw = parsed.FRIDAY_AUTH_LOOPBACK?.trim() || undefined;
-    // Pointing at an env file is a declaration of intent to gate: one that yields no token is a
-    // misconfiguration (empty file, misspelled key), never an intentionally open deployment.
-    if (!token) {
-      return {
-        token: null,
-        authLoopback: true,
-        source: "file",
-        trustedRemoteAddr,
-        error: "FRIDAY_LAN_ENV_FILE does not define FRIDAY_ACCESS_TOKEN; refusing non-loopback access until fixed",
-      };
-    }
-  }
-
-  if (token && token.length < MIN_TOKEN_LENGTH) {
-    return {
-      token: null,
-      authLoopback: true,
-      source,
-      trustedRemoteAddr,
-      error: `FRIDAY_ACCESS_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters; refusing access until fixed`,
-    };
-  }
-  return { token, authLoopback: truthy(authLoopbackRaw), error: null, source, trustedRemoteAddr };
-}
 
 let cachedConfig: AccessConfig | null = null;
 /** Process-wide config (read once). Tests use loadAccessConfig directly. */
@@ -288,18 +170,39 @@ export function isHttps(req: Request): boolean {
 
 const FAIL_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILS = 10;
+/** Bound on tracked clients, so a flood of distinct addresses can't grow memory without limit. */
+export const MAX_THROTTLE_KEYS = 10_000;
 const failures = new Map<string, number[]>();
+
+/**
+ * The client identity login throttling counts against — under the same trust boundary as
+ * decideAccess(): the socket address only when the trusted wrapper vouches for it. Without the
+ * wrapper the address header is client-controlled (rotating it would dodge the limit), so every
+ * client shares one bounded bucket instead.
+ */
+export function loginThrottleKey(headers: Headers, cfg: Pick<AccessConfig, "trustedRemoteAddr">): string {
+  const addr = cfg.trustedRemoteAddr ? headers.get(REMOTE_ADDR_HEADER)?.trim() : "";
+  return addr ? `addr:${addr.slice(0, 64)}` : "untrusted";
+}
 
 /** Returns seconds to wait if this client is throttled, else 0. */
 export function loginThrottle(key: string, now = Date.now()): number {
   const recent = (failures.get(key) ?? []).filter((t) => now - t < FAIL_WINDOW_MS);
-  failures.set(key, recent);
+  if (recent.length) failures.set(key, recent);
+  else failures.delete(key);
   if (recent.length < MAX_FAILS) return 0;
   return Math.ceil((FAIL_WINDOW_MS - (now - recent[0])) / 1000);
 }
 export function recordLoginFailure(key: string, now = Date.now()) {
-  failures.set(key, [...(failures.get(key) ?? []), now]);
+  const list = [...(failures.get(key) ?? []), now].slice(-MAX_FAILS);
+  failures.delete(key); // re-insert so Map order is least-recently-failed first
+  failures.set(key, list);
+  while (failures.size > MAX_THROTTLE_KEYS) failures.delete(failures.keys().next().value!);
 }
 export function clearLoginFailures(key: string) {
   failures.delete(key);
+}
+export const throttledKeyCountForTests = () => failures.size;
+export function resetLoginThrottleForTests() {
+  failures.clear();
 }

@@ -1,5 +1,6 @@
 // Regression tests for the Codex review of M2 (P1 and P2 findings).
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -48,10 +49,11 @@ describe("P1: CLI boolean flags only turn on for an affirmative value", () => {
   test("--replace / --force parsing", async () => {
     const { parse, UsageError } = await import("../bin/friday.mjs");
     assert.equal(parse(["backup", "import", "f.json", "--replace"]).flags.replace, true);
-    for (const v of ["true", "1", "yes", "on", "TRUE"]) assert.equal(parse([`--replace=${v}`]).flags.replace, true, v);
-    for (const v of ["false", "0", "no", "off", "FALSE"]) assert.equal(parse([`--replace=${v}`]).flags.replace, false, v);
-    for (const v of ["", "maybe", "replace", "2"]) assert.throws(() => parse([`--replace=${v}`]), UsageError, `--replace=${v}`);
-    assert.equal(parse(["--force=false"]).flags.force, false);
+    const imp = (flag: string) => parse(["backup", "import", "f.json", flag]);
+    for (const v of ["true", "1", "yes", "on", "TRUE"]) assert.equal(imp(`--replace=${v}`).flags.replace, true, v);
+    for (const v of ["false", "0", "no", "off", "FALSE"]) assert.equal(imp(`--replace=${v}`).flags.replace, false, v);
+    for (const v of ["", "maybe", "replace", "2"]) assert.throws(() => imp(`--replace=${v}`), UsageError, `--replace=${v}`);
+    assert.equal(parse(["seed", "--force=false"]).flags.force, false);
     assert.equal(parse(["seed"]).flags.force, undefined);
     assert.deepEqual(parse(["--title=a=b"]).flags.title, "a=b", "non-boolean values keep '='");
   });
@@ -217,3 +219,189 @@ describe("P2: unlock return target is validated after browser normalisation", ()
     assert.equal(safeNext("", O), "/");
   });
 });
+
+// ---- Codex pass 2 ----------------------------------------------------------------
+
+describe("pass 2 P1: extra positionals never become a destructive switch", () => {
+  test("`backup import f.json --replace false` is a usage error, not a replace", async () => {
+    const { resolve, UsageError } = await import("../bin/friday.mjs");
+    for (const argv of [
+      ["backup", "import", "f.json", "--replace", "false"],
+      ["backup", "import", "f.json", "--replace", "no"],
+      ["backup", "import", "f.json", "extra"],
+      ["seed", "--force", "false"],
+      ["seed", "now"],
+      ["tasks", "delete", "tsk_a", "tsk_b"],
+      ["projects", "list", "stray"],
+    ]) {
+      assert.throws(() => resolve(argv), (e: unknown) => e instanceof UsageError && /unexpected argument/.test(e.message), argv.join(" "));
+    }
+    const ok = resolve(["backup", "import", "f.json", "--replace"]);
+    assert.ok(!ok.help && ok.pos.length === 1 && ok.flags.replace === true);
+    assert.ok(resolve(["help"]).help);
+    assert.throws(() => resolve(["nope"]), UsageError);
+    assert.throws(() => resolve(["tasks", "constructor"]), UsageError, "no prototype lookups");
+  });
+});
+
+describe("pass 2 P2: --context is a switch only where it is one", () => {
+  test("decisions take --context text; projects get takes the switch", async () => {
+    const { parse, resolve, UsageError } = await import("../bin/friday.mjs");
+    assert.equal(parse(["decisions", "create", "--project", "prj_a", "--title", "T", "--context=Background"]).flags.context, "Background");
+    assert.equal(parse(["decisions", "update", "dec_a", "--context", "Why we did it"]).flags.context, "Why we did it");
+    assert.equal(parse(["projects", "get", "prj_a", "--context"]).flags.context, true);
+    assert.throws(() => parse(["projects", "get", "prj_a", "--context=Background"]), UsageError);
+    // Global flags before the resource don't confuse command detection.
+    assert.equal(parse(["--token", "x".repeat(20), "projects", "get", "prj_a", "--context"]).flags.context, true);
+    const r = resolve(["--compact", "decisions", "create", "--context", "c", "--project", "p", "--title", "t"]);
+    assert.ok(!r.help && r.pos.length === 0 && r.flags.context === "c");
+  });
+});
+
+describe("pass 2 P1: CLI and production wrapper run on every supported Node", () => {
+  test("entry-point detection does not depend on import.meta.main", async () => {
+    const { isEntryPoint } = await import("../bin/friday.mjs");
+    const cli = path.join(ROOT, "bin/friday.mjs");
+    const url = `file://${fs.realpathSync(cli)}`;
+    assert.equal(isEntryPoint(cli, url), true);
+    const link = path.join(t.dir, "friday");
+    fs.symlinkSync(cli, link); // how npm installs bins
+    assert.equal(isEntryPoint(link, url), true);
+    assert.equal(isEntryPoint(path.join(ROOT, "test/regressions.test.ts"), url), false);
+    assert.equal(isEntryPoint(undefined, url), false);
+    assert.equal(isEntryPoint("/no/such/file", url), false);
+    const src = fs.readFileSync(cli, "utf8");
+    assert.doesNotMatch(src, /import\.meta\.main\)/, "no import.meta.main gate");
+  });
+
+  test("serve.mjs and its imports contain no TypeScript", () => {
+    const serve = fs.readFileSync(path.join(ROOT, "scripts/serve.mjs"), "utf8");
+    const imports = [...serve.matchAll(/import\(\s*"([^"]+)"\s*\)|from\s+"([^"]+)"/g)].map((m) => m[1] ?? m[2]);
+    assert.ok(imports.includes("../src/lib/access-config.mjs"));
+    for (const spec of imports) assert.doesNotMatch(spec, /\.(c|m)?tsx?$/, `serve.mjs imports ${spec}`);
+  });
+
+  test("CLI and serve.mjs actually run under the oldest installed supported Node, if present", (ctx) => {
+    const n22 = findNode22();
+    if (!n22) return ctx.skip("no Node 22.13–22.17 installed");
+    const help = spawnSync(n22, [path.join(ROOT, "bin/friday.mjs"), "help"], { encoding: "utf8" });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /talk to your local Friday workspace/);
+    const load = spawnSync(n22, ["--input-type=module", "-e", `const m = await import(${JSON.stringify(path.join(ROOT, "src/lib/access-config.mjs"))}); console.log(m.loadAccessConfig({FRIDAY_LAN_ENV_FILE:"/nope"}, undefined, true).error)`], { encoding: "utf8" });
+    assert.equal(load.status, 0, load.stderr);
+    assert.match(load.stdout, /could not be read/);
+  });
+});
+
+describe("pass 2 P2: unlock targets that normalise to a protocol-relative path", () => {
+  test("dot segments, encoded and repeated slashes can't produce //host", () => {
+    const O = "http://192.168.1.81:3130";
+    for (const bad of ["/.//evil.example", "/./\\/evil.example", "/a/..//evil.example", "/%2e//evil.example", "///evil.example"]) {
+      const out = safeNext(bad, O);
+      assert.ok(!out.startsWith("//") && !out.startsWith("/\\"), `${bad} → ${out}`);
+      assert.equal(new URL(out, O).origin, O, `${bad} stays same-origin when navigated`);
+    }
+    assert.equal(safeNext("/.//evil.example", O), "/");
+    assert.equal(safeNext("/a/./b", O), "/a/b");
+  });
+});
+
+describe("pass 2 P2: login throttling uses the same trust boundary as the gate", () => {
+  test("throttle key ignores the address header unless the wrapper vouches for it", async () => {
+    const { loginThrottleKey, REMOTE_ADDR_HEADER } = await import("../src/lib/auth.ts");
+    const h = new Headers({ [REMOTE_ADDR_HEADER]: "10.0.0.7" });
+    assert.equal(loginThrottleKey(h, { trustedRemoteAddr: true }), "addr:10.0.0.7");
+    assert.equal(loginThrottleKey(h, { trustedRemoteAddr: false }), "untrusted");
+    assert.equal(loginThrottleKey(new Headers({ [REMOTE_ADDR_HEADER]: "10.0.0.8" }), { trustedRemoteAddr: false }), "untrusted", "rotating the header doesn't escape");
+    assert.equal(loginThrottleKey(new Headers(), { trustedRemoteAddr: true }), "untrusted");
+  });
+
+  test("tracked clients are bounded", async () => {
+    const a = await import("../src/lib/auth.ts");
+    a.resetLoginThrottleForTests();
+    for (let i = 0; i < a.MAX_THROTTLE_KEYS + 500; i++) a.recordLoginFailure(`addr:k${i}`);
+    assert.equal(a.throttledKeyCountForTests(), a.MAX_THROTTLE_KEYS);
+    for (let i = 0; i < 25; i++) a.recordLoginFailure("addr:hot");
+    assert.ok(a.loginThrottle("addr:hot") > 0, "still throttles");
+    a.resetLoginThrottleForTests();
+  });
+});
+
+describe("pass 2 P2: backup validation is bounded", () => {
+  const base = { format: "friday-backup", version: 1, exportedAt: "2026-01-01T00:00:00Z", app: { name: "friday", version: "x", schemaVersion: 2 }, projects: [], tasks: [], notes: [], decisions: [], links: [], attachments: [] };
+
+  test("an oversized collection is rejected before any row is inspected", async () => {
+    const { MAX_ROWS } = await import("../src/lib/backup.ts");
+    let touched = 0;
+    const row = new Proxy({}, { get: () => (touched++, undefined), ownKeys: () => (touched++, []) });
+    const tasks = new Array(MAX_ROWS + 1).fill(row);
+    assert.throws(() => validateBackup({ ...base, tasks }), (e: unknown) => e instanceof BackupValidationError && /tasks has 100001 rows/.test(e.issues.join()));
+    assert.equal(touched, 0);
+  });
+
+  test("validation stops at the issue budget", async () => {
+    const { MAX_ISSUES } = await import("../src/lib/backup.ts");
+    let visited = 0;
+    const notes = Array.from({ length: 50_000 }, () => new Proxy({}, { ownKeys: () => (visited++, []) }));
+    assert.throws(() => validateBackup({ ...base, notes }), (e: unknown) => {
+      assert.ok(e instanceof BackupValidationError);
+      assert.equal(e.issues.length, MAX_ISSUES + 1);
+      assert.match(e.issues.at(-1)!, /stopped after/);
+      return true;
+    });
+    assert.ok(visited < 200, `walked ${visited} rows`);
+  });
+});
+
+describe("pass 2 P2: restore applies the same task rules as writes", () => {
+  test("non-ISO deadlines and >20 assignees are rejected on restore", async () => {
+    const p = await t.store.createProject({ name: "P" });
+    await t.store.createTask({ projectId: p.id, title: "x" });
+    const snap = await t.store.exportWorkspace("x");
+    const badDeadline = structuredClone(snap);
+    badDeadline.tasks[0].deadline = "next tuesday";
+    assert.throws(() => validateBackup(badDeadline), /deadline must be a date/);
+    const loose = structuredClone(snap);
+    loose.tasks[0].deadline = "2026-13-45"; // ISO-shaped but not a date
+    assert.throws(() => validateBackup(loose), /deadline/);
+    const many = structuredClone(snap);
+    many.tasks[0].assignees = Array.from({ length: 21 }, (_, i) => ({ kind: "agent" as const, name: `a${i}` }));
+    assert.throws(() => validateBackup(many), /more than 20 entries/);
+    const ok = structuredClone(snap);
+    ok.tasks[0].deadline = "2026-12-31T09:30:00Z";
+    ok.tasks[0].assignees = Array.from({ length: 20 }, (_, i) => ({ kind: "agent" as const, name: `a${i}` }));
+    validateBackup(ok);
+  });
+});
+
+describe("pass 2 P2: every stored filename is restorable", () => {
+  test("truncation never leaves trailing whitespace or a split surrogate", () => {
+    for (const name of ["a".repeat(254) + " b.txt", "😀".repeat(300), " ".repeat(10) + "x".repeat(300) + " ", "x".repeat(255) + "\u0000"]) {
+      const out = toSafeFilename(name);
+      assert.equal(isSafeFilename(out), true, JSON.stringify(out.slice(-5)));
+      assert.ok(!/[\uD800-\uDBFF]$/.test(out), "no lone high surrogate");
+    }
+  });
+
+  test("legacy unsafe filenames read back (and export) in safe form", async () => {
+    const p = await t.store.createProject({ name: "P" });
+    const att = await t.store.createAttachment({ projectId: p.id, filename: "ok.txt", data: new Uint8Array([1]) });
+    t.store.close();
+    const raw = new DatabaseSync(t.dbPath);
+    raw.prepare("UPDATE attachments SET filename = ? WHERE id = ?").run("..", att.id);
+    raw.close();
+    t.store = new SqliteStorageAdapter(t.dbPath, t.attachmentsDir);
+    assert.equal((await t.store.getAttachment(att.id))?.filename, "file");
+    validateBackup(await t.store.exportWorkspace("x"));
+  });
+});
+
+function findNode22(): string | null {
+  const dir = path.join(process.env.HOME ?? "", ".nvm/versions/node");
+  try {
+    const v = fs.readdirSync(dir).find((d) => /^v22\.1[3-7]\./.test(d));
+    return v ? path.join(dir, v, "bin/node") : null;
+  } catch {
+    return null;
+  }
+}

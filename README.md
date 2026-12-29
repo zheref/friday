@@ -18,14 +18,14 @@ npm run smoke            # boots the build on free loopback ports with throwaway
                          # exercises health, CRUD, validation, seed, backup and the access gate
 ```
 
-Node 24 is required for `npm test`, which uses the built-in TypeScript type stripping; the app itself runs on Node 22.13 or later. Every script sets `NEXT_TELEMETRY_DISABLED=1`.
+Node 24 is required for `npm test`, which uses the built-in TypeScript type stripping. The app itself runs on Node 22.13 or later: the production server, `scripts/serve.mjs` and the `friday` CLI are plain JavaScript, and when a Node 22.13–22.17 is installed under `~/.nvm`, the smoke test proves both on it. Every script sets `NEXT_TELEMETRY_DISABLED=1`.
 The same verbs are declared in `nen/contract.json`, so `nen shu typecheck|test|build|run` work too.
 
 ## First run, seed, backup
 
 - **Empty workspace:** the UI shows an onboarding card with **Create first project** and **Load sample workspace**. The same seed is available as `POST /api/v1/seed` or `friday seed`. It refuses if projects already exist; `?force=1` / `--force` adds the sample projects alongside yours and never deletes anything.
-- **Backup:** `GET /api/v1/backup` (or `friday backup export --out backup.json`) returns every record as one JSON document. Attachments are included as metadata only; their files stay in `$FRIDAY_DATA_DIR/attachments`.
-- **Restore:** `POST /api/v1/backup` (or `friday backup import backup.json`) validates the whole document first, then imports it atomically with the original ids and timestamps. It refuses a non-empty workspace unless you pass `?mode=replace` / `--replace`. Like every CLI switch, `--replace` accepts only no value or `=true|false`, so `--replace=false` never replaces. An attachment row is restored only if its file is already present with the same sha256; otherwise it is skipped and listed in the report. To move machines, copy the data dir, or restore the JSON and copy `attachments/` alongside it.
+- **Backup:** `GET /api/v1/backup` (or `friday backup export --out backup.json`) returns every record as one JSON document. The export is validated against the restore rules first, so it never hands out a backup that won't import. If records written under older, looser rules can't be restored (for example a free-text deadline from M1), it refuses with a 422 that names each one, so you can fix them and export again. Attachments are included as metadata only; their files stay in `$FRIDAY_DATA_DIR/attachments`.
+- **Restore:** `POST /api/v1/backup` (or `friday backup import backup.json`) validates the whole document first, then imports it atomically with the original ids and timestamps. It refuses a non-empty workspace unless you pass `?mode=replace` / `--replace`. Like every CLI switch, `--replace` accepts only no value or `=true|false`, so `--replace=false` never replaces. A command given more arguments than it takes is a usage error (exit 2), so `--replace false` is refused, not run as `--replace`. An attachment row is restored only if its file is already present with the same sha256; otherwise it is skipped and listed in the report. To move machines, copy the data dir, or restore the JSON and copy `attachments/` alongside it.
 
 ## Data
 
@@ -75,7 +75,7 @@ skills/friday/SKILL.md      teaches local agents to use Friday
 - **The CLI** takes the token from `FRIDAY_ACCESS_TOKEN` or `--token` and exits with code 4 when authentication is missing or rejected.
 - **How loopback is detected:** `scripts/serve.mjs` stamps each request with the real socket address, overwriting anything the client sent, including `X-Forwarded-For`. It also sets a process-wide marker that no request can set, and the app only trusts that address when the marker is present. A request also counts as loopback only if its `Host` is a loopback name, which defeats DNS rebinding. Under bare `next start` or `next dev` there is no loopback exemption at all, so every client must authenticate.
 - **A misconfigured gate** refuses non-loopback access with a 503 instead of opening up. That covers an unreadable env file, an env file that doesn't define `FRIDAY_ACCESS_TOKEN` (empty, or a misspelled key), and a token shorter than 16 characters. `serve.mjs` reports the gate's real state at startup.
-- **No caching while gated:** every API response is sent `Cache-Control: private, no-store`. The service worker never stores `no-store` responses or anything under `/api/v1/auth/`. **Lock** clears local cached reads first, and tells you if the server couldn't be reached to end the session.
+- **No caching while gated:** every API response is sent `Cache-Control: private, no-store`. The service worker never stores `no-store` responses or anything under `/api/v1/auth/`. **Lock** clears local cached reads first, and tells you if the server couldn't be reached to end the session. Once locked, every other open tab drops the workspace it was showing and goes to `/unlock`.
 
 **Always on:**
 - Browser writes are refused unless they come from the same origin, which blocks CSRF against `127.0.0.1`.

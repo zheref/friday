@@ -98,6 +98,31 @@ export const api = {
   deleteAttachment: (id: string) => call(`/attachments/${id}`, { method: "DELETE" }),
 };
 
+// ---- cross-tab session signal ---------------------------------------------------
+
+const SESSION_CHANNEL = "friday-session";
+
+/** Tell every other open tab of this origin that the browser was just locked. */
+export function announceLocked() {
+  try {
+    const ch = new BroadcastChannel(SESSION_CHANNEL);
+    ch.postMessage({ type: "locked", at: Date.now() });
+    ch.close();
+  } catch {
+    /* BroadcastChannel unavailable */
+  }
+}
+
+/** Run `onLocked` when another tab locks. Returns an unsubscribe function. */
+export function onLockedElsewhere(onLocked: () => void): () => void {
+  if (typeof BroadcastChannel === "undefined") return () => {};
+  const ch = new BroadcastChannel(SESSION_CHANNEL);
+  ch.onmessage = (e) => {
+    if ((e.data as { type?: string } | null)?.type === "locked") onLocked();
+  };
+  return () => ch.close();
+}
+
 /** Forget every locally cached API read (page caches + the service worker's runtime cache). */
 export async function clearLocalApiCaches() {
   try {

@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 
 import { authRequired, decideAccess, getAccessConfig } from "./auth";
 import { BackupValidationError } from "./backup";
-import { MAX_METADATA_BYTES, metadataBytes } from "./limits";
+import { isIsoDate, MAX_ASSIGNEE_NAME, MAX_ASSIGNEES, MAX_METADATA_BYTES, metadataBytes } from "./limits";
 import {
   ASSIGNEE_KINDS,
   type Assignee,
@@ -246,13 +246,11 @@ export function oneOf<T extends string>(b: Body, key: string, allowed: readonly 
   return v as T;
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/;
-
 export function nullableDate(b: Body, key: string): string | null | undefined {
   const v = b[key];
   if (v === undefined) return undefined;
   if (v === null || v === "") return null;
-  if (typeof v !== "string" || !DATE_RE.test(v) || Number.isNaN(Date.parse(v))) {
+  if (!isIsoDate(v)) {
     throw new HttpError(400, `"${key}" must be a date (YYYY-MM-DD), an ISO datetime, or null`);
   }
   return v;
@@ -265,8 +263,6 @@ export function metadata(b: Body): Record<string, unknown> | undefined {
   if (metadataBytes(v) > MAX_METADATA_BYTES) throw new HttpError(400, `"metadata" exceeds ${MAX_METADATA_BYTES} bytes`);
   return v as Record<string, unknown>;
 }
-
-const MAX_ASSIGNEES = 20;
 
 /** Accepts [{kind,name}] or shorthand strings like "agent:claude", "self", "person:Ana". */
 export function assignees(b: Body): Assignee[] | undefined {
@@ -291,8 +287,8 @@ export function parseAssignee(v: unknown): Assignee {
   if (typeof kind !== "string" || !(ASSIGNEE_KINDS as readonly string[]).includes(kind)) {
     throw new HttpError(400, `assignee kind must be one of: ${ASSIGNEE_KINDS.join(", ")} (e.g. "agent:claude")`);
   }
-  if (typeof name !== "string" || !name.trim() || name.length > 120) {
-    throw new HttpError(400, `assignee name must be a non-empty string (≤120 chars), e.g. "${kind}:name"`);
+  if (typeof name !== "string" || !name.trim() || name.length > MAX_ASSIGNEE_NAME) {
+    throw new HttpError(400, `assignee name must be a non-empty string (≤${MAX_ASSIGNEE_NAME} chars), e.g. "${kind}:name"`);
   }
   return { kind: kind as Assignee["kind"], name: name.trim() };
 }

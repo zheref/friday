@@ -7,6 +7,7 @@
 //   2. gated, loopback bypass — loopback passes; a non-loopback Host needs a token
 //   3. gated, FRIDAY_AUTH_LOOPBACK=1 — Bearer, cookie login/logout, CLI --token / exit 4
 //   4. fail-closed — env file without a token; bare `next start` (no trusted wrapper)
+//   5. oldest supported Node (22.13–22.17, when installed) — serve.mjs + CLI really run
 // Requires `npm run build` first.
 //
 // Or: FRIDAY_URL=http://host:port npm run smoke  → phase 1 only, against a running OPEN server
@@ -103,8 +104,8 @@ function chunkedPost(base, p, bytes) {
   });
 }
 
-function cli(base, args, env = {}) {
-  return execFileSync(process.execPath, [CLI, ...args], {
+function cli(base, args, env = {}, node = process.execPath) {
+  return execFileSync(node, [CLI, ...args], {
     env: { ...process.env, FRIDAY_ACCESS_TOKEN: "", ...env, FRIDAY_URL: base },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -138,14 +139,25 @@ function tmpDir(tag) {
   return d;
 }
 
-async function boot(tag, env = {}, { bare = false } = {}) {
+/** An installed Node 22.13–22.17 (no default type stripping, no import.meta.main), if any. */
+function findOldNode() {
+  const dir = path.join(os.homedir(), ".nvm", "versions", "node");
+  try {
+    const v = fs.readdirSync(dir).find((d) => /^v22\.1[3-7]\./.test(d));
+    return v ? path.join(dir, v, "bin", "node") : null;
+  } catch {
+    return null;
+  }
+}
+
+async function boot(tag, env = {}, { bare = false, node = process.execPath } = {}) {
   const port = await freePort();
   const dataDir = tmpDir(tag);
   // bare: plain `next start` (no trusted wrapper) — used to prove the gate fails closed there.
   const argv = bare
     ? [path.join(ROOT, "node_modules", "next", "dist", "bin", "next"), "start", "-H", "127.0.0.1", "-p", String(port)]
     : [path.join(ROOT, "scripts", "serve.mjs"), "--hostname", "127.0.0.1", "--port", String(port)];
-  const child = spawn(process.execPath, argv, {
+  const child = spawn(node, argv, {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -368,6 +380,9 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
         assert.equal(cliStatus(fresh.base, ["backup", "import", out]).code, 1, "second import refused without --replace");
         assert.equal(cliStatus(fresh.base, ["backup", "import", out, "--replace=false"]).code, 1, "--replace=false must NOT replace");
         assert.equal(cliStatus(fresh.base, ["backup", "import", out, "--replace=0"]).code, 1, "--replace=0 must NOT replace");
+        const extra = cliStatus(fresh.base, ["backup", "import", out, "--replace", "false"]);
+        assert.equal(extra.code, 2, "`--replace false` is a usage error, never a replace");
+        assert.match(extra.stderr, /unexpected argument "false"/);
         const usage = cliStatus(fresh.base, ["backup", "import", out, "--replace=maybe"]);
         assert.equal(usage.code, 2);
         assert.match(usage.stderr, /is a switch/);
@@ -383,6 +398,21 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
       } finally {
         await stop(empty);
       }
+    });
+
+    await step("backup: a legacy record that can't be restored makes export refuse (422) and name it", async () => {
+      // Simulate a task written under M1's looser rules, directly in the server's database.
+      process.removeAllListeners("warning"); // silence node:sqlite's ExperimentalWarning
+      const { DatabaseSync } = await import("node:sqlite");
+      const db = new DatabaseSync(path.join(dataDir, "friday.db"));
+      db.prepare("UPDATE tasks SET deadline = ? WHERE id = ?").run("next week", ids.t);
+      db.close();
+      const refused = await api("GET", "/backup");
+      assert.equal(refused.status, 422, refused.text);
+      assert.ok(refused.json.error.issues.some((i) => i.includes(ids.t) && i.includes("deadline")), refused.text);
+      assert.equal(cliStatus(base, ["backup", "export"]).code, 1);
+      assert.equal((await api("PATCH", `/tasks/${ids.t}`, { deadline: null })).status, 200);
+      assert.equal((await api("GET", "/backup")).status, 200, "fixed record → export works again");
     });
 
     await step("data stays in FRIDAY_DATA_DIR, outside the repo", async () => {
@@ -533,8 +563,38 @@ async function phaseFailClosed(token) {
       assert.equal(spoof.status, 401);
       assert.equal((await api("GET", "/projects", undefined, { authorization: `Bearer ${token}` })).status, 200);
     });
+
+    await step("fail-closed: without the wrapper, rotating the address header can't dodge login throttling", async () => {
+      const api = client(bare.base);
+      const statuses = [];
+      for (let i = 0; i < 11; i++) {
+        statuses.push((await api("POST", "/auth/login", { token: "wrong-token-wrong-token" }, { "x-friday-remote-addr": `10.9.0.${i}` })).status);
+      }
+      assert.deepEqual(statuses.slice(0, 10), Array(10).fill(401));
+      assert.equal(statuses[10], 429, "11th attempt throttled despite a fresh spoofed address");
+    });
   } finally {
     await stop(bare);
+  }
+}
+
+// ---- phase 5: oldest supported Node --------------------------------------------
+
+async function phaseOldNode(node) {
+  const version = execFileSync(node, ["--version"], { encoding: "utf8" }).trim();
+  const srv = await boot("node22", {}, { node });
+  try {
+    await step(`node ${version}: serve.mjs starts and serves; the CLI runs (not a silent exit 0)`, async () => {
+      const h = await client(srv.base)("GET", "/health");
+      assert.equal(h.status, 200);
+      assert.match(srv.log(), /friday ready on .* — no access gate/);
+      const health = JSON.parse(cli(srv.base, ["health"], {}, node));
+      assert.equal(health.ok, true);
+      const p = JSON.parse(cli(srv.base, ["projects", "create", "--name", "Node 22"], {}, node));
+      assert.match(p.id, /^prj_/);
+    });
+  } finally {
+    await stop(srv);
   }
 }
 
@@ -565,6 +625,13 @@ try {
     await phaseGatedStrict(token);
     console.log("Friday smoke — phase 4: fail-closed (tokenless env file, bare next start)");
     await phaseFailClosed(token);
+    const oldNode = findOldNode();
+    if (oldNode) {
+      console.log("Friday smoke — phase 5: oldest supported Node line (22.13–22.17)");
+      await phaseOldNode(oldNode);
+    } else {
+      console.log("Friday smoke — phase 5 skipped: no Node 22.13–22.17 installed under ~/.nvm");
+    }
   }
   console.log(`\n${passed} checks passed in ${((Date.now() - started) / 1000).toFixed(1)}s.`);
 } catch {
