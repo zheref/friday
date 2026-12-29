@@ -98,6 +98,18 @@ export const api = {
   deleteAttachment: (id: string) => call(`/attachments/${id}`, { method: "DELETE" }),
 };
 
+/** Forget every locally cached API read (page caches + the service worker's runtime cache). */
+export async function clearLocalApiCaches() {
+  try {
+    navigator.serviceWorker?.controller?.postMessage({ type: "friday:clear-runtime" });
+  } catch {
+    /* no SW */
+  }
+  if (typeof caches !== "undefined") {
+    for (const k of await caches.keys()) if (k.includes("runtime")) await caches.delete(k);
+  }
+}
+
 export async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text);

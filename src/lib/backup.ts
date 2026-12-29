@@ -1,5 +1,6 @@
 // Workspace backup format + strict validation. Pure: no storage, no IO.
 
+import { isSafeFilename, MAX_METADATA_BYTES, metadataBytes } from "./limits";
 import {
   ASSIGNEE_KINDS,
   type Attachment,
@@ -64,7 +65,9 @@ const oneOf = (allowed: readonly string[]): Check => (v) =>
   typeof v === "string" && allowed.includes(v) ? null : `must be one of ${allowed.join("|")}`;
 const nullable = (c: Check): Check => (v) => (v === null ? null : c(v));
 const metadataCheck: Check = (v) =>
-  !isObj(v) ? "must be an object" : JSON.stringify(v).length > 64_000 ? "exceeds 64 KB" : null;
+  !isObj(v) ? "must be an object" : metadataBytes(v) > MAX_METADATA_BYTES ? `exceeds ${MAX_METADATA_BYTES} bytes` : null;
+const safeFilename: Check = (v) =>
+  isSafeFilename(v) ? null : "must be a plain file name (no path separators, control characters, '.' or '..'; ≤255 chars)";
 const nonNegInt: Check = (v) => (Number.isInteger(v) && (v as number) >= 0 ? null : "must be a non-negative integer");
 const sha: Check = (v) => (typeof v === "string" && /^[a-f0-9]{64}$/.test(v) ? null : "must be a sha256 hex digest");
 const assigneesCheck: Check = (v) => {
@@ -95,7 +98,7 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
     id: id("lnk"), fromProjectId: id("prj"), toProjectId: id("prj"), kind: oneOf(LINK_KINDS), note: text(2000), createdAt: iso,
   },
   attachments: {
-    id: id("att"), projectId: id("prj"), taskId: nullable(id("tsk")), filename: text(255, true), mimeType: text(255, true),
+    id: id("att"), projectId: id("prj"), taskId: nullable(id("tsk")), filename: safeFilename, mimeType: text(255, true),
     size: nonNegInt, sha256: sha, createdAt: iso,
   },
 };

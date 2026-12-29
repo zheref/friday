@@ -1,5 +1,5 @@
 /* Friday service worker — offline app shell + last-known API reads. No external requests. */
-const VERSION = "friday-v1";
+const VERSION = "friday-v2";
 const SHELL = `${VERSION}-shell`;
 const RUNTIME = `${VERSION}-runtime`;
 const PRECACHE = ["/", "/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
@@ -22,11 +22,15 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+/** Never persist what the server marks no-store (gated workspaces send it on every API response). */
+const storable = (res) => res.ok && res.type === "basic" && !/no-store/i.test(res.headers.get("cache-control") || "");
+
 async function networkFirst(request, { fallbackUrl } = {}) {
   const cache = await caches.open(RUNTIME);
   try {
     const res = await fetch(request);
-    if (res.ok && res.type === "basic") cache.put(request, res.clone());
+    if (storable(res)) cache.put(request, res.clone());
+    else if (!fallbackUrl) cache.delete(request);
     return res;
   } catch {
     const hit = (await cache.match(request)) || (await caches.match(request, { ignoreSearch: !!fallbackUrl }));
@@ -43,7 +47,7 @@ async function cacheFirst(request) {
   const hit = await caches.match(request);
   if (hit) return hit;
   const res = await fetch(request);
-  if (res.ok) (await caches.open(RUNTIME)).put(request, res.clone());
+  if (storable(res)) (await caches.open(RUNTIME)).put(request, res.clone());
   return res;
 }
 
@@ -57,7 +61,17 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(networkFirst(request, { fallbackUrl: "/" }));
   } else if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/")) {
     event.respondWith(cacheFirst(request));
+  } else if (url.pathname.startsWith("/api/v1/auth/")) {
+    // Auth state must always come from the server — never cached, never replayed offline.
+    return;
   } else if (url.pathname.startsWith("/api/v1/") && !url.pathname.endsWith("/content")) {
     event.respondWith(networkFirst(request));
+  }
+});
+
+// The page asks us to forget cached API reads (lock / logout).
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "friday:clear-runtime") {
+    event.waitUntil(caches.delete(RUNTIME));
   }
 });

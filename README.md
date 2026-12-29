@@ -25,7 +25,7 @@ The same verbs are declared in `nen/contract.json`, so `nen shu typecheck|test|b
 
 - **Empty workspace:** the UI shows an onboarding card with **Create first project** and **Load sample workspace**. The same seed is available as `POST /api/v1/seed` or `friday seed`. It refuses if projects already exist; `?force=1` / `--force` adds the sample projects alongside yours and never deletes anything.
 - **Backup:** `GET /api/v1/backup` (or `friday backup export --out backup.json`) returns every record as one JSON document. Attachments are included as metadata only; their files stay in `$FRIDAY_DATA_DIR/attachments`.
-- **Restore:** `POST /api/v1/backup` (or `friday backup import backup.json`) validates the whole document first, then imports it atomically with the original ids and timestamps. It refuses a non-empty workspace unless you pass `?mode=replace` / `--replace`. An attachment row is restored only if its file is already present with the same sha256; otherwise it is skipped and listed in the report. To move machines, copy the data dir, or restore the JSON and copy `attachments/` alongside it.
+- **Restore:** `POST /api/v1/backup` (or `friday backup import backup.json`) validates the whole document first, then imports it atomically with the original ids and timestamps. It refuses a non-empty workspace unless you pass `?mode=replace` / `--replace`. Like every CLI switch, `--replace` accepts only no value or `=true|false`, so `--replace=false` never replaces. An attachment row is restored only if its file is already present with the same sha256; otherwise it is skipped and listed in the report. To move machines, copy the data dir, or restore the JSON and copy `attachments/` alongside it.
 
 ## Data
 
@@ -73,12 +73,15 @@ skills/friday/SKILL.md      teaches local agents to use Friday
 - **Failed logins** are throttled: 10 failures per client in 15 minutes.
 - **`GET /api/v1/health`** stays public and returns only `{ ok, version, storage: { ok, backend, schemaVersion }, authRequired }`.
 - **The CLI** takes the token from `FRIDAY_ACCESS_TOKEN` or `--token` and exits with code 4 when authentication is missing or rejected.
-- **How loopback is detected:** `scripts/serve.mjs` stamps each request with the real socket address, overwriting anything the client sent, including `X-Forwarded-For`. A request also counts as loopback only if its `Host` is a loopback name, which defeats DNS rebinding. Under bare `next start` or `next dev` that stamp is missing, so a configured gate fails closed and every client must authenticate.
-- **A misconfigured gate** (unreadable env file, too-short token) refuses non-loopback access with a 503 instead of opening up.
+- **How loopback is detected:** `scripts/serve.mjs` stamps each request with the real socket address, overwriting anything the client sent, including `X-Forwarded-For`. It also sets a process-wide marker that no request can set, and the app only trusts that address when the marker is present. A request also counts as loopback only if its `Host` is a loopback name, which defeats DNS rebinding. Under bare `next start` or `next dev` there is no loopback exemption at all, so every client must authenticate.
+- **A misconfigured gate** refuses non-loopback access with a 503 instead of opening up. That covers an unreadable env file, an env file that doesn't define `FRIDAY_ACCESS_TOKEN` (empty, or a misspelled key), and a token shorter than 16 characters. `serve.mjs` reports the gate's real state at startup.
+- **No caching while gated:** every API response is sent `Cache-Control: private, no-store`. The service worker never stores `no-store` responses or anything under `/api/v1/auth/`. **Lock** clears local cached reads first, and tells you if the server couldn't be reached to end the session.
 
 **Always on:**
 - Browser writes are refused unless they come from the same origin, which blocks CSRF against `127.0.0.1`.
-- Inputs are validated strictly: unknown fields are rejected, bodies are capped at 1 MB, ids must be well-formed, and dates must be ISO.
+- Inputs are validated strictly: unknown fields are rejected, ids must be well-formed, and dates must be ISO.
+- Request bodies are read as a stream and cut off with a 413 at their limit, even without a `Content-Length`: 1 MB for JSON, 4 KB for login, 100 MB for backups, upload size plus 64 KB for multipart.
+- Attachment filenames are always plain basenames, enforced on upload, on restore, and for the CLI's default download destination.
 - Pages send security headers: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and `Permissions-Policy`.
 - Attachments are served with `nosniff` and a sandboxing CSP. Only images, plain text and PDF render inline; everything else downloads.
 

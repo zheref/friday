@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
+import { toSafeFilename } from "../limits";
 import {
   type Assignee,
   type Attachment,
@@ -119,7 +120,17 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_attachments_project ON attachments(project_id);
   `,
+  // v2 — attachments follow their task: repair rows left inconsistent by v1 task moves.
+  `
+  UPDATE attachments
+     SET project_id = (SELECT t.project_id FROM tasks t WHERE t.id = attachments.task_id)
+   WHERE task_id IS NOT NULL
+     AND project_id <> (SELECT t.project_id FROM tasks t WHERE t.id = attachments.task_id);
+  `,
 ];
+
+/** SQLite's bound-parameter ceiling is 32,766 here; stay far below it. */
+const PARAM_BATCH = 500;
 
 const newId = (prefix: string) => `${prefix}_${randomBytes(9).toString("base64url")}`;
 const now = () => new Date().toISOString();
@@ -287,20 +298,23 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   private assigneesFor(taskIds: string[]): Map<string, Assignee[]> {
     const map = new Map<string, Assignee[]>();
-    if (!taskIds.length) return map;
-    const params: Row = {};
-    const keys = taskIds.map((t, i) => {
-      params[`t${i}`] = t;
-      return `$t${i}`;
-    });
-    const rows = this.all(
-      `SELECT task_id, kind, name FROM task_assignees WHERE task_id IN (${keys.join(",")}) ORDER BY position`,
-      params,
-    );
-    for (const r of rows) {
-      const list = map.get(String(r.task_id)) ?? [];
-      list.push({ kind: r.kind as Assignee["kind"], name: String(r.name) });
-      map.set(String(r.task_id), list);
+    // Batched: one IN (...) per PARAM_BATCH ids, so any number of tasks stays under SQLite's limit.
+    for (let start = 0; start < taskIds.length; start += PARAM_BATCH) {
+      const batch = taskIds.slice(start, start + PARAM_BATCH);
+      const params: Row = {};
+      const keys = batch.map((t, i) => {
+        params[`t${i}`] = t;
+        return `$t${i}`;
+      });
+      const rows = this.all(
+        `SELECT task_id, kind, name FROM task_assignees WHERE task_id IN (${keys.join(",")}) ORDER BY task_id, position`,
+        params,
+      );
+      for (const r of rows) {
+        const list = map.get(String(r.task_id)) ?? [];
+        list.push({ kind: r.kind as Assignee["kind"], name: String(r.name) });
+        map.set(String(r.task_id), list);
+      }
     }
     return map;
   }
@@ -424,6 +438,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
           },
         );
         if (input.assignees) this.writeAssignees(id, input.assignees);
+        if (next.projectId !== cur.projectId) {
+          // Attachments follow their task, keeping (project_id, task_id) consistent.
+          this.run("UPDATE attachments SET project_id = $p WHERE task_id = $id", { p: next.projectId, id });
+          this.touchProject(cur.projectId);
+        }
         this.touchProject(next.projectId);
       }),
     );
@@ -688,7 +707,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       if (task.projectId !== input.projectId) throw new StorageError("Task belongs to a different project", "invalid");
     }
     const id = newId("att");
-    const filename = path.basename(input.filename).replace(/[\u0000-\u001f]/g, "").slice(0, 255) || "file";
+    const filename = toSafeFilename(input.filename);
     const sha256 = createHash("sha256").update(input.data).digest("hex");
     const target = this.blobPath(id);
     fs.writeFileSync(target, input.data, { mode: 0o600 });
@@ -765,20 +784,25 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async importWorkspace(snap: WorkspaceSnapshot, opts: { replace?: boolean } = {}): Promise<ImportReport> {
-    const empty = await this.isEmpty();
-    if (!empty && !opts.replace) {
-      throw new StorageError("Workspace is not empty; pass replace to overwrite it", "conflict");
-    }
+    // Filesystem checks first (no DB state involved)…
     const skippedAttachments: ImportReport["skippedAttachments"] = [];
     const keepAttachments = snap.attachments.filter((a) => {
       const reason = this.blobMatches(a.id, a.sha256, a.size);
       if (reason) skippedAttachments.push({ id: a.id, filename: a.filename, reason });
       return !reason;
     });
-    const previousBlobs = empty ? [] : this.all("SELECT id FROM attachments").map((r) => String(r.id));
 
+    // …then decide and write under ONE write transaction (BEGIN IMMEDIATE), with no await in
+    // between, so a concurrent write can't slip in after the emptiness check.
+    let empty = true;
+    let previousBlobs: string[] = [];
     this.guard(() =>
       this.tx(() => {
+        empty = !this.get("SELECT 1 AS x FROM projects LIMIT 1");
+        if (!empty && !opts.replace) {
+          throw new StorageError("Workspace is not empty; pass replace to overwrite it", "conflict");
+        }
+        previousBlobs = empty ? [] : this.all("SELECT id FROM attachments").map((r) => String(r.id));
         if (!empty) {
           // Children first is unnecessary with cascades, but explicit is clearer.
           for (const t of ["task_assignees", "attachments", "project_links", "decisions", "notes", "tasks", "projects"]) {

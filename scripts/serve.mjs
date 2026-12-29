@@ -40,13 +40,28 @@ if (!fs.existsSync(path.join(root, ".next", "BUILD_ID"))) {
   process.exit(2);
 }
 
+// Vouch for REMOTE_ADDR_HEADER (overwritten on every request below). Route handlers run in this
+// process and only honour the loopback exemption when this marker is present.
+globalThis[Symbol.for("friday.trustedRemoteAddr")] = true;
+
+// Report the gate exactly as the app will enforce it (same loader; never prints the token).
+const { loadAccessConfig } = await import("../src/lib/auth.ts");
+const gate = loadAccessConfig(process.env, undefined, true);
 const loopbackBind = ["127.0.0.1", "::1", "localhost"].includes(hostname);
-const tokenConfigured = Boolean(process.env.FRIDAY_ACCESS_TOKEN?.trim() || process.env.FRIDAY_LAN_ENV_FILE?.trim());
-if (!loopbackBind && !tokenConfigured) {
-  console.warn(
-    `friday: WARNING — listening on ${hostname} with NO access token. Anyone who can reach this port can read and ` +
-      `modify your workspace. Set FRIDAY_ACCESS_TOKEN or FRIDAY_LAN_ENV_FILE to require a token for LAN clients.`,
-  );
+let gateStatus;
+if (gate.error) {
+  gateStatus = "access gate MISCONFIGURED — failing closed";
+  console.error(`friday: ${gate.error}`);
+} else if (gate.token) {
+  gateStatus = `access gate on (token from ${gate.source}${gate.authLoopback ? ", loopback must authenticate" : ", loopback trusted"})`;
+} else {
+  gateStatus = "no access gate";
+  if (!loopbackBind) {
+    console.warn(
+      `friday: WARNING — listening on ${hostname} with NO access token. Anyone who can reach this port can read and ` +
+        `modify your workspace. Set FRIDAY_ACCESS_TOKEN or FRIDAY_LAN_ENV_FILE to require a token for LAN clients.`,
+    );
+  }
 }
 
 const { default: next } = await import("next");
@@ -72,7 +87,7 @@ server.on("error", (err) => {
 });
 
 server.listen(port, hostname, () => {
-  console.log(`friday ready on http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port}` + (tokenConfigured ? " (access gate configured)" : ""));
+  console.log(`friday ready on http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port} — ${gateStatus}`);
 });
 
 for (const sig of ["SIGINT", "SIGTERM"]) {

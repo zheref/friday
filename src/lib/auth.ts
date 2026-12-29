@@ -7,9 +7,10 @@
 //       - everything else needs `Authorization: Bearer <token>` or a signed session cookie.
 //
 // "Loopback" is decided from the TRUSTED remote address that scripts/serve.mjs stamps on every
-// request (REMOTE_ADDR_HEADER, overwritten unconditionally there). If that stamp is absent — e.g.
-// the app runs under bare `next start`/`next dev` — the request is treated as non-loopback, so the
-// gate fails closed rather than trusting a client-supplied X-Forwarded-For.
+// request (REMOTE_ADDR_HEADER, overwritten unconditionally there). That header is only believed
+// when serve.mjs has also set a process-global marker (TRUSTED_WRAPPER_MARK) — something no request
+// can do. Under bare `next start`/`next dev` the marker is absent, so the loopback exemption is
+// disabled entirely and every client must authenticate (a client could send the header itself).
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
@@ -21,6 +22,13 @@ export const SESSION_COOKIE = "friday_session";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const MIN_TOKEN_LENGTH = 16;
 
+/** Set on globalThis by scripts/serve.mjs, which overwrites REMOTE_ADDR_HEADER on every request. */
+export const TRUSTED_WRAPPER_MARK = Symbol.for("friday.trustedRemoteAddr");
+
+export function trustedWrapperActive(): boolean {
+  return (globalThis as Record<symbol, unknown>)[TRUSTED_WRAPPER_MARK] === true;
+}
+
 export interface AccessConfig {
   /** The configured token, or null when the gate is off. Never log or return this. */
   token: string | null;
@@ -30,6 +38,8 @@ export interface AccessConfig {
   error: string | null;
   /** Where the token came from (for diagnostics; never the value). */
   source: "env" | "file" | "none";
+  /** True only when scripts/serve.mjs vouches for REMOTE_ADDR_HEADER; otherwise no loopback exemption. */
+  trustedRemoteAddr: boolean;
 }
 
 // ---- dotenv -------------------------------------------------------------------
@@ -87,6 +97,7 @@ const truthy = (v: string | undefined) => v === "1" || v?.toLowerCase() === "tru
 export function loadAccessConfig(
   env: Record<string, string | undefined> = process.env,
   readFile: (p: string) => string = (p) => fs.readFileSync(p, "utf8"),
+  trustedRemoteAddr: boolean = trustedWrapperActive(),
 ): AccessConfig {
   let token = env.FRIDAY_ACCESS_TOKEN?.trim() || null;
   // An empty variable means "unset" (so it never shadows the env file's value).
@@ -104,6 +115,7 @@ export function loadAccessConfig(
         token: null,
         authLoopback: true,
         source: "file",
+        trustedRemoteAddr,
         error: `FRIDAY_LAN_ENV_FILE could not be read (${code}); refusing non-loopback access until fixed`,
       };
     }
@@ -111,7 +123,18 @@ export function loadAccessConfig(
       token = parsed.FRIDAY_ACCESS_TOKEN.trim();
       source = "file";
     }
-    if (authLoopbackRaw === undefined) authLoopbackRaw = parsed.FRIDAY_AUTH_LOOPBACK;
+    if (authLoopbackRaw === undefined) authLoopbackRaw = parsed.FRIDAY_AUTH_LOOPBACK?.trim() || undefined;
+    // Pointing at an env file is a declaration of intent to gate: one that yields no token is a
+    // misconfiguration (empty file, misspelled key), never an intentionally open deployment.
+    if (!token) {
+      return {
+        token: null,
+        authLoopback: true,
+        source: "file",
+        trustedRemoteAddr,
+        error: "FRIDAY_LAN_ENV_FILE does not define FRIDAY_ACCESS_TOKEN; refusing non-loopback access until fixed",
+      };
+    }
   }
 
   if (token && token.length < MIN_TOKEN_LENGTH) {
@@ -119,10 +142,11 @@ export function loadAccessConfig(
       token: null,
       authLoopback: true,
       source,
+      trustedRemoteAddr,
       error: `FRIDAY_ACCESS_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters; refusing access until fixed`,
     };
   }
-  return { token, authLoopback: truthy(authLoopbackRaw), error: null, source };
+  return { token, authLoopback: truthy(authLoopbackRaw), error: null, source, trustedRemoteAddr };
 }
 
 let cachedConfig: AccessConfig | null = null;
@@ -164,10 +188,12 @@ export function hostnameOf(hostHeader: string | null | undefined): string | null
 }
 
 /**
- * A request counts as loopback only when the trusted socket address is loopback AND the Host is a
- * loopback name — the latter defeats DNS-rebinding pages that resolve to 127.0.0.1.
+ * A request counts as loopback only when (1) the trusted wrapper vouches for the address header,
+ * (2) that socket address is loopback AND (3) the Host is a loopback name — the last defeats
+ * DNS-rebinding pages that resolve to 127.0.0.1.
  */
-export function isLoopbackRequest(headers: Headers): boolean {
+export function isLoopbackRequest(headers: Headers, trustedRemoteAddr: boolean): boolean {
+  if (!trustedRemoteAddr) return false;
   const host = hostnameOf(headers.get("host"));
   return isLoopbackAddress(headers.get(REMOTE_ADDR_HEADER)) && host !== null && LOOPBACK_HOSTS.has(host);
 }
@@ -233,11 +259,11 @@ export type AccessDecision =
 export function decideAccess(headers: Headers, cfg: AccessConfig): AccessDecision {
   if (cfg.error) {
     // Broken config: loopback may still reach the box to fix it, unless loopback is gated too.
-    if (!cfg.authLoopback && isLoopbackRequest(headers)) return { allowed: true, via: "loopback" };
+    if (!cfg.authLoopback && isLoopbackRequest(headers, cfg.trustedRemoteAddr)) return { allowed: true, via: "loopback" };
     return { allowed: false, status: 503, reason: "Access gate is misconfigured on the server" };
   }
   if (!cfg.token) return { allowed: true, via: "open" };
-  if (!cfg.authLoopback && isLoopbackRequest(headers)) return { allowed: true, via: "loopback" };
+  if (!cfg.authLoopback && isLoopbackRequest(headers, cfg.trustedRemoteAddr)) return { allowed: true, via: "loopback" };
 
   const auth = headers.get("authorization");
   if (auth) {

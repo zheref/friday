@@ -1,4 +1,4 @@
-import { HttpError, handle, ok, queryId } from "@/lib/api";
+import { HttpError, handle, ok, queryId, readFormLimited } from "@/lib/api";
 import { getStorage } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -19,14 +19,8 @@ export const POST = handle(async (req) => {
   if (!(req.headers.get("content-type") ?? "").includes("multipart/form-data")) {
     throw new HttpError(415, "Expected multipart/form-data with a 'file' field");
   }
-  const declared = Number(req.headers.get("content-length") ?? 0);
-  if (declared > MAX_BYTES + 64 * 1024) throw new HttpError(413, `File exceeds ${MAX_BYTES / 1024 / 1024} MB`);
-  let form: FormData;
-  try {
-    form = await req.formData();
-  } catch {
-    throw new HttpError(400, "Malformed multipart body");
-  }
+  // Cap the whole multipart body (file + fields + boundaries) while streaming it in.
+  const form = await readFormLimited(req, MAX_BYTES + 64 * 1024);
   const file = form.get("file");
   const projectId = form.get("projectId");
   const taskId = form.get("taskId");

@@ -67,7 +67,13 @@ Priority: low|medium|high|urgent · Assignee kinds: self|agent|person`;
 const REPEATABLE = new Set(["assignee", "meta"]);
 const BOOLEAN = new Set(["context", "pretty", "compact", "help", "download", "force", "replace"]);
 
-function parse(argv) {
+export class UsageError extends Error {}
+
+/** Boolean flags take no value, or exactly one of these. Anything else is a usage error. */
+const TRUE_WORDS = new Set(["true", "1", "yes", "on"]);
+const FALSE_WORDS = new Set(["false", "0", "no", "off"]);
+
+export function parse(argv) {
   const pos = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
@@ -77,16 +83,35 @@ function parse(argv) {
     let key = a.slice(2);
     let val;
     const eq = key.indexOf("=");
-    if (eq !== -1) { val = key.slice(eq + 1); key = key.slice(0, eq); }
-    else if (BOOLEAN.has(key)) val = true;
+    if (eq !== -1) {
+      val = key.slice(eq + 1);
+      key = key.slice(0, eq);
+      if (BOOLEAN.has(key)) {
+        const word = val.toLowerCase();
+        if (TRUE_WORDS.has(word)) val = true;
+        else if (FALSE_WORDS.has(word)) val = false;
+        else throw new UsageError(`--${key} is a switch: use --${key}, or --${key}=true|false`);
+      }
+    } else if (BOOLEAN.has(key)) val = true;
     else {
       val = argv[++i];
-      if (val === undefined) die(`--${key} needs a value`);
+      if (val === undefined) throw new UsageError(`--${key} needs a value`);
     }
     if (REPEATABLE.has(key)) (flags[key] ??= []).push(val);
     else flags[key] = val;
   }
   return { pos, flags };
+}
+
+/** Default download target: a safe basename in the current directory, never a path from the server. */
+export function safeDownloadName(filename) {
+  const base = String(filename ?? "")
+    .split(/[\\/]/)
+    .pop()
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .trim();
+  if (!base || base === "." || base === "..") return "attachment.bin";
+  return base.slice(0, 255);
 }
 
 function die(msg, code = 2) {
@@ -189,7 +214,7 @@ const commands = {
     if (!h.ok) process.exit(1);
   },
 
-  seed: async ({ flags }) => print(await request("POST", `/seed${flags.force ? "?force=1" : ""}`)),
+  seed: async ({ flags }) => print(await request("POST", `/seed${flags.force === true ? "?force=1" : ""}`)),
 
   backup: {
     export: async ({ flags }) => {
@@ -201,7 +226,7 @@ const commands = {
       if (!fs.existsSync(file)) die(`no such file: ${file}`);
       const text = fs.readFileSync(file, "utf8");
       try { JSON.parse(text); } catch { die(`${file} is not valid JSON`); }
-      print(await request("POST", `/backup${flags.replace ? "?mode=replace" : ""}`, { body: text }));
+      print(await request("POST", `/backup${flags.replace === true ? "?mode=replace" : ""}`, { body: text }));
     },
   },
 
@@ -319,7 +344,7 @@ const commands = {
       const id = need(pos[0], "<id>");
       const meta = await request("GET", `/attachments/${id}`);
       const res = await request("GET", `/attachments/${id}/content?download`, { raw: true });
-      const out = flags.out || meta.filename;
+      const out = flags.out || path.join(process.cwd(), safeDownloadName(meta.filename));
       fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
       process.stderr.write(`wrote ${out} (${meta.size} bytes)\n`);
     },
@@ -329,7 +354,15 @@ const commands = {
 
 // ---- main -------------------------------------------------------------------
 
-const { pos, flags } = parse(process.argv.slice(2));
+async function main() {
+let parsed;
+try {
+  parsed = parse(process.argv.slice(2));
+} catch (err) {
+  if (err instanceof UsageError) die(err.message);
+  throw err;
+}
+const { pos, flags } = parsed;
 if (flags.compact) PRETTY = false;
 if (typeof flags.token === "string") TOKEN = flags.token.trim();
 const [resource, action, ...rest] = pos;
@@ -345,3 +378,7 @@ else {
   if (!fn) die(`unknown action "${action ?? ""}" for ${resource}. Actions: ${Object.keys(entry).join(", ")}`);
   await fn({ pos: rest, flags });
 }
+}
+
+// Run only when executed (`friday …`, `node bin/friday.mjs …`), not when imported by tests.
+if (import.meta.main) await main();

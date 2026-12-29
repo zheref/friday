@@ -1,9 +1,10 @@
 # .github/workflows/nen-shu.yml -- written by `nen scaffold`.
 #
-# Every step below is `nen shu <verb>`, and every argv those verbs run comes
-# from THIS repository's own nen/contract.json. Nothing in this file names a
-# build tool, a package manager or a test runner, and nothing in it should:
-# to change what CI runs, change the declaration.
+# Every verb step below is `nen shu <verb>`, and every argv those verbs run
+# comes from THIS repository's own nen/contract.json: to change what CI runs,
+# change the declaration. The one exception is the runtime + dependency
+# install (Node 24, `npm ci` from the committed lockfile): the declared
+# build/test verbs run `npm run …` and need node_modules on a clean checkout.
 name: nen shu
 
 on:
@@ -24,6 +25,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # Node 24: `npm test` relies on Node's built-in TypeScript type stripping.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # Clean install from package-lock.json, before any declared verb runs.
+      - name: dependencies
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm ci --no-audit --no-fund
 
       # Pinned by ref. Re-pinning this repository is this one value; the
       # bootstrap verifies the binary it fetches against the release manifest.

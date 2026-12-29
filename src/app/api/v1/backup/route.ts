@@ -1,4 +1,4 @@
-import { HttpError, handle, ok } from "@/lib/api";
+import { HttpError, handle, ok, readTextLimited } from "@/lib/api";
 import { validateBackup } from "@/lib/backup";
 import { APP_VERSION } from "@/lib/config";
 import { getStorage } from "@/lib/storage";
@@ -30,10 +30,7 @@ export const POST = handle(async (req) => {
   if (!(req.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
     throw new HttpError(415, "Expected Content-Type: application/json");
   }
-  const declared = Number(req.headers.get("content-length") ?? 0);
-  if (declared > MAX_BACKUP_BYTES) throw new HttpError(413, "Backup is too large");
-  const text = await req.text();
-  if (Buffer.byteLength(text) > MAX_BACKUP_BYTES) throw new HttpError(413, "Backup is too large");
+  const text = await readTextLimited(req, MAX_BACKUP_BYTES);
   let json: unknown;
   try {
     json = JSON.parse(text);

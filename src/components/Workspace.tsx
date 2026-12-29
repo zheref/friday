@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api, copyText } from "@/lib/client";
+import { api, clearLocalApiCaches, copyText } from "@/lib/client";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
 
 import { DecisionsSection, FilesSection, LinksSection, NotesSection } from "./Sections";
@@ -195,13 +195,15 @@ function WorkspaceInner() {
   }
 
   async function lock() {
+    // Local first: cached reads go regardless of whether the server can be reached.
+    await clearLocalApiCaches().catch(() => {});
     try {
       await api.logout();
-      // Drop cached API reads so nothing remains readable offline after locking.
-      if ("caches" in window) for (const k of await caches.keys()) if (k.includes("runtime")) await caches.delete(k);
-    } finally {
-      window.location.assign("/unlock");
+    } catch {
+      toast("Couldn’t reach the server to sign out — this browser’s session is still valid. Try again when online.", "error");
+      return;
     }
+    window.location.assign("/unlock");
   }
 
   async function createTask(title: string) {

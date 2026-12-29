@@ -6,6 +6,7 @@
 //   1. open server            — health, CRUD, validation, exports, seed, backup, CLI
 //   2. gated, loopback bypass — loopback passes; a non-loopback Host needs a token
 //   3. gated, FRIDAY_AUTH_LOOPBACK=1 — Bearer, cookie login/logout, CLI --token / exit 4
+//   4. fail-closed — env file without a token; bare `next start` (no trusted wrapper)
 // Requires `npm run build` first.
 //
 // Or: FRIDAY_URL=http://host:port npm run smoke  → phase 1 only, against a running OPEN server
@@ -77,6 +78,31 @@ function rawGet(base, p, headers) {
   });
 }
 
+/** POST a chunked body (no Content-Length) of `bytes` bytes; resolves with the status code. */
+function chunkedPost(base, p, bytes) {
+  const u = new URL(base);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: u.hostname, port: u.port, path: `/api/v1${p}`, method: "POST", headers: { "content-type": "application/json", "transfer-encoding": "chunked" } },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+      },
+    );
+    req.on("error", (e) => (e.code === "EPIPE" || e.code === "ECONNRESET" ? resolve("reset") : reject(e)));
+    const chunk = Buffer.alloc(64 * 1024, 0x20);
+    let sent = 0;
+    const pump = () => {
+      while (sent < bytes) {
+        sent += chunk.length;
+        if (!req.write(chunk)) return req.once("drain", pump);
+      }
+      req.end();
+    };
+    pump();
+  });
+}
+
 function cli(base, args, env = {}) {
   return execFileSync(process.execPath, [CLI, ...args], {
     env: { ...process.env, FRIDAY_ACCESS_TOKEN: "", ...env, FRIDAY_URL: base },
@@ -112,16 +138,21 @@ function tmpDir(tag) {
   return d;
 }
 
-async function boot(tag, env = {}) {
+async function boot(tag, env = {}, { bare = false } = {}) {
   const port = await freePort();
   const dataDir = tmpDir(tag);
-  const child = spawn(process.execPath, [path.join(ROOT, "scripts", "serve.mjs"), "--hostname", "127.0.0.1", "--port", String(port)], {
+  // bare: plain `next start` (no trusted wrapper) — used to prove the gate fails closed there.
+  const argv = bare
+    ? [path.join(ROOT, "node_modules", "next", "dist", "bin", "next"), "start", "-H", "127.0.0.1", "-p", String(port)]
+    : [path.join(ROOT, "scripts", "serve.mjs"), "--hostname", "127.0.0.1", "--port", String(port)];
+  const child = spawn(process.execPath, argv, {
     cwd: ROOT,
     env: {
       ...process.env,
       FRIDAY_ACCESS_TOKEN: "",
       FRIDAY_LAN_ENV_FILE: "",
       FRIDAY_AUTH_LOOPBACK: "",
+      NEXT_TELEMETRY_DISABLED: "1",
       ...env,
       FRIDAY_DATA_DIR: dataDir,
     },
@@ -219,6 +250,11 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     await expect(api("GET", "/tasks?assignee=robot"), 400);
     await expect(api("POST", "/projects", { name: "x" }, { origin: "https://evil.example" }), 403, /Cross-site/);
     await expect(api("POST", "/projects", "x".repeat(1024 * 1024 + 10)), 413);
+    await expect(api("POST", "/projects", { name: "\u0001\u0002\u0003" }), 400, /must not be empty/);
+    if (!external) {
+      const status = await chunkedPost(base, "/projects", 3 * 1024 * 1024);
+      assert.ok(status === 413 || status === "reset", `streamed oversize body → 413 (got ${status})`);
+    }
   });
 
   await step("tasks: create, filter by assignee/status, patch", async () => {
@@ -330,6 +366,11 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
         assert.equal(report.imported.projects, 4);
         assert.equal(report.skippedAttachments.length, 1, "file lives in the other data dir");
         assert.equal(cliStatus(fresh.base, ["backup", "import", out]).code, 1, "second import refused without --replace");
+        assert.equal(cliStatus(fresh.base, ["backup", "import", out, "--replace=false"]).code, 1, "--replace=false must NOT replace");
+        assert.equal(cliStatus(fresh.base, ["backup", "import", out, "--replace=0"]).code, 1, "--replace=0 must NOT replace");
+        const usage = cliStatus(fresh.base, ["backup", "import", out, "--replace=maybe"]);
+        assert.equal(usage.code, 2);
+        assert.match(usage.stderr, /is a switch/);
         assert.equal(JSON.parse(cli(fresh.base, ["backup", "import", out, "--replace"])).mode, "replace");
       } finally {
         await stop(fresh);
@@ -418,9 +459,12 @@ async function phaseGatedStrict(token) {
       assert.equal((await api("POST", "/seed")).status, 401);
       assert.equal((await api("GET", "/projects", undefined, { authorization: "Bearer wrong-token-wrong-token" })).status, 401);
     });
-    await step("gate (strict): Bearer token grants access", async () => {
+    await step("gate (strict): Bearer token grants access; responses are never cacheable", async () => {
       const r = await api("POST", "/projects", { name: "Gated" }, { authorization: `Bearer ${token}` });
       assert.equal(r.status, 201, r.text);
+      const g = await api("GET", "/projects", undefined, { authorization: `Bearer ${token}` });
+      assert.match(g.headers.get("cache-control") ?? "", /no-store/);
+      assert.match((await api("GET", "/projects")).headers.get("cache-control") ?? "", /no-store/, "401s too");
     });
     await step("gate (strict): browser login → HttpOnly SameSite=Lax cookie → logout", async () => {
       const bad = await api("POST", "/auth/login", { token: "nope-nope-nope-nope" });
@@ -462,6 +506,38 @@ async function phaseGatedStrict(token) {
   }
 }
 
+// ---- phase 4: misconfiguration & no trusted wrapper ---------------------------------
+
+async function phaseFailClosed(token) {
+  const emptyEnv = path.join(tmpDir("emptyenv"), "lan.env");
+  fs.writeFileSync(emptyEnv, "# FRIDAY_ACCES_TOKEN misspelled on purpose\nFRIDAY_ACCES_TOKEN=abc\n", { mode: 0o600 });
+  const broken = await boot("env-no-token", { FRIDAY_LAN_ENV_FILE: emptyEnv });
+  try {
+    await step("fail-closed: env file without FRIDAY_ACCESS_TOKEN → gate on, LAN refused (503)", async () => {
+      const h = await client(broken.base)("GET", "/health");
+      assert.equal(h.json.authRequired, true);
+      const r = await rawGet(broken.base, "/projects", { host: "192.168.1.81:3130" });
+      assert.equal(r.status, 503);
+      assert.match(broken.log(), /MISCONFIGURED/);
+    });
+  } finally {
+    await stop(broken);
+  }
+
+  const bare = await boot("bare-next", { FRIDAY_ACCESS_TOKEN: token }, { bare: true });
+  try {
+    await step("fail-closed: bare `next start` gives NO loopback exemption, even with spoofed headers", async () => {
+      const api = client(bare.base);
+      assert.equal((await api("GET", "/projects")).status, 401, "loopback without wrapper must authenticate");
+      const spoof = await rawGet(bare.base, "/projects", { host: "127.0.0.1", "x-friday-remote-addr": "127.0.0.1", "x-forwarded-for": "127.0.0.1" });
+      assert.equal(spoof.status, 401);
+      assert.equal((await api("GET", "/projects", undefined, { authorization: `Bearer ${token}` })).status, 200);
+    });
+  } finally {
+    await stop(bare);
+  }
+}
+
 // ---- main ----------------------------------------------------------------------
 
 const started = Date.now();
@@ -487,6 +563,8 @@ try {
     await phaseGatedLoopback(token);
     console.log("Friday smoke — phase 3: access gate, loopback must authenticate (env file)");
     await phaseGatedStrict(token);
+    console.log("Friday smoke — phase 4: fail-closed (tokenless env file, bare next start)");
+    await phaseFailClosed(token);
   }
   console.log(`\n${passed} checks passed in ${((Date.now() - started) / 1000).toFixed(1)}s.`);
 } catch {

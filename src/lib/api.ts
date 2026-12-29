@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 
 import { authRequired, decideAccess, getAccessConfig } from "./auth";
 import { BackupValidationError } from "./backup";
+import { MAX_METADATA_BYTES, metadataBytes } from "./limits";
 import {
   ASSIGNEE_KINDS,
   type Assignee,
@@ -70,13 +71,24 @@ export interface HandleOptions {
 /** Wrap a route handler: CSRF guard, access gate, uniform JSON errors, StorageError → 4xx. */
 export function handle<P = Record<string, never>>(fn: (req: Request, params: P) => Promise<Response>, opts: HandleOptions = {}) {
   return async (req: Request, ctx: Ctx<P>) => {
+    let res: Response;
     try {
       assertSameOrigin(req);
       if (!opts.public) assertAccess(req);
-      return await fn(req, (await ctx?.params) ?? ({} as P));
+      res = await fn(req, (await ctx?.params) ?? ({} as P));
     } catch (err) {
-      return errorResponse(err);
+      res = errorResponse(err);
     }
+    // With a gate on, nothing an API route returns may be stored by the browser or the service
+    // worker: cached reads would outlive the session (offline replay after logout/expiry).
+    if (authRequired(getAccessConfig())) {
+      try {
+        res.headers.set("cache-control", "private, no-store");
+      } catch {
+        /* immutable headers (shouldn't happen for our responses) */
+      }
+    }
+    return res;
   };
 }
 
@@ -106,14 +118,56 @@ export { authRequired, getAccessConfig };
 
 const MAX_JSON_BYTES = 1024 * 1024;
 
+const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${Math.round(bytes / 1024 / 1024)} MB` : `${Math.round(bytes / 1024)} KB`);
+
+/**
+ * Read a request body with a hard cap, streaming: stops consuming (and cancels the stream) as
+ * soon as `max` bytes are exceeded, whether or not Content-Length was sent or is truthful.
+ */
+export async function readBodyLimited(req: Request, max: number): Promise<Uint8Array> {
+  const declared = Number(req.headers.get("content-length") ?? 0);
+  if (declared > max) throw new HttpError(413, `Body exceeds ${sizeLabel(max)}`);
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      throw new HttpError(413, `Body exceeds ${sizeLabel(max)}`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+export async function readTextLimited(req: Request, max: number): Promise<string> {
+  return new TextDecoder().decode(await readBodyLimited(req, max));
+}
+
+/** multipart/form-data with the same hard cap (formData() alone would buffer without limit). */
+export async function readFormLimited(req: Request, max: number): Promise<FormData> {
+  const bytes = await readBodyLimited(req, max);
+  try {
+    return await new Response(bytes as unknown as BodyInit, { headers: { "content-type": req.headers.get("content-type") ?? "" } }).formData();
+  } catch {
+    throw new HttpError(400, "Malformed multipart body");
+  }
+}
+
 export async function readJson(req: Request, opts: { allowed?: readonly string[]; maxBytes?: number } = {}): Promise<Record<string, unknown>> {
   const type = req.headers.get("content-type") ?? "";
   if (!type.toLowerCase().includes("application/json")) throw new HttpError(415, "Expected Content-Type: application/json");
-  const max = opts.maxBytes ?? MAX_JSON_BYTES;
-  const declared = Number(req.headers.get("content-length") ?? 0);
-  if (declared > max) throw new HttpError(413, `Body exceeds ${Math.round(max / 1024)} KB`);
-  const text = await req.text();
-  if (Buffer.byteLength(text) > max) throw new HttpError(413, `Body exceeds ${Math.round(max / 1024)} KB`);
+  const text = await readTextLimited(req, opts.maxBytes ?? MAX_JSON_BYTES);
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -173,9 +227,9 @@ export function str(b: Body, key: string, opts: { required?: boolean; max?: numb
   if (typeof v !== "string") throw new HttpError(400, `"${key}" must be a string`);
   const max = opts.max ?? 200_000;
   if (v.length > max) throw new HttpError(400, `"${key}" exceeds ${max} characters`);
-  if (opts.required && !v.trim()) throw new HttpError(400, `"${key}" must not be empty`);
-  // Strip NULs and other C0 controls except tab/newline/CR.
+  // Strip NULs and other C0 controls except tab/newline/CR, THEN check emptiness on what is stored.
   const clean = v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+  if (opts.required && !clean.trim()) throw new HttpError(400, `"${key}" must not be empty`);
   return opts.required ? clean.trim() : clean;
 }
 
@@ -204,13 +258,11 @@ export function nullableDate(b: Body, key: string): string | null | undefined {
   return v;
 }
 
-const MAX_METADATA_BYTES = 64 * 1024;
-
 export function metadata(b: Body): Record<string, unknown> | undefined {
   const v = b.metadata;
   if (v === undefined) return undefined;
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new HttpError(400, `"metadata" must be an object`);
-  if (JSON.stringify(v).length > MAX_METADATA_BYTES) throw new HttpError(400, `"metadata" exceeds 64 KB`);
+  if (metadataBytes(v) > MAX_METADATA_BYTES) throw new HttpError(400, `"metadata" exceeds ${MAX_METADATA_BYTES} bytes`);
   return v as Record<string, unknown>;
 }
 

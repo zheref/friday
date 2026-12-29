@@ -3,15 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/client";
-
-/** Only same-app relative paths are valid return targets (no open redirects). */
-function safeNext(raw: string | null) {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\") || raw.startsWith("/unlock")) return "/";
-  return raw;
-}
+import { safeNext } from "@/lib/safe-next";
 
 /** Read at call time (client only), so the page itself prerenders without a Suspense bailout. */
-const nextTarget = () => safeNext(new URLSearchParams(window.location.search).get("next"));
+const nextTarget = () => safeNext(new URLSearchParams(window.location.search).get("next"), window.location.origin);
 
 export function UnlockForm() {
   const [token, setToken] = useState("");

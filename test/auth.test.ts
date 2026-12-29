@@ -23,8 +23,16 @@ import {
 } from "../src/lib/auth.ts";
 
 const TOKEN = "s3cret-token-0123456789abcdef";
-const on = (over: Partial<AccessConfig> = {}): AccessConfig => ({ token: TOKEN, authLoopback: false, error: null, source: "env", ...over });
-const off: AccessConfig = { token: null, authLoopback: false, error: null, source: "none" };
+// trustedRemoteAddr: true models running under scripts/serve.mjs (the trusted wrapper).
+const on = (over: Partial<AccessConfig> = {}): AccessConfig => ({
+  token: TOKEN,
+  authLoopback: false,
+  error: null,
+  source: "env",
+  trustedRemoteAddr: true,
+  ...over,
+});
+const off: AccessConfig = { token: null, authLoopback: false, error: null, source: "none", trustedRemoteAddr: true };
 
 function req(h: Record<string, string>) {
   return new Headers(h);
@@ -62,8 +70,8 @@ describe("dotenv parsing", () => {
 
 describe("loadAccessConfig", () => {
   test("no configuration → gate off", () => {
-    const cfg = loadAccessConfig({});
-    assert.deepEqual(cfg, { token: null, authLoopback: false, error: null, source: "none" });
+    const cfg = loadAccessConfig({}, undefined, false);
+    assert.deepEqual(cfg, { token: null, authLoopback: false, error: null, source: "none", trustedRemoteAddr: false });
     assert.equal(authRequired(cfg), false);
   });
 
@@ -128,15 +136,15 @@ describe("primitives", () => {
     for (const a of ["192.168.1.2", "10.0.0.1", "", null, undefined, "::ffff:192.168.1.2", "1270.0.0.1"]) assert.equal(isLoopbackAddress(a), false, String(a));
     assert.equal(hostnameOf("LocalHost:3000"), "localhost");
     assert.equal(hostnameOf("[::1]:3000"), "[::1]");
-    assert.equal(isLoopbackRequest(loopback()), true);
-    assert.equal(isLoopbackRequest(loopback({ host: "localhost:3000" })), true);
-    assert.equal(isLoopbackRequest(loopback({ host: "[::1]:3000", [REMOTE_ADDR_HEADER]: "::1" })), true);
+    assert.equal(isLoopbackRequest(loopback(), true), true);
+    assert.equal(isLoopbackRequest(loopback({ host: "localhost:3000" }), true), true);
+    assert.equal(isLoopbackRequest(loopback({ host: "[::1]:3000", [REMOTE_ADDR_HEADER]: "::1" }), true), true);
   });
 
   test("spoofing: X-Forwarded-For is ignored; missing trusted stamp is not loopback; rebinding host is not loopback", () => {
-    assert.equal(isLoopbackRequest(req({ "x-forwarded-for": "127.0.0.1", host: "localhost:3000" })), false);
-    assert.equal(isLoopbackRequest(req({ host: "localhost:3000" })), false);
-    assert.equal(isLoopbackRequest(loopback({ host: "evil.example:3000" })), false, "DNS rebinding");
+    assert.equal(isLoopbackRequest(req({ "x-forwarded-for": "127.0.0.1", host: "localhost:3000" }), true), false);
+    assert.equal(isLoopbackRequest(req({ host: "localhost:3000" }), true), false);
+    assert.equal(isLoopbackRequest(loopback({ host: "evil.example:3000" }), true), false, "DNS rebinding");
   });
 
   test("session sign/verify: valid, tampered, expired, wrong token, malformed", () => {
@@ -205,7 +213,7 @@ describe("decideAccess", () => {
   });
 
   test("misconfigured gate fails closed (503) except loopback when allowed", () => {
-    const broken: AccessConfig = { token: null, authLoopback: false, error: "bad", source: "file" };
+    const broken: AccessConfig = { token: null, authLoopback: false, error: "bad", source: "file", trustedRemoteAddr: true };
     const d = decideAccess(lan({ authorization: `Bearer ${TOKEN}` }), broken);
     assert.equal(d.allowed, false);
     assert.equal(!d.allowed && d.status, 503);
@@ -226,5 +234,63 @@ describe("login throttling", () => {
     recordLoginFailure(key, t0);
     clearLoginFailures(key);
     assert.equal(loginThrottle(key, t0), 0);
+  });
+});
+
+// ---- regressions (Codex review, M2) -------------------------------------------
+
+describe("regression: configured env file without a usable token fails closed (P1)", () => {
+  for (const [label, contents] of [
+    ["empty file", ""],
+    ["comments only", "# nothing here\n"],
+    ["misspelled key", `FRIDAY_ACCES_TOKEN=${TOKEN}\n`],
+    ["blank value", "FRIDAY_ACCESS_TOKEN=\n"],
+  ] as const) {
+    test(label, () => {
+      const cfg = loadAccessConfig({ FRIDAY_LAN_ENV_FILE: "/f" }, () => contents, true);
+      assert.equal(cfg.token, null);
+      assert.match(cfg.error!, /does not define FRIDAY_ACCESS_TOKEN/);
+      assert.equal(authRequired(cfg), true);
+      const d = decideAccess(lan(), cfg);
+      assert.equal(d.allowed, false, "LAN must not get in");
+      assert.equal(!d.allowed && d.status, 503);
+    });
+  }
+});
+
+describe("regression: loopback exemption requires the trusted wrapper (P1)", () => {
+  test("without the wrapper, a client-sent x-friday-remote-addr does not count as loopback", () => {
+    const spoofed = loopback(); // 127.0.0.1 + loopback Host, as a client could send under bare `next start`
+    assert.equal(isLoopbackRequest(spoofed, false), false);
+    const d = decideAccess(spoofed, on({ trustedRemoteAddr: false }));
+    assert.equal(d.allowed, false);
+    assert.equal(!d.allowed && d.status, 401);
+    assert.deepEqual(decideAccess(loopback({ authorization: `Bearer ${TOKEN}` }), on({ trustedRemoteAddr: false })), {
+      allowed: true,
+      via: "bearer",
+    });
+  });
+
+  test("a broken config without the wrapper also refuses loopback", () => {
+    const broken: AccessConfig = { token: null, authLoopback: false, error: "bad", source: "file", trustedRemoteAddr: false };
+    assert.equal(decideAccess(loopback(), broken).allowed, false);
+  });
+
+  test("the default trust comes from the process-global marker, which headers cannot set", async () => {
+    const { TRUSTED_WRAPPER_MARK, trustedWrapperActive } = await import("../src/lib/auth.ts");
+    const g = globalThis as Record<symbol, unknown>;
+    const before = g[TRUSTED_WRAPPER_MARK];
+    try {
+      delete g[TRUSTED_WRAPPER_MARK];
+      assert.equal(trustedWrapperActive(), false);
+      assert.equal(loadAccessConfig({ FRIDAY_ACCESS_TOKEN: TOKEN }).trustedRemoteAddr, false);
+      g[TRUSTED_WRAPPER_MARK] = "true"; // only the boolean true counts
+      assert.equal(trustedWrapperActive(), false);
+      g[TRUSTED_WRAPPER_MARK] = true;
+      assert.equal(loadAccessConfig({ FRIDAY_ACCESS_TOKEN: TOKEN }).trustedRemoteAddr, true);
+    } finally {
+      if (before === undefined) delete g[TRUSTED_WRAPPER_MARK];
+      else g[TRUSTED_WRAPPER_MARK] = before;
+    }
   });
 });

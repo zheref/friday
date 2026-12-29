@@ -41,7 +41,7 @@ describe("export → validate → import round-trip", () => {
     const snap = await a.store.exportWorkspace("0.2.0");
     assert.equal(snap.format, "friday-backup");
     assert.equal(snap.version, 1);
-    assert.equal(snap.app.schemaVersion, 1);
+    assert.equal(snap.app.schemaVersion, 2);
     assert.equal(snap.projects.length, 2);
     assert.ok(snap.tasks.some((t) => t.assignees.length === 2));
 
@@ -56,7 +56,8 @@ describe("export → validate → import round-trip", () => {
 
     const again = await b.store.exportWorkspace("0.2.0");
     assert.deepEqual(stable(again), stable(snap));
-    const ctx = await b.store.getProjectContext(snap.projects[0].id);
+    // Use the link's own source project: export order of same-millisecond rows depends on random ids.
+    const ctx = await b.store.getProjectContext(snap.links[0].fromProjectId);
     assert.equal(ctx?.links.outgoing.length, 1);
   });
 
