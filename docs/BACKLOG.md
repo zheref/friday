@@ -47,3 +47,12 @@ Non-blocking findings from the second Codex review of M4 (line numbers as of `9e
 - [ ] **[P2]** `src/components/TaskPanel.tsx:57-60` — Show an explicit error and a Retry state when the task attachment fetch fails, instead of treating it as empty.
 - [ ] **[P2]** `src/components/Attachments.tsx:255-258` — Track the lightbox selection by attachment id instead of array index, so a refresh doesn't shift the image being viewed.
 - [ ] **[P3]** `test/m4-attachments.test.ts:241-244` — Unset/restore `FRIDAY_MAX_UPLOAD_MB` in the default upload-limit test, so it doesn't depend on the local environment.
+
+## M4 Polish Backlog (Codex Pass 3)
+
+Non-blocking findings from the third Codex review of M4 (line numbers as of `72cb567`); its P1 was fixed on the branch. Only what isn't already in Pass 1/Pass 2 is listed.
+
+- [ ] **[P2]** `src/components/BundleDialog.tsx:39-47` — The ⌘↵ shortcut calls `copy()` even while a copy is in flight (the disabled button doesn't guard it): refuse concurrent requests from the keyboard path too. This extends Pass 1's cancel-on-close item.
+- [ ] **[P2]** `src/app/api/v1/export/route.ts:30-39` — Enforce the bundle size cap incrementally against the rendered UTF-8 bytes of each project, not the untrimmed raw-length estimate. This supersedes Pass 1's whitespace-estimate P3.
+
+Re-flagged in Pass 3, already tracked in Pass 1: the bundle download pre-check (`BundleDialog.tsx:118-121`), one project lookup map per export (`export/route.ts:24-25`), exact JSON values in previews (`Attachments.tsx:372-378`), record filters after deleting the last match (`Sections.tsx:306`), focus trap in the new modals (`BundleDialog.tsx:64-71`), paste-only renaming of generic image names (`Attachments.tsx:85-87`), `Object.hasOwn` in MIME inference (`files.ts:65`), and link `createdAt` in the export's "as of" (`markdown.ts:55-59`).

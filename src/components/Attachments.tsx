@@ -170,6 +170,7 @@ export function useFileDrop(onFiles: (files: File[]) => void) {
     onDragEnter: (e: React.DragEvent) => {
       if (!hasFiles(e)) return;
       e.preventDefault();
+      if (modalOpen(document)) return; // a dialog covers this drop target
       depth.current++;
       setDragging(true);
     },
@@ -185,9 +186,12 @@ export function useFileDrop(onFiles: (files: File[]) => void) {
     },
     onDrop: (e: React.DragEvent) => {
       if (!hasFiles(e)) return;
-      e.preventDefault();
+      e.preventDefault(); // never let the browser open the file instead
       depth.current = 0;
       setDragging(false);
+      // A drop onto a modal (the lightbox, the palette…) is not a drop onto the task or project
+      // it hides — React events from a portal still bubble here through the component tree.
+      if (modalOpen(document)) return;
       onFiles(Array.from(e.dataTransfer.files));
     },
   };
@@ -419,6 +423,12 @@ function TextPreviewPanel({ attachment: a }: { attachment: Attachment }) {
   );
 }
 
+/** Stop a drag here: not passed to enclosing drop targets, not opened by the browser. */
+const swallowDrag = (e: React.DragEvent) => {
+  e.stopPropagation();
+  e.preventDefault();
+};
+
 function Lightbox({ images, index, onIndex, onClose }: { images: Attachment[]; index: number; onIndex: (i: number) => void; onClose: () => void }) {
   const a = images[index];
   const close = useRef<HTMLButtonElement>(null);
@@ -435,6 +445,12 @@ function Lightbox({ images, index, onIndex, onClose }: { images: Attachment[]; i
       aria-label={`Image: ${a.filename}`}
       className="fixed inset-0 z-50 flex flex-col bg-obsidian/90 backdrop-blur-sm"
       onMouseDown={onClose}
+      // Portal events bubble through the React tree: a file dropped on the lightbox must not
+      // reach the task panel's or Files tab's drop handlers (and upload, unseen, behind it).
+      onDragEnter={swallowDrag}
+      onDragOver={swallowDrag}
+      onDragLeave={swallowDrag}
+      onDrop={swallowDrag}
       onKeyDown={(e) => {
         e.stopPropagation(); // the task panel / workspace shortcuts stay out of it
         if (e.key === "Escape") onClose();
