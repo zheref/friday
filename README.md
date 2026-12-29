@@ -50,6 +50,15 @@ src/lib/seed.ts             sample workspace
 scripts/serve.mjs           production server: stamps the real client address for the gate, then hands off to Next.js
 scripts/lan/friday.conf     lanctl deployment config (port 3130, 0.0.0.0)
 src/lib/markdown.ts         copy-paste-all exporters (task / full project context)
+src/lib/md-parse.ts         strict Markdown parser for previews (no raw HTML; http(s)/mailto/relative links only)
+src/lib/md-render.ts        parsed Markdown → React elements (escaped text, fixed element allowlist)
+src/lib/md-format.ts        editor toolbar transforms (bold, italic, code, checklist, link)
+src/lib/search.ts           fuzzy/substring ranking shared by the palette, Search view and GET /search
+src/lib/filters.ts          task filters (status, priority, assignee type, deadline) + URL state
+src/lib/dates.ts            deadline buckets (overdue / today / upcoming 7d / later / none)
+src/lib/board.ts            board columns + value-based optimistic update / rollback
+src/lib/assignments.ts      Assignments view grouping + quick reassignment
+src/lib/query-params.ts     validation for GET /tasks ?priority ?due ?today ?assignee=none and GET /search
 src/lib/api.ts              route helpers: validation, uniform errors, cross-origin write guard
 src/app/api/v1/**           REST API
 src/components/**           workspace UI (calls the same REST API the CLI uses)
@@ -58,9 +67,20 @@ bin/friday.mjs              zero-dependency CLI
 skills/friday/SKILL.md      teaches local agents to use Friday
 ```
 
+## Views
+
+- **Projects**: tasks (List or Board), notes, decisions, links and files. On the Board, drag cards between Todo / In progress / Blocked / Done, or focus a card and use `⇧←/→` or `1–4`. Moves apply at once and roll back with a notice if the save fails.
+- **Deadlines**: every project's open work, grouped as Overdue / Today / Upcoming (7 days) / Later / No deadline. Tick to finish, and edit dates inline.
+- **Assignments**: You / AI agents / People / Unassigned, with open vs done counts and an inline reassign picker.
+- **Search**: tasks, notes, decisions, links and projects, ranked together.
+
+Filters (text, status, priority, assignee type, deadline bucket) live in the URL (`?q=&status=&priority=&who=&due=&done=1`), so a filtered view can be bookmarked or shared. Task bodies, notes, decisions and project overviews use a Write / Split / Preview Markdown editor.
+
+API additions: `GET /api/v1/search?q=…[&types=task,note,…][&projectId=][&limit=]`. `GET /api/v1/tasks` also accepts `priority=high,urgent`, `due=overdue|today|week|none` (with an optional `today=YYYY-MM-DD` for the caller's own calendar day) and `assignee=none`.
+
 ## Keyboard
 
-`p` new project · `n` new task · `[`/`]` switch project · `1–5` tabs · `j`/`k` move · `↵` open · `x` toggle done · `c` copy full context · `⌘S` save · `Esc` close · `?` help
+`⌘K` command palette · `p` new project · `n` new task · `[`/`]` switch project · `1–5` tabs · `g d`/`g a`/`g s` Deadlines / Assignments / Search · `/` filter · `f` filters · `b` board/list · `j`/`k` move · `↵` open · `x` toggle done · `c` copy full context · `⌘B`/`⌘I`/`⌘E` format · `⌘S` save · `Esc` close · `?` help
 
 ## Security and LAN serving
 

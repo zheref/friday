@@ -1,0 +1,120 @@
+// Grouping for the Assignments view and the values of the quick-reassign picker. Pure.
+
+import { isFinished } from "./filters";
+import type { Assignee, AssigneeKind, Task } from "./storage/types";
+
+export const ASSIGNMENT_GROUPS = ["self", "agent", "person", "unassigned"] as const;
+export type AssignmentGroupKey = (typeof ASSIGNMENT_GROUPS)[number];
+
+export interface AssigneeBucket<T> {
+  /** The assignee's name ("" for the unassigned group). */
+  name: string;
+  open: T[];
+  done: T[];
+}
+
+export interface AssignmentGroup<T> {
+  key: AssignmentGroupKey;
+  /** Open = todo / in progress / blocked; done = done. Cancelled tasks count in neither. */
+  openCount: number;
+  doneCount: number;
+  /** One bucket per assignee name (a single bucket for "self" and "unassigned"). */
+  buckets: AssigneeBucket<T>[];
+}
+
+/**
+ * Group tasks by who they're assigned to. A task with several assignees appears under each of
+ * them (it IS on each person's plate); within a group it is counted once.
+ */
+export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignees">>(tasks: T[]): AssignmentGroup<T>[] {
+  const groups = ASSIGNMENT_GROUPS.map((key) => ({ key, buckets: new Map<string, AssigneeBucket<T>>(), ids: { open: new Set<string>(), done: new Set<string>() } }));
+  const byKey = new Map(groups.map((g) => [g.key, g]));
+  const place = (key: AssignmentGroupKey, name: string, t: T) => {
+    const g = byKey.get(key)!;
+    // "self" is one person however their name was typed ("me", "Sergio"…).
+    const bucketName = key === "self" || key === "unassigned" ? "" : name;
+    const folded = bucketName.toLowerCase();
+    let b = g.buckets.get(folded);
+    if (!b) g.buckets.set(folded, (b = { name: bucketName, open: [], done: [] }));
+    if (t.status === "cancelled") return;
+    const side = isFinished(t.status) ? "done" : "open";
+    if (!b[side].includes(t)) b[side].push(t);
+    g.ids[side].add(t.id);
+  };
+  for (const t of tasks) {
+    if (!t.assignees.length) place("unassigned", "", t);
+    for (const a of t.assignees) place(a.kind, a.name, t);
+  }
+  return groups.map((g) => ({
+    key: g.key,
+    openCount: g.ids.open.size,
+    doneCount: g.ids.done.size,
+    buckets: [...g.buckets.values()].sort((a, b) => b.open.length - a.open.length || a.name.localeCompare(b.name)),
+  }));
+}
+
+// ---- quick reassignment ---------------------------------------------------------------
+
+/** A reassign choice, encoded for a <select>: "unassigned" | "self" | "agent:claude" | "person:Ana". */
+export type AssignChoice = string;
+
+export interface AssignOption {
+  value: AssignChoice;
+  kind: AssigneeKind | "unassigned";
+  name: string;
+}
+
+/** Every assignee already used in the workspace, for the reassign picker (owner and "unassigned" first). */
+export function assignOptions(tasks: Pick<Task, "assignees">[]): AssignOption[] {
+  const seen = new Map<string, AssignOption>();
+  for (const t of tasks) {
+    for (const a of t.assignees) {
+      if (a.kind === "self") continue;
+      const key = `${a.kind}:${a.name.toLowerCase()}`;
+      if (!seen.has(key)) seen.set(key, { value: `${a.kind}:${a.name}`, kind: a.kind, name: a.name });
+    }
+  }
+  const rest = [...seen.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+  return [{ value: "self", kind: "self", name: "" }, { value: "unassigned", kind: "unassigned", name: "" }, ...rest];
+}
+
+/** The picker's current value for a task: its single assignee, or "" when it has several. */
+export function currentChoice(task: Pick<Task, "assignees">): AssignChoice {
+  if (!task.assignees.length) return "unassigned";
+  if (task.assignees.length > 1) return "";
+  const [a] = task.assignees;
+  return a.kind === "self" ? "self" : `${a.kind}:${a.name}`;
+}
+
+/**
+ * The new assignee list for a choice. "self" keeps the owner's existing self-name if the task
+ * had one (so "Sergio" doesn't become "me"). Returns null for an unknown/invalid choice.
+ */
+export function assigneesForChoice(choice: AssignChoice, task: Pick<Task, "assignees">): Assignee[] | null {
+  if (choice === "unassigned") return [];
+  if (choice === "self") return [{ kind: "self", name: task.assignees.find((a) => a.kind === "self")?.name ?? "me" }];
+  const i = choice.indexOf(":");
+  if (i <= 0) return null;
+  const kind = choice.slice(0, i);
+  const name = choice.slice(i + 1).trim();
+  if ((kind !== "agent" && kind !== "person") || !name || name.length > 120) return null;
+  return [{ kind, name }];
+}
+
+/**
+ * What to call the workspace owner: the name they gave their own "self" assignments (the most
+ * used one other than the default "me"), else "You".
+ */
+export function ownerLabel(tasks: Pick<Task, "assignees">[]): string {
+  const counts = new Map<string, number>();
+  for (const t of tasks) {
+    for (const a of t.assignees) {
+      const n = a.name.trim();
+      if (a.kind === "self" && n && n.toLowerCase() !== "me") counts.set(n, (counts.get(n) ?? 0) + 1);
+    }
+  }
+  let best = "";
+  let max = 0;
+  for (const [n, c] of counts) if (c > max || (c === max && n < best)) [best, max] = [n, c];
+  return best || "You";
+}

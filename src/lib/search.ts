@@ -1,0 +1,265 @@
+// Workspace search: one ranking for the command palette, the Search view and GET /api/v1/search.
+// Pure and dependency-free, so the browser and the server rank results identically.
+//
+// Matching, per query token (all tokens must match a document):
+//   * a substring of the title scores highest (more at a word start, most at the very start);
+//   * otherwise a fuzzy subsequence of the title ("frdy" → "Friday"), scored by contiguity and
+//     word starts;
+//   * otherwise a substring of the body text (notes, task bodies, decision text, link notes).
+
+import type { Decision, Note, Project, ProjectLink, Task } from "./storage/types";
+
+/** Case- and accent-insensitive form of one character (keeps a 1:1 index mapping for highlights). */
+function foldChar(c: string): string {
+  const base = c.normalize("NFKD").replace(/\p{M}/gu, "");
+  return (base[0] ?? c).toLowerCase();
+}
+
+/** Fold a string for matching. Same length as the input, so match indices map back onto it. */
+export function fold(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) out += foldChar(s[i]);
+  return out;
+}
+
+const isWordChar = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+const isWordStart = (s: string, i: number) => i === 0 || !isWordChar(s[i - 1]) || (/\p{Ll}/u.test(s[i - 1]) && /\p{Lu}/u.test(s[i]));
+
+export interface TokenMatch {
+  score: number;
+  /** Matched character indices in the ORIGINAL string (for highlighting). */
+  indices: number[];
+}
+
+/**
+ * Score one already-folded token against a text. `folded` must be fold(text). Returns null when
+ * the token doesn't match. Substring matches always outrank fuzzy ones.
+ */
+export function matchToken(token: string, text: string, folded: string = fold(text), { fuzzy = true } = {}): TokenMatch | null {
+  if (!token) return { score: 0, indices: [] };
+  // Substring: prefer the earliest match that starts a word.
+  let best = -1;
+  for (let at = folded.indexOf(token); at !== -1; at = folded.indexOf(token, at + 1)) {
+    if (best === -1) best = at;
+    if (isWordStart(text, at)) {
+      best = at;
+      break;
+    }
+  }
+  if (best !== -1) {
+    const wordStart = isWordStart(text, best);
+    const score = 1000 + (best === 0 ? 300 : wordStart ? 150 : 0) + token.length * 10 - Math.min(best, 100) - Math.min(text.length, 200) / 20;
+    return { score, indices: Array.from({ length: token.length }, (_, k) => best + k) };
+  }
+  if (!fuzzy || token.length < 2) return null;
+  // Fuzzy subsequence: try a plain left-to-right path and one that prefers word starts (it can
+  // dead-end where the plain one succeeds: "frdy" in "Friday dashboard"); keep the better.
+  let found: TokenMatch | null = null;
+  for (const preferWordStart of [false, true]) {
+    const indices = fuzzyPath(token, text, folded, preferWordStart);
+    if (!indices) continue;
+    const score = fuzzyScore(text, indices, token.length);
+    if (score !== null && (!found || score > found.score)) found = { score, indices };
+  }
+  return found;
+}
+
+function fuzzyPath(token: string, text: string, folded: string, preferWordStart: boolean): number[] | null {
+  const indices: number[] = [];
+  let from = 0;
+  for (const ch of token) {
+    const next = folded.indexOf(ch, from);
+    if (next === -1) return null;
+    let at = next;
+    if (preferWordStart) {
+      // Bounded look-ahead for the same character at a word start.
+      for (let j = next; j !== -1 && j < next + 32; j = folded.indexOf(ch, j + 1)) {
+        if (isWordStart(text, j)) {
+          at = j;
+          break;
+        }
+      }
+    }
+    indices.push(at);
+    from = at + 1;
+  }
+  return indices;
+}
+
+function fuzzyScore(text: string, indices: number[], len: number): number | null {
+  // Too scattered to be useful.
+  const span = indices[indices.length - 1] - indices[0] + 1;
+  if (span > len * 4 + 8) return null;
+  let score = 300;
+  for (let k = 0; k < indices.length; k++) {
+    if (isWordStart(text, indices[k])) score += 25;
+    if (k > 0 && indices[k] === indices[k - 1] + 1) score += 15;
+    if (k > 0) score -= Math.min(indices[k] - indices[k - 1] - 1, 20);
+  }
+  return score - Math.min(indices[0], 50);
+}
+
+export function tokenize(query: string): string[] {
+  return fold(query).split(/\s+/).filter(Boolean).slice(0, 8);
+}
+
+// ---- documents ---------------------------------------------------------------------
+
+export const SEARCH_TYPES = ["project", "task", "note", "decision", "link"] as const;
+export type SearchType = (typeof SEARCH_TYPES)[number];
+
+export interface SearchDoc {
+  type: SearchType;
+  id: string;
+  /** The project this belongs to (a link: its source project). */
+  projectId: string;
+  /** A link's target project (links belong to both ends when scoping a search). */
+  otherProjectId?: string;
+  title: string;
+  /** Secondary searchable text (body, decision text, link note…). */
+  body: string;
+  /** Short context shown next to the title (project name, status…). */
+  meta: string;
+}
+
+export interface SearchData {
+  projects: Project[];
+  tasks?: Task[];
+  notes?: Note[];
+  decisions?: Decision[];
+  links?: ProjectLink[];
+}
+
+const LINK_KIND_LABEL = (k: string) => k.replace(/_/g, " ");
+
+export function buildSearchDocs(data: SearchData): SearchDoc[] {
+  const name = new Map(data.projects.map((p) => [p.id, p.name]));
+  const docs: SearchDoc[] = [];
+  for (const p of data.projects) docs.push({ type: "project", id: p.id, projectId: p.id, title: p.name, body: p.description, meta: p.status });
+  for (const t of data.tasks ?? []) {
+    docs.push({
+      type: "task",
+      id: t.id,
+      projectId: t.projectId,
+      title: t.title,
+      body: [t.body, ...t.assignees.map((a) => `@${a.name}`)].join("\n"),
+      meta: name.get(t.projectId) ?? "",
+    });
+  }
+  for (const n of data.notes ?? []) docs.push({ type: "note", id: n.id, projectId: n.projectId, title: n.title, body: n.body, meta: name.get(n.projectId) ?? "" });
+  for (const d of data.decisions ?? []) {
+    docs.push({
+      type: "decision",
+      id: d.id,
+      projectId: d.projectId,
+      title: d.title,
+      body: [d.context, d.decision, d.consequences].join("\n"),
+      meta: `${name.get(d.projectId) ?? ""} · ${d.status}`,
+    });
+  }
+  for (const l of data.links ?? []) {
+    const from = name.get(l.fromProjectId) ?? l.fromProjectId;
+    const to = name.get(l.toProjectId) ?? l.toProjectId;
+    docs.push({ type: "link", id: l.id, projectId: l.fromProjectId, otherProjectId: l.toProjectId, title: `${from} ${LINK_KIND_LABEL(l.kind)} ${to}`, body: l.note, meta: "link" });
+  }
+  return docs;
+}
+
+// ---- searching -----------------------------------------------------------------------
+
+export interface SearchHit {
+  doc: SearchDoc;
+  score: number;
+  /** Highlight indices into doc.title. */
+  titleIndices: number[];
+  /** A body excerpt around the first body match ("" when the title alone matched). */
+  snippet: string;
+  /** Highlight indices into `snippet`. */
+  snippetIndices: number[];
+}
+
+export interface SearchOptions {
+  types?: readonly SearchType[];
+  projectId?: string;
+  limit?: number;
+}
+
+/** Type order for ties: things you jump to most often first. */
+const TYPE_WEIGHT: Record<SearchType, number> = { project: 30, task: 20, note: 10, decision: 10, link: 0 };
+
+export function searchDocs(docs: SearchDoc[], query: string, opts: SearchOptions = {}): SearchHit[] {
+  const tokens = tokenize(query);
+  if (!tokens.length) return [];
+  const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
+  const hits: SearchHit[] = [];
+  for (const doc of docs) {
+    if (opts.types && !opts.types.includes(doc.type)) continue;
+    if (opts.projectId && doc.projectId !== opts.projectId && doc.otherProjectId !== opts.projectId) continue;
+    const ft = fold(doc.title);
+    let fb: string | null = null;
+    let score = 0;
+    const titleIdx = new Set<number>();
+    let bodyAt = -1;
+    let ok = true;
+    for (const tok of tokens) {
+      const m = matchToken(tok, doc.title, ft);
+      if (m) {
+        score += m.score;
+        m.indices.forEach((i) => titleIdx.add(i));
+        continue;
+      }
+      fb ??= fold(doc.body);
+      const at = fb.indexOf(tok);
+      if (at === -1) {
+        ok = false;
+        break;
+      }
+      score += 200 - Math.min(at, 100) / 10;
+      if (bodyAt === -1) bodyAt = at;
+    }
+    if (!ok) continue;
+    score += TYPE_WEIGHT[doc.type];
+    const { snippet, indices } = bodyAt === -1 ? { snippet: "", indices: [] } : makeSnippet(doc.body, tokens, bodyAt);
+    hits.push({ doc, score, titleIndices: [...titleIdx].sort((a, b) => a - b), snippet, snippetIndices: indices });
+  }
+  hits.sort((a, b) => b.score - a.score || a.doc.title.localeCompare(b.doc.title));
+  return hits.slice(0, limit);
+}
+
+/** A single-line excerpt around `at` (a folded-body index), with every token occurrence highlighted. */
+export function makeSnippet(body: string, tokens: string[], at: number, radius = 60): { snippet: string; indices: number[] } {
+  const start = Math.max(0, at - radius);
+  const end = Math.min(body.length, at + radius * 2);
+  const raw = body.slice(start, end);
+  // Collapse runs of whitespace (newlines included) to single spaces.
+  let snippet = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ws = /\s/.test(raw[i]);
+    if (ws && (snippet.endsWith(" ") || snippet === "")) continue;
+    snippet += ws ? " " : raw[i];
+  }
+  const lead = start > 0 ? "…" : "";
+  const tail = end < body.length ? "…" : "";
+  const folded = fold(snippet);
+  const indices: number[] = [];
+  for (const tok of tokens) {
+    for (let i = folded.indexOf(tok); i !== -1; i = folded.indexOf(tok, i + tok.length)) {
+      for (let k = 0; k < tok.length; k++) indices.push(lead.length + i + k);
+    }
+  }
+  return { snippet: lead + snippet.trim() + tail, indices: [...new Set(indices)].sort((a, b) => a - b) };
+}
+
+/** Split text into [plain, highlighted, plain, …] runs for rendering. */
+export function highlightRuns(text: string, indices: number[]): { text: string; hit: boolean }[] {
+  if (!indices.length) return [{ text, hit: false }];
+  const set = new Set(indices);
+  const runs: { text: string; hit: boolean }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const hit = set.has(i);
+    const last = runs[runs.length - 1];
+    if (last && last.hit === hit) last.text += text[i];
+    else runs.push({ text: text[i], hit });
+  }
+  return runs;
+}

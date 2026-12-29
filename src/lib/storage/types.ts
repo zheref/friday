@@ -102,6 +102,9 @@ export interface TaskFilter {
   projectId?: string;
   status?: TaskStatus[];
   assignee?: Assignee | { kind: AssigneeKind; name?: undefined };
+  /** Only tasks with no assignee at all. */
+  unassigned?: boolean;
+  priority?: TaskPriority[];
   q?: string;
 }
 

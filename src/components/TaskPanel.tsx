@@ -13,16 +13,25 @@ import {
   type Task,
 } from "@/lib/storage/types";
 
+import type { TaskPatch } from "@/lib/board";
+
+import { MarkdownEditor } from "./Markdown";
 import { TASK_STATUS_LABEL, useToast } from "./ui";
 
 type Props = {
   task: Task;
-  attachments: Attachment[];
+  /** null = not loaded (the task's project isn't the open one yet). */
+  attachments: Attachment[] | null;
   onClose: () => void;
   onChanged: () => void;
+  /** Optimistic single-field update (status chips); resolves false when it was rolled back. */
+  onPatch: (patch: TaskPatch) => Promise<boolean>;
 };
 
-export function TaskPanel({ task, attachments, onClose, onChanged }: Props) {
+const FIELDS = ["title", "body", "status", "priority", "deadline", "assignees"] as const;
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+export function TaskPanel({ task, attachments, onClose, onChanged, onPatch }: Props) {
   const toast = useToast();
   const [draft, setDraft] = useState(task);
   const [kind, setKind] = useState<AssigneeKind>("agent");
@@ -31,7 +40,19 @@ export function TaskPanel({ task, attachments, onClose, onChanged }: Props) {
   const titleRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => setDraft(task), [task]);
+  // A newer copy of the task (save, optimistic move, refresh) updates every field the user
+  // hasn't touched — unsaved edits in the others survive.
+  const base = useRef(task);
+  useEffect(() => {
+    const prev = base.current;
+    base.current = task;
+    if (prev === task) return;
+    setDraft((d) => {
+      const next = { ...task };
+      for (const f of FIELDS) if (!same(d[f], prev[f])) (next as Record<string, unknown>)[f] = d[f];
+      return next;
+    });
+  }, [task]);
 
   const dirty =
     draft.title !== task.title ||
@@ -63,13 +84,10 @@ export function TaskPanel({ task, attachments, onClose, onChanged }: Props) {
   }
 
   async function quickStatus(status: Task["status"]) {
-    setDraft((d) => ({ ...d, status }));
-    try {
-      await api.updateTask(task.id, { status });
-      onChanged();
-    } catch (e) {
-      toast((e as Error).message, "error");
-    }
+    if (status === task.status) return;
+    // The optimistic copy flows back in through `task`; the draft follows (status untouched).
+    setDraft((d) => ({ ...d, status: task.status }));
+    await onPatch({ status });
   }
 
   async function copy() {
@@ -218,15 +236,12 @@ export function TaskPanel({ task, attachments, onClose, onChanged }: Props) {
           </div>
         </div>
 
-        <label className="block space-y-1.5">
-          <span className="label">Body · Markdown</span>
-          <textarea
-            className="field min-h-64 resize-y font-mono text-[13px] leading-relaxed"
-            value={draft.body}
-            placeholder="Context, acceptance criteria, links…"
-            onChange={(e) => setDraft({ ...draft, body: e.target.value })}
-          />
-        </label>
+        <MarkdownEditor
+          label="Body"
+          value={draft.body}
+          placeholder="Context, acceptance criteria, - [ ] checklists, links…"
+          onChange={(body) => setDraft((d) => ({ ...d, body }))}
+        />
 
         <div className="space-y-2">
           <div className="flex items-center justify-between">
@@ -236,7 +251,8 @@ export function TaskPanel({ task, attachments, onClose, onChanged }: Props) {
             </button>
             <input ref={fileRef} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
           </div>
-          {attachments.map((a) => (
+          {attachments === null && <p className="text-xs text-muted">Open the project to see attachments.</p>}
+          {attachments?.map((a) => (
             <a
               key={a.id}
               href={`/api/v1/attachments/${a.id}/content`}

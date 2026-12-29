@@ -305,6 +305,46 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     assert.equal((await api("POST", "/links", { fromProjectId: ids.a, toProjectId: ids.b, kind: "depends_on" })).status, 409);
   });
 
+  await step("task filters: priority, due bucket (client's today), unassigned", async () => {
+    const mk = async (title, extra) => (await api("POST", "/tasks", { projectId: ids.b, title, ...extra })).json.data.id;
+    const late = await mk("Late one", { priority: "urgent", deadline: "2026-12-01", assignees: ["agent:codex"] });
+    const now = await mk("Due today", { priority: "low", deadline: "2026-12-29" });
+    const soon = await mk("This week", { deadline: "2027-01-04" });
+    await mk("Someday", { priority: "urgent" });
+    const titles = async (q) => {
+      const r = await api("GET", `/tasks?projectId=${ids.b}&${q}`);
+      assert.equal(r.status, 200, r.text);
+      return r.json.data.map((t) => t.id).sort();
+    };
+    assert.deepEqual(await titles("priority=urgent&due=overdue&today=2026-12-29"), [late]);
+    assert.deepEqual(await titles("due=today&today=2026-12-29"), [now]);
+    assert.deepEqual(await titles("due=week&today=2026-12-29"), [now, soon].sort());
+    assert.equal((await titles("due=none")).length, 1);
+    assert.deepEqual(await titles("assignee=none&due=week&today=2026-12-29"), [now, soon].sort());
+    for (const bad of ["priority=critical", "due=soon", "today=2027-02-30", "priority="]) {
+      const r = await api("GET", `/tasks?${bad}`);
+      assert.equal(r.status, 400, `${bad} → ${r.status}`);
+    }
+  });
+
+  await step("search: one ranked list across projects, tasks, notes, decisions, links", async () => {
+    let r = await api("GET", "/search?q=sqlite");
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.data[0]?.id, ids.d, "decision found by title");
+    assert.equal(r.json.data[0].type, "decision");
+    r = await api("GET", "/search?q=wire%20api");
+    assert.equal(r.json.data[0].id, ids.t);
+    assert.equal(r.json.data[0].type, "task");
+    r = await api("GET", `/search?q=smk%20alph&types=project`);
+    assert.deepEqual(r.json.data.map((h) => h.id), [ids.a], "fuzzy project match");
+    r = await api("GET", `/search?q=updated&types=note&projectId=${ids.a}&limit=5`);
+    assert.deepEqual(r.json.data.map((h) => h.id), [ids.n]);
+    assert.match(r.json.data[0].snippet, /Updated/);
+    for (const bad of ["", "?q=", "?q=x&types=secrets", "?q=x&limit=0", `?q=${"x".repeat(201)}`, "?q=x&projectId=../etc"]) {
+      assert.equal((await api("GET", `/search${bad}`)).status, 400, bad);
+    }
+  });
+
   await step("attachments: upload, list, download bytes", async () => {
     const fd = new FormData();
     fd.set("file", new Blob(["hello friday\n"], { type: "text/plain" }), "hello.txt");
@@ -497,7 +537,7 @@ async function phaseGatedStrict(token) {
       assert.ok(!r.text.includes(token));
     });
     await step("gate (strict): no credentials / wrong Bearer → 401 on every API route", async () => {
-      for (const p of ["/projects", "/tasks", "/backup", "/auth/session"]) {
+      for (const p of ["/projects", "/tasks", "/backup", "/auth/session", "/search?q=x"]) {
         const r = await api("GET", p);
         if (p === "/auth/session") assert.equal(r.json.data.authenticated, false);
         else assert.equal(r.status, 401, p);

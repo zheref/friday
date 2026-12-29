@@ -1,0 +1,538 @@
+// A small, strict Markdown parser for previews (task bodies, notes, project overviews).
+//
+// Safety by construction: the output is a tree of a few known node types, rendered with React
+// elements (md-render.ts) — so text is always escaped and there is no path to raw HTML:
+//   * HTML in the source is never parsed; "<script>" is just text.
+//   * Link targets pass safeHref(): http(s), mailto, and plain relative/fragment URLs only.
+//   * Images render as links (never <img>): a note can't make the browser fetch anything.
+//   * Nesting depth and per-paragraph work are bounded, so hostile input can't blow the stack
+//     or go quadratic.
+//
+// Supported: ATX headings, paragraphs (line breaks kept), **bold**, *italic*/_italic_,
+// ~~strike~~, `code`, fenced code blocks, > quotes, nested - / 1. lists, - [ ] task items,
+// GFM pipe tables (with alignment), [links](url), <autolinks>, bare https:// URLs, --- rules.
+
+export type Inline =
+  | { t: "text"; v: string }
+  | { t: "strong" | "em" | "del"; c: Inline[] }
+  | { t: "code"; v: string }
+  | { t: "link"; href: string; c: Inline[] }
+  | { t: "br" };
+
+export type Align = "left" | "center" | "right" | null;
+
+export interface ListItem {
+  /** null = not a task item. */
+  checked: boolean | null;
+  /** 0-based source line of the item's marker (for toggling a checkbox). */
+  line: number;
+  c: Block[];
+}
+
+export type Block =
+  | { t: "heading"; level: 1 | 2 | 3 | 4 | 5 | 6; c: Inline[] }
+  | { t: "paragraph"; c: Inline[] }
+  | { t: "code"; lang: string; v: string }
+  | { t: "quote"; c: Block[] }
+  | { t: "list"; ordered: boolean; start: number; items: ListItem[] }
+  | { t: "table"; align: Align[]; head: Inline[][]; rows: Inline[][][] }
+  | { t: "hr" };
+
+export const MAX_SOURCE = 200_000;
+const MAX_BLOCK_DEPTH = 12;
+const MAX_INLINE_DEPTH = 8;
+/** Paragraphs longer than this render as plain text (no inline parsing). */
+const MAX_INLINE_SOURCE = 20_000;
+/** How far ahead an opening delimiter looks for its closer. */
+const SCAN_WINDOW = 1_000;
+
+// ---- links ---------------------------------------------------------------------------
+
+const SAFE_SCHEMES = new Set(["http", "https", "mailto"]);
+
+/**
+ * A link target that is safe to put in href, or null. Browsers ignore tabs/newlines/controls
+ * inside URLs ("java\nscript:"), so those are removed BEFORE the scheme is checked.
+ */
+export function safeHref(raw: string): string | null {
+  const url = raw.replace(/[\u0000- \u007f-\u009f]+/g, "");
+  if (!url || url.length > 2048) return null;
+  // "\\evil" and "/\evil" are protocol-relative to a browser; "//evil" too.
+  if (/^[\\/]{2}/.test(url) || url.startsWith("/\\") || url.startsWith("\\")) return null;
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url);
+  if (scheme) {
+    if (!SAFE_SCHEMES.has(scheme[1].toLowerCase())) return null;
+    if (scheme[1].toLowerCase() !== "mailto") {
+      try {
+        const u = new URL(url);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      } catch {
+        return null;
+      }
+    }
+    return url;
+  }
+  // Relative: a ':' before any '/', '?' or '#' would be read as a scheme by some parsers.
+  const firstSep = url.search(/[/?#]/);
+  const colon = url.indexOf(":");
+  if (colon !== -1 && (firstSep === -1 || colon < firstSep)) return null;
+  return url;
+}
+
+export const isExternalHref = (href: string) => /^(https?:|mailto:)/i.test(href);
+
+// ---- inline ----------------------------------------------------------------------------
+
+const ESCAPABLE = /[\\`*_{}[\]()#+\-.!|~<>"'$%&,/:;=?@^]/;
+
+function pushText(out: Inline[], v: string) {
+  if (!v) return;
+  const last = out[out.length - 1];
+  if (last?.t === "text") last.v += v;
+  else out.push({ t: "text", v });
+}
+
+const isAlnum = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c);
+
+/** Find the closing `delim` for an opener at `from`, within the scan window, with flanking rules. */
+function findCloser(s: string, delim: string, from: number): number {
+  const limit = Math.min(s.length, from + SCAN_WINDOW);
+  for (let j = s.indexOf(delim, from); j !== -1 && j < limit; j = s.indexOf(delim, j + 1)) {
+    if (j === from) continue; // empty
+    if (isSpace(s[j - 1])) continue; // closer must not follow whitespace
+    if (delim[0] === "_" && isAlnum(s[j + delim.length])) continue; // snake_case_words
+    if (s[j - 1] === "\\") continue;
+    return j;
+  }
+  return -1;
+}
+
+/** Index of the "]" matching the "[" at `open`, or -1. */
+function matchBracket(s: string, open: number): number {
+  let depth = 0;
+  const limit = Math.min(s.length, open + SCAN_WINDOW);
+  for (let j = open; j < limit; j++) {
+    const c = s[j];
+    if (c === "\\") j++;
+    else if (c === "`") {
+      const close = s.indexOf("`", j + 1);
+      if (close !== -1 && close < limit) j = close;
+    } else if (c === "[") depth++;
+    else if (c === "]" && --depth === 0) return j;
+  }
+  return -1;
+}
+
+/** Parse "(url)" or "(url "title")" starting at `open` (the "("). Returns url and end index. */
+function parseLinkDest(s: string, open: number): { url: string; end: number } | null {
+  let j = open + 1;
+  while (s[j] === " ") j++;
+  let url = "";
+  if (s[j] === "<") {
+    const close = s.indexOf(">", j + 1);
+    if (close === -1 || close - j > 2048) return null;
+    url = s.slice(j + 1, close);
+    j = close + 1;
+  } else {
+    let depth = 0;
+    const start = j;
+    const limit = Math.min(s.length, j + 2048);
+    for (; j < limit; j++) {
+      const c = s[j];
+      if (c === "\\") j++;
+      else if (c === "(") depth++;
+      else if (c === ")") {
+        if (depth === 0) break;
+        depth--;
+      } else if (/\s/.test(c)) break;
+    }
+    url = s.slice(start, j);
+  }
+  while (s[j] === " ") j++;
+  if (s[j] === '"' || s[j] === "'") {
+    const close = s.indexOf(s[j], j + 1);
+    if (close === -1) return null;
+    j = close + 1;
+    while (s[j] === " ") j++;
+  }
+  if (s[j] !== ")") return null;
+  return { url: url.replace(/\\(.)/g, "$1"), end: j + 1 };
+}
+
+const BARE_URL = /^https?:\/\/[^\s<>"'`]+/i;
+
+function trimUrlTail(url: string): string {
+  let u = url.replace(/[.,;:!?*_~]+$/, "");
+  // Drop an unbalanced trailing ")" — "(see https://x.y/z)" shouldn't take the paren.
+  while (u.endsWith(")") && (u.match(/\(/g)?.length ?? 0) < (u.match(/\)/g)?.length ?? 0)) u = u.slice(0, -1);
+  return u;
+}
+
+export function parseInline(s: string, depth = 0): Inline[] {
+  const out: Inline[] = [];
+  if (depth >= MAX_INLINE_DEPTH || s.length > MAX_INLINE_SOURCE) {
+    s.split("\n").forEach((part, k) => {
+      if (k) out.push({ t: "br" });
+      pushText(out, part);
+    });
+    return out;
+  }
+  let i = 0;
+  let buf = "";
+  const flush = () => {
+    pushText(out, buf);
+    buf = "";
+  };
+  while (i < s.length) {
+    const c = s[i];
+
+    if (c === "\\" && i + 1 < s.length) {
+      if (s[i + 1] === "\n") {
+        flush();
+        out.push({ t: "br" });
+        i += 2;
+        continue;
+      }
+      if (ESCAPABLE.test(s[i + 1])) {
+        buf += s[i + 1];
+        i += 2;
+        continue;
+      }
+    }
+
+    if (c === "\n") {
+      flush();
+      out.push({ t: "br" });
+      i++;
+      continue;
+    }
+
+    if (c === "`") {
+      let n = 1;
+      while (s[i + n] === "`") n++;
+      const fence = "`".repeat(n);
+      let close = -1;
+      const limit = Math.min(s.length, i + n + SCAN_WINDOW * 5);
+      for (let j = s.indexOf(fence, i + n); j !== -1 && j < limit; j = s.indexOf(fence, j + 1)) {
+        if (s[j + n] !== "`" && s[j - 1] !== "`") {
+          close = j;
+          break;
+        }
+      }
+      if (close !== -1) {
+        let v = s.slice(i + n, close).replace(/\n/g, " ");
+        if (v.length > 1 && v.startsWith(" ") && v.endsWith(" ") && v.trim()) v = v.slice(1, -1);
+        flush();
+        out.push({ t: "code", v });
+        i = close + n;
+        continue;
+      }
+      buf += fence;
+      i += n;
+      continue;
+    }
+
+    if (c === "<") {
+      const m = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i.exec(s.slice(i, i + 2050));
+      if (m) {
+        const href = safeHref(m[1]);
+        flush();
+        if (href) out.push({ t: "link", href, c: [{ t: "text", v: m[1] }] });
+        else pushText(out, m[0]);
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    if (c === "[" || (c === "!" && s[i + 1] === "[")) {
+      const image = c === "!";
+      const open = image ? i + 1 : i;
+      const close = matchBracket(s, open);
+      if (close !== -1 && s[close + 1] === "(") {
+        const dest = parseLinkDest(s, close + 1);
+        if (dest) {
+          const label = s.slice(open + 1, close);
+          const href = safeHref(dest.url);
+          const children = image ? [{ t: "text" as const, v: label ? `🖼 ${label}` : "🖼 image" }] : parseInline(label, depth + 1);
+          flush();
+          if (href) out.push({ t: "link", href, c: children });
+          else out.push(...children); // unsafe target: keep the text, drop the link
+          i = dest.end;
+          continue;
+        }
+      }
+    }
+
+    if ((c === "h" || c === "H") && !isAlnum(s[i - 1])) {
+      const m = BARE_URL.exec(s.slice(i, i + 2050));
+      if (m) {
+        const url = trimUrlTail(m[0]);
+        const href = safeHref(url);
+        if (href) {
+          flush();
+          out.push({ t: "link", href, c: [{ t: "text", v: url }] });
+          i += url.length;
+          continue;
+        }
+      }
+    }
+
+    if (c === "*" || c === "_" || (c === "~" && s[i + 1] === "~")) {
+      const double = s[i + 1] === c;
+      const delim = c === "~" ? "~~" : double ? c + c : c;
+      const after = s[i + delim.length];
+      const opens = !isSpace(after) && !(c === "_" && isAlnum(s[i - 1]));
+      if (opens) {
+        const close = findCloser(s, delim, i + delim.length);
+        if (close !== -1) {
+          flush();
+          out.push({ t: c === "~" ? "del" : double ? "strong" : "em", c: parseInline(s.slice(i + delim.length, close), depth + 1) });
+          i = close + delim.length;
+          continue;
+        }
+      }
+      buf += delim;
+      i += delim.length;
+      continue;
+    }
+
+    buf += c;
+    i++;
+  }
+  flush();
+  return out;
+}
+
+// ---- blocks ------------------------------------------------------------------------------
+
+interface Line {
+  s: string;
+  n: number;
+}
+
+const FENCE = /^( {0,3})(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const QUOTE = /^ {0,3}> ?/;
+const LIST_ITEM = /^( {0,32})([-*+]|\d{1,9}[.)])([ \t]+|$)(.*)$/;
+const TABLE_SEP = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+const isBlank = (s: string) => !s.trim();
+const indentOf = (s: string) => s.length - s.trimStart().length;
+
+function splitRow(row: string): string[] {
+  let r = row.trim();
+  if (r.startsWith("|")) r = r.slice(1);
+  if (r.endsWith("|") && !r.endsWith("\\|")) r = r.slice(0, -1);
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < r.length; i++) {
+    if (r[i] === "\\" && r[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (r[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else cur += r[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isTableStart(lines: Line[], i: number): boolean {
+  const head = lines[i]?.s;
+  const sep = lines[i + 1]?.s;
+  if (!head || !sep || !head.includes("|") || !TABLE_SEP.test(sep) || !sep.includes("-")) return false;
+  return splitRow(head).length === splitRow(sep).length;
+}
+
+function startsBlock(lines: Line[], i: number): boolean {
+  const s = lines[i].s;
+  return FENCE.test(s) || HEADING.test(s) || HR.test(s) || QUOTE.test(s) || LIST_ITEM.test(s) || isTableStart(lines, i);
+}
+
+function parseBlocks(lines: Line[], depth: number): Block[] {
+  const out: Block[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const { s } = lines[i];
+    if (isBlank(s)) {
+      i++;
+      continue;
+    }
+
+    // Too deep: everything below renders as plain text.
+    if (depth >= MAX_BLOCK_DEPTH) {
+      out.push({ t: "paragraph", c: [{ t: "text", v: lines.slice(i).map((l) => l.s).join("\n") }] });
+      break;
+    }
+
+    const fence = FENCE.exec(s);
+    if (fence) {
+      const [, ind, marks, lang] = fence;
+      const body: string[] = [];
+      i++;
+      while (i < lines.length) {
+        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[i].s);
+        if (close && close[1][0] === marks[0] && close[1].length >= marks.length) {
+          i++;
+          break;
+        }
+        body.push(lines[i].s.slice(Math.min(ind.length, indentOf(lines[i].s))));
+        i++;
+      }
+      out.push({ t: "code", lang: lang.slice(0, 32), v: body.join("\n") });
+      continue;
+    }
+
+    const heading = HEADING.exec(s);
+    if (heading) {
+      out.push({ t: "heading", level: heading[1].length as 1 | 2 | 3 | 4 | 5 | 6, c: parseInline(heading[2] ?? "") });
+      i++;
+      continue;
+    }
+
+    if (HR.test(s)) {
+      out.push({ t: "hr" });
+      i++;
+      continue;
+    }
+
+    if (isTableStart(lines, i)) {
+      const head = splitRow(s);
+      const align: Align[] = splitRow(lines[i + 1].s).map((c) =>
+        c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : null,
+      );
+      i += 2;
+      const rows: Inline[][][] = [];
+      while (i < lines.length && !isBlank(lines[i].s) && lines[i].s.includes("|") && rows.length < 1000) {
+        const cells = splitRow(lines[i].s);
+        rows.push(head.map((_, k) => parseInline(cells[k] ?? "", 1)));
+        i++;
+      }
+      out.push({ t: "table", align, head: head.map((h) => parseInline(h, 1)), rows });
+      continue;
+    }
+
+    if (QUOTE.test(s)) {
+      const inner: Line[] = [];
+      while (i < lines.length && QUOTE.test(lines[i].s)) {
+        inner.push({ s: lines[i].s.replace(QUOTE, ""), n: lines[i].n });
+        i++;
+      }
+      out.push({ t: "quote", c: parseBlocks(inner, depth + 1) });
+      continue;
+    }
+
+    const item = LIST_ITEM.exec(s);
+    if (item) {
+      const r = parseList(lines, i, depth);
+      out.push(r.block);
+      i = r.next;
+      continue;
+    }
+
+    // Paragraph: until a blank line or the start of another block.
+    const para: string[] = [s.trim()];
+    i++;
+    while (i < lines.length && !isBlank(lines[i].s) && !startsBlock(lines, i)) {
+      para.push(lines[i].s.trim());
+      i++;
+    }
+    out.push({ t: "paragraph", c: parseInline(para.join("\n")) });
+  }
+  return out;
+}
+
+function parseList(lines: Line[], start: number, depth: number): { block: Block; next: number } {
+  const first = LIST_ITEM.exec(lines[start].s)!;
+  const ordered = /\d/.test(first[2]);
+  const kindOf = (marker: string) => (/\d/.test(marker) ? `o${marker.slice(-1)}` : `b${marker}`);
+  const kind = kindOf(first[2]);
+  const items: ListItem[] = [];
+  let i = start;
+  let contentIndent = 0;
+  let cur: { lines: Line[]; line: number; checked: boolean | null } | null = null;
+  const finish = () => {
+    if (cur) items.push({ checked: cur.checked, line: cur.line, c: parseBlocks(cur.lines, depth + 1) });
+    cur = null;
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const m = LIST_ITEM.exec(line.s);
+    // A sibling item: same list kind, indented less than the current item's content.
+    if (m && kindOf(m[2]) === kind && (!cur || m[1].length < contentIndent)) {
+      finish();
+      const gap = m[3].length;
+      contentIndent = m[1].length + m[2].length + (m[4] === "" ? 1 : gap > 4 ? 1 : gap);
+      let text = m[4];
+      let checked: boolean | null = null;
+      const task = /^\[([ xX])\](?:[ \t]+|$)/.exec(text);
+      if (task) {
+        checked = task[1] !== " ";
+        text = text.slice(task[0].length);
+      }
+      cur = { lines: [{ s: text, n: line.n }], line: line.n, checked };
+      i++;
+      continue;
+    }
+    if (!cur) break;
+    if (isBlank(line.s)) {
+      // Keep the blank only if the list continues after it.
+      let j = i + 1;
+      while (j < lines.length && isBlank(lines[j].s)) j++;
+      const nextLine = lines[j];
+      const nm = nextLine && LIST_ITEM.exec(nextLine.s);
+      if (nextLine && (indentOf(nextLine.s) >= contentIndent || (nm && kindOf(nm[2]) === kind && nm[1].length < contentIndent))) {
+        (cur as { lines: Line[] }).lines.push({ s: "", n: line.n });
+        i++;
+        continue;
+      }
+      break;
+    }
+    if (indentOf(line.s) >= contentIndent) {
+      (cur as { lines: Line[] }).lines.push({ s: line.s.slice(contentIndent), n: line.n });
+      i++;
+      continue;
+    }
+    // Lazy continuation of the item's paragraph.
+    const prev = (cur as { lines: Line[] }).lines;
+    if (!startsBlock(lines, i) && prev.length && !isBlank(prev[prev.length - 1].s)) {
+      prev.push({ s: line.s.trim(), n: line.n });
+      i++;
+      continue;
+    }
+    break;
+  }
+  finish();
+  const startNum = ordered ? Math.min(Number.parseInt(first[2], 10), 1e9) : 1;
+  return { block: { t: "list", ordered, start: startNum, items }, next: i };
+}
+
+/** Parse Markdown into blocks. Never throws; input beyond MAX_SOURCE is ignored. */
+export function parseMarkdown(src: string): Block[] {
+  const text = src.slice(0, MAX_SOURCE).replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+  return parseBlocks(
+    text.split("\n").map((s, n) => ({ s, n })),
+    0,
+  );
+}
+
+// ---- editing helpers -----------------------------------------------------------------------
+
+const TASK_LINE = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\[([ xX])\]/;
+
+/**
+ * Set the checkbox on source line `line` (0-based) to `checked`. Returns the source unchanged
+ * if that line isn't a task item. Line endings are preserved.
+ */
+export function setTaskChecked(src: string, line: number, checked: boolean): string {
+  const parts = src.split("\n");
+  if (line < 0 || line >= parts.length) return src;
+  const m = TASK_LINE.exec(parts[line]);
+  if (!m) return src;
+  parts[line] = parts[line].replace(TASK_LINE, `$1[${checked ? "x" : " "}]`);
+  return parts.join("\n");
+}

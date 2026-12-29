@@ -2,7 +2,8 @@
 
 import { createContext, useCallback, useContext, useState } from "react";
 
-import type { ProjectStatus, TaskPriority, TaskStatus } from "@/lib/storage/types";
+import { deadlineLabel, localYmd } from "@/lib/dates";
+import type { Assignee, AssigneeKind, ProjectStatus, TaskPriority, TaskStatus } from "@/lib/storage/types";
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   todo: "To do",
@@ -47,16 +48,26 @@ export function Empty({ children }: { children: React.ReactNode }) {
   return <div className="rounded-lg border border-dashed border-line px-6 py-10 text-center text-sm text-muted">{children}</div>;
 }
 
+/** Deadline label relative to the user's local today (shared logic: lib/dates.ts). */
 export function deadlineInfo(deadline: string | null): { text: string; tone: string } | null {
-  if (!deadline) return null;
-  // Whole calendar days between today and the deadline's date (local time).
-  const [y, m, dd] = deadline.slice(0, 10).split("-").map(Number);
-  const today = new Date();
-  const days = Math.round((Date.UTC(y, m - 1, dd) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86_400_000);
-  const text = deadline.slice(0, 10);
-  if (days < 0) return { text: `${text} · overdue`, tone: "text-danger" };
-  if (days <= 2) return { text: `${text} · ${days === 0 ? "today" : `${days}d`}`, tone: "text-amber" };
-  return { text, tone: "text-muted" };
+  return deadlineLabel(deadline, localYmd());
+}
+
+const ASSIGNEE_TONE: Record<AssigneeKind, string> = { agent: "text-cyan/80", self: "text-amber/80", person: "text-ink-2" };
+
+export function Assignees({ assignees, max = 3 }: { assignees: Assignee[]; max?: number }) {
+  if (!assignees.length) return null;
+  const extra = assignees.length - max;
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      {assignees.slice(0, max).map((a) => (
+        <span key={`${a.kind}:${a.name}`} className={`truncate text-[11px] ${ASSIGNEE_TONE[a.kind]}`} title={`${a.kind}: ${a.name}`}>
+          @{a.name}
+        </span>
+      ))}
+      {extra > 0 && <span className="text-[11px] text-muted">+{extra}</span>}
+    </span>
+  );
 }
 
 // ---- toasts -----------------------------------------------------------------

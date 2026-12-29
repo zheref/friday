@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/client";
 import {
@@ -13,15 +13,18 @@ import {
   type ProjectContext,
 } from "@/lib/storage/types";
 
+import { MarkdownEditor } from "./Markdown";
 import { Empty, useToast } from "./ui";
 
 type SectionProps = { ctx: ProjectContext; refresh: () => void };
+/** Open this item's editor on mount (a jump from the palette or search), then acknowledge. */
+type DeepLink = { openId?: string | null; onOpened?: () => void };
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
 
 // ---- Notes ------------------------------------------------------------------
 
-export function NotesSection({ ctx, refresh }: SectionProps) {
+export function NotesSection({ ctx, refresh, openId, onOpened }: SectionProps & DeepLink) {
   const toast = useToast();
   const [editing, setEditing] = useState<Note | "new" | null>(null);
   const [title, setTitle] = useState("");
@@ -32,6 +35,13 @@ export function NotesSection({ ctx, refresh }: SectionProps) {
     setTitle(n === "new" ? "" : n.title);
     setBody(n === "new" ? "" : n.body);
   }
+
+  useEffect(() => {
+    if (!openId) return;
+    const n = ctx.notes.find((x) => x.id === openId);
+    if (n) open(n);
+    onOpened?.();
+  }, [openId, ctx.notes, onOpened]);
 
   async function save() {
     if (!title.trim()) return toast("Title required", "error");
@@ -56,12 +66,7 @@ export function NotesSection({ ctx, refresh }: SectionProps) {
     return (
       <div className="space-y-3" onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "s" && (e.preventDefault(), save())}>
         <input autoFocus className="field text-base font-medium" placeholder="Note title" value={title} onChange={(e) => setTitle(e.target.value)} />
-        <textarea
-          className="field min-h-80 font-mono text-[13px] leading-relaxed"
-          placeholder="Markdown…"
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-        />
+        <MarkdownEditor value={body} onChange={setBody} placeholder="Markdown — headings, lists, - [ ] checklists, tables, code…" minHeight="min-h-80" />
         <div className="flex gap-2">
           <button className="btn-accent" onClick={save}>
             Save note
@@ -106,7 +111,7 @@ export function NotesSection({ ctx, refresh }: SectionProps) {
 
 const EMPTY_DECISION = { title: "", status: "accepted" as Decision["status"], context: "", decision: "", consequences: "" };
 
-export function DecisionsSection({ ctx, refresh }: SectionProps) {
+export function DecisionsSection({ ctx, refresh, openId, onOpened }: SectionProps & DeepLink) {
   const toast = useToast();
   const [editing, setEditing] = useState<Decision | "new" | null>(null);
   const [form, setForm] = useState(EMPTY_DECISION);
@@ -115,6 +120,13 @@ export function DecisionsSection({ ctx, refresh }: SectionProps) {
     setEditing(d);
     setForm(d === "new" ? EMPTY_DECISION : { title: d.title, status: d.status, context: d.context, decision: d.decision, consequences: d.consequences });
   }
+
+  useEffect(() => {
+    if (!openId) return;
+    const d = ctx.decisions.find((x) => x.id === openId);
+    if (d) open(d);
+    onOpened?.();
+  }, [openId, ctx.decisions, onOpened]);
 
   async function save() {
     if (!form.title.trim()) return toast("Title required", "error");
@@ -140,10 +152,7 @@ export function DecisionsSection({ ctx, refresh }: SectionProps) {
           </select>
         </div>
         {(["context", "decision", "consequences"] as const).map((k) => (
-          <label key={k} className="block space-y-1.5">
-            <span className="label">{k}</span>
-            <textarea className="field min-h-24 font-mono text-[13px]" value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
-          </label>
+          <MarkdownEditor key={k} label={k} value={form[k]} onChange={(v) => setForm((f) => ({ ...f, [k]: v }))} minHeight="min-h-24" />
         ))}
         <div className="flex gap-2">
           <button className="btn-accent" onClick={save}>

@@ -70,6 +70,12 @@ export const api = {
   deleteProject: (id: string) => call(`/projects/${id}`, { method: "DELETE" }),
   exportProject: (id: string) => text(`/projects/${id}/export`, "Export"),
 
+  /** Every task in the workspace (Deadlines / Assignments views, palette index). */
+  tasks: () => call<Task[]>("/tasks"),
+  notes: () => call<Note[]>("/notes"),
+  decisions: () => call<Decision[]>("/decisions"),
+  links: () => call<ProjectLink[]>("/links"),
+
   createTask: (input: Partial<Task> & { projectId: string; title: string }) => call<Task>("/tasks", { method: "POST", body: body(input) }),
   updateTask: (id: string, input: Partial<Task>) => call<Task>(`/tasks/${id}`, { method: "PATCH", body: body(input) }),
   deleteTask: (id: string) => call(`/tasks/${id}`, { method: "DELETE" }),

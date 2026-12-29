@@ -370,6 +370,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
         where.push("EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id AND a.kind = $akind)");
       }
     }
+    if (filter.unassigned) where.push("NOT EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id)");
+    if (filter.priority?.length) {
+      where.push(`t.priority IN (${filter.priority.map((s, i) => ((params[`pr${i}`] = s), `$pr${i}`)).join(",")})`);
+    }
     if (filter.q) {
       params.q = `%${filter.q}%`;
       where.push("(t.title LIKE $q OR t.body LIKE $q)");
