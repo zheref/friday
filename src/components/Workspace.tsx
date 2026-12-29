@@ -14,14 +14,18 @@ import {
   Navigator,
   editorChange,
   missingTask,
+  stalePatch,
   overviewToSend,
   reentersIndex,
+  returnsToProject,
   type OverviewChange,
   OverviewSaves,
   ProjectLoads,
   projectTaskList,
   settlePart,
   statusCounts,
+  Generation,
+  type ProjectsStatus,
   searchSummary,
   startRound,
   summarize,
@@ -33,6 +37,7 @@ import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
 import { draftReducer, openDraft } from "@/lib/draft";
+import { isInteractive } from "@/lib/keys";
 import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
 
 import { Board } from "./Board";
@@ -115,7 +120,10 @@ function WorkspaceInner() {
   const [projects, setProjects] = useState<Project[] | null>(null);
   // The last /projects load failed (the list shown may be empty or stale): Search and the
   // palette say their results are partial, with a Retry.
-  const [projectsFailed, setProjectsFailed] = useState(false);
+  const [projectsStatus, setProjectsStatus] = useState<ProjectsStatus>("loading");
+  // Only the latest /projects load is applied: a slow earlier answer can't overwrite a newer
+  // list or flip the status back.
+  const projectLoads = useRef(new Generation()).current;
   const [ctxState, setCtx] = useState<ProjectContext | null>(null);
   /** The project whose last context load failed (not 404): what's loaded stays on screen. */
   const [ctxFailed, setCtxFailed] = useState<string | null>(null);
@@ -171,16 +179,21 @@ function WorkspaceInner() {
   const closeTask = useCallback(() => nav({ task: null }), [nav]);
 
   const loadProjects = useCallback(async () => {
+    const load = projectLoads.next();
+    setProjectsStatus("loading");
     try {
-      setProjects(await api.projects());
+      const list = await api.projects();
+      if (!projectLoads.isCurrent(load)) return;
+      setProjects(list);
       setOffline(false);
-      setProjectsFailed(false);
+      setProjectsStatus("ok");
     } catch {
+      if (!projectLoads.isCurrent(load)) return;
       setOffline(true);
       setProjects((p) => p ?? []);
-      setProjectsFailed(true);
+      setProjectsStatus("failed");
     }
-  }, []);
+  }, [projectLoads]);
 
   /**
    * Load the context of the CURRENTLY selected project (read at call time, so a callback from
@@ -240,12 +253,16 @@ function WorkspaceInner() {
   const retryIndex = useCallback(() => setIndexRev((r) => r + 1), []);
   // Entering another cross-project view (Deadlines → Search, opening ⌘K over Assignments…)
   // reloads the index too, not only the first one: agents change things in between.
-  const lastEntry = useRef({ view, palette });
+  // Back to the project view on the SAME project (sidebar click, Esc from Search): reload its
+  // context — tasks and links may have been added or deleted meanwhile. (Another project loads
+  // through the selection effect.)
+  const lastEntry = useRef({ view, palette, p: selectedId });
   useEffect(() => {
     const prev = lastEntry.current;
-    lastEntry.current = { view, palette };
+    lastEntry.current = { view, palette, p: selectedId };
     if (reentersIndex(prev, { view, palette })) setIndexRev((r) => r + 1);
-  }, [view, palette]);
+    if (returnsToProject(prev, { view, p: selectedId })) void loadCtx();
+  }, [view, palette, selectedId, loadCtx]);
 
   const refresh = useCallback(() => {
     if (!wantIndexRef.current) loadProjects(); // otherwise the index round below loads them
@@ -324,7 +341,15 @@ function WorkspaceInner() {
   const patchTask = useCallback(
     (task: Task, patch: TaskPatch): Promise<boolean> => {
       const seq = store.begin(task, patch);
+      const gen = workspaceEpoch.generation;
       return patchQueue.run(task.id, async () => {
+        // Still queued when an import replaced the workspace: never send it to the restored task
+        // that reuses this id (store.reset already dropped it from the screen). The task panel
+        // keeps the user's text in its draft, Save enabled, to apply deliberately.
+        if (stalePatch(gen, workspaceEpoch.generation)) {
+          toast(`Not saved: the workspace was replaced while “${task.title}” was waiting to save`, "error");
+          return false;
+        }
         try {
           store.succeed(task.id, seq, await api.updateTask(task.id, patch));
           return true;
@@ -367,7 +392,7 @@ function WorkspaceInner() {
     toast("That task no longer exists", "error");
     nav({ task: null });
   }, [taskMissing, toast, nav]);
-  const indexSummary = searchSummary(summarize(index), projectsFailed);
+  const indexSummary = searchSummary(summarize(index), projectsStatus);
   const overdue = useMemo(() => allTasks.filter((t) => !isFinished(t.status) && deadlineBucket(t.deadline, today) === "overdue").length, [allTasks, today]);
   const docs = useMemo<SearchDoc[]>(
     () =>
@@ -566,7 +591,8 @@ function WorkspaceInner() {
           if (listMode) (e.preventDefault(), setCursorId(moveCursor(visibleTasks, cursorId, -1)));
           break;
         case "Enter":
-          if (listMode && visibleTasks[cursor]) openTask(visibleTasks[cursor]);
+          // A focused button, link, checkbox… handles its own Enter: never also open a task.
+          if (listMode && !isInteractive(e.target) && visibleTasks[cursor]) openTask(visibleTasks[cursor]);
           break;
         case "x":
           if (listMode && visibleTasks[cursor]) {

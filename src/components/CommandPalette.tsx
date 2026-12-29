@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { indexHint, type IndexSummary } from "@/lib/client-store";
 import { FocusReturn } from "@/lib/focus-return";
-import { isComposing } from "@/lib/keys";
+import { isComposing, paletteTabTarget } from "@/lib/keys";
 import { fold, highlightRuns, matchToken, type SearchDoc, searchDocs, type SearchHit, tokenize } from "@/lib/search";
 
 export interface PaletteAction {
@@ -88,6 +88,7 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
   const [active, setActive] = useState(0);
   const list = useRef<HTMLUListElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
   // Captured during the first render, before the input takes focus (FocusReturn).
   const [ret] = useState(() => new FocusReturn<HTMLElement>(typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null)));
 
@@ -134,6 +135,15 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
 
   function onKey(e: React.KeyboardEvent) {
     if (isComposing(e)) return; // the IME's own Enter and arrows
+    if (e.key === "Tab") {
+      // Focus stays in the dialog: Tab / Shift+Tab move between the input and Retry (if shown).
+      e.preventDefault();
+      const next = paletteTabTarget(document.activeElement === retryRef.current ? "retry" : "input", !!retryRef.current);
+      (next === "retry" ? retryRef.current : input.current)?.focus();
+      return;
+    }
+    // A focused Retry button activates itself (Enter / Space); the list keys stay the input's.
+    if (e.target === retryRef.current && (e.key === "Enter" || e.key === " ")) return;
     const n = items.length;
     if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
       e.preventDefault();
@@ -154,8 +164,6 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
       e.preventDefault();
       e.stopPropagation();
       onClose();
-    } else if (e.key === "Tab") {
-      e.preventDefault(); // focus stays in the dialog
     }
   }
 
@@ -193,7 +201,7 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
             <span role="status" className={`flex items-center gap-2 text-[11px] ${hint.retry ? "text-amber" : "text-muted"}`}>
               {hint.text}
               {hint.retry && (
-                <button className="btn-ghost py-0 text-[11px] underline" onMouseDown={(e) => e.preventDefault()} onClick={onRetry}>
+                <button ref={retryRef} className="btn-ghost py-0 text-[11px] underline" onMouseDown={(e) => e.preventDefault()} onClick={() => (onRetry(), input.current?.focus())}>
                   Retry
                 </button>
               )}

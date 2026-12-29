@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
-import { api } from "@/lib/client";
+import { api, workspaceEpoch } from "@/lib/client";
 import {
   DECISION_STATUSES,
   type Decision,
@@ -14,7 +14,7 @@ import {
 } from "@/lib/storage/types";
 
 import { Generation } from "@/lib/client-store";
-import { type DraftAction, DraftSaver, draftReducer, newer, openDraft, type SaveOutcome } from "@/lib/draft";
+import { type DraftAction, DraftSaver, draftReducer, newer, nextCopy, openDraft, type SaveOutcome } from "@/lib/draft";
 import { type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
 
 import { MarkdownEditor } from "./Markdown";
@@ -84,15 +84,27 @@ function useRecordEditor<R extends { id: string; updatedAt: string }, F extends 
     },
     [list, empty, sessions, dispatch],
   );
+  // An import replaced the workspace: the list on screen then is still the old workspace's, and
+  // the next one loaded is the restored one — accepted though its timestamps are older.
+  const [generation, setGeneration] = useState(workspaceEpoch.generation);
+  useEffect(() => workspaceEpoch.subscribe(() => setGeneration(workspaceEpoch.generation)), []);
+  const seenGeneration = useRef(generation);
+  const listAtReplace = useRef<readonly R[] | null>(null);
   useEffect(() => {
+    if (generation !== seenGeneration.current) {
+      seenGeneration.current = generation;
+      listAtReplace.current = list;
+    }
+    const replacedSince = listAtReplace.current !== null && list !== listAtReplace.current;
+    if (replacedSince) listAtReplace.current = null;
     const cur = open?.record;
     if (!cur) return;
-    const fresh = list.find((x) => x.id === cur.id);
-    if (fresh && fresh.updatedAt > cur.updatedAt) {
-      setOpen({ record: fresh });
-      dispatch({ t: "rebase", incoming: toFormRef.current(fresh) });
+    const next = nextCopy(cur, list.find((x) => x.id === cur.id), replacedSince);
+    if (next) {
+      setOpen({ record: next });
+      dispatch({ t: "rebase", incoming: toFormRef.current(next) }); // edited fields keep the user's text
     }
-  }, [list, open, dispatch]);
+  }, [list, open, dispatch, generation]);
 
   return {
     open,

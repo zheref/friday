@@ -33,7 +33,13 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api/v1${path}`, {
     ...init,
     credentials: "same-origin",
-    headers: init.body && !(init.body instanceof FormData) ? { "content-type": "application/json", ...init.headers } : init.headers,
+    headers: {
+      ...(init.body && !(init.body instanceof FormData) ? { "content-type": "application/json" } : {}),
+      // Writes say which workspace they were made for: one made before an import is refused
+      // (409) instead of landing on a restored record that reuses the id.
+      ...(init.method && init.method !== "GET" && workspaceEpoch.current ? { "x-friday-epoch": workspaceEpoch.current } : {}),
+      ...(init.headers as Record<string, string> | undefined),
+    },
   });
   const text = await res.text();
   // Before anything uses the data: a replaced workspace resets the client stores first, and an

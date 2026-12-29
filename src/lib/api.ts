@@ -79,9 +79,17 @@ export function handle<P = Record<string, never>>(fn: (req: Request, params: P) 
       if (!opts.public) assertAccess(req);
       // Read BEFORE the route runs, so a response under the NEW epoch never carries data from
       // before the import: a client that has seen it can reject late answers under an old one.
-      epoch = await getStorage()
-        .workspaceEpoch()
-        .catch(() => null);
+      // Public routes (/health, /auth/*) skip it: they must answer even when storage can't
+      // open (health reports that as a 503; logout must still clear the cookie).
+      if (!opts.public) {
+        epoch = await readEpoch();
+        // A write made for an older workspace (queued or in flight across an import) must not
+        // land on the restored records that reuse its ids.
+        const sentFor = req.headers.get("x-friday-epoch");
+        if (epoch && sentFor && req.method !== "GET" && req.method !== "HEAD" && Number(sentFor) < Number(epoch)) {
+          throw new HttpError(409, "The workspace was replaced (restored from a backup) — reload to continue");
+        }
+      }
       res = await fn(req, (await ctx?.params) ?? ({} as P));
     } catch (err) {
       res = errorResponse(err);
@@ -106,6 +114,15 @@ export function handle<P = Record<string, never>>(fn: (req: Request, params: P) 
     }
     return res;
   };
+}
+
+/** The workspace epoch, or null if storage can't be opened (never throws: getStorage() can). */
+async function readEpoch(): Promise<string | null> {
+  try {
+    return await getStorage().workspaceEpoch();
+  } catch {
+    return null;
+  }
 }
 
 export function errorResponse(err: unknown): Response {

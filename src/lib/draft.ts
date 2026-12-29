@@ -97,6 +97,16 @@ export function draftReducer<T extends object>(d: Draft<T>, a: DraftAction<T>): 
 }
 
 /** The newer of two copies of a record, by version (updatedAt). */
+/**
+ * The copy an open editor moves to (rebasing its untouched fields), or null to stay: a newer
+ * one — or, after the workspace was replaced, whatever copy the next load brings, since a
+ * restored record carries an OLDER timestamp than the one being edited.
+ */
+export function nextCopy<T extends { updatedAt: string }>(cur: T, fresh: T | undefined, replacedSince: boolean): T | null {
+  if (!fresh || fresh === cur) return null;
+  return replacedSince || fresh.updatedAt > cur.updatedAt ? fresh : null;
+}
+
 export function newer<T extends { updatedAt: string }>(a: T, b: T | null | undefined): T {
   return b && b.updatedAt > a.updatedAt ? b : a;
 }

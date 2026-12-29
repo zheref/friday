@@ -133,6 +133,13 @@ const MIGRATIONS: string[] = [
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', lower(hex(randomblob(8))));
   `,
+  // v4 — the epoch becomes ordered: milliseconds since 1970, always increasing (see
+  // workspaceEpoch). A brand-new database starts at its creation time, so it is newer than any
+  // database it replaced.
+  `
+  UPDATE meta SET value = CAST(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) AS TEXT) WHERE key = 'epoch';
+  INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', CAST(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) AS TEXT));
+  `,
 ];
 
 /** SQLite's bound-parameter ceiling is 32,766 here; stay far below it. */
@@ -171,7 +178,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
   // ---- infrastructure -------------------------------------------------------
 
   /**
-   * Changes whenever an import rewrites the workspace (from the UI, the CLI or another tab).
+   * Increases whenever an import rewrites the workspace (from the UI, the CLI or another tab):
+   * a decimal count of milliseconds, max(now, previous + 1), so the newest always compares
+   * highest — even across a database file replaced by a fresh one (created later).
    * An import restores records with their original ids and OLDER timestamps, so clients that
    * keep the newest copy of each record must start over when it changes. Read from the
    * database each time: the CLI imports from another process.
@@ -864,7 +873,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
           throw new StorageError("Workspace is not empty; pass replace to overwrite it", "conflict");
         }
         previousBlobs = empty ? [] : this.all("SELECT id FROM attachments").map((r) => String(r.id));
-        this.run("UPDATE meta SET value = $e WHERE key = 'epoch'", { e: randomBytes(8).toString("hex") });
+        const prevEpoch = Number((this.get("SELECT value FROM meta WHERE key = 'epoch'") as { value: string } | undefined)?.value ?? 0);
+        this.run("UPDATE meta SET value = $e WHERE key = 'epoch'", { e: String(Math.max(Date.now(), prevEpoch + 1)) });
         if (!empty) {
           // Children first is unnecessary with cascades, but explicit is clearer.
           for (const t of ["task_assignees", "attachments", "project_links", "decisions", "notes", "tasks", "projects"]) {

@@ -101,33 +101,33 @@ describe("pass 12 · 4: after an import replaces the workspace, restored records
     const t = tempStore();
     stores.push(t);
     const e1 = await t.store.workspaceEpoch();
-    assert.match(e1, /^[0-9a-f]{16}$/);
+    assert.match(e1, /^\d{13}$/, "milliseconds: ordered (pass 13)");
     assert.equal(await t.reopen().workspaceEpoch(), e1);
     await t.store.createProject({ name: "P" });
     const snap = await t.store.exportWorkspace("x");
     await t.store.importWorkspace(snap, { replace: true });
     const e2 = await t.store.workspaceEpoch();
-    assert.notEqual(e2, e1);
+    assert.ok(Number(e2) > Number(e1));
   });
 
   test("TaskStore: newer copy seen → epoch changes → reset → the restored (older) copy shows", () => {
     const store = new TaskStore();
     const epoch = new WorkspaceEpoch();
     epoch.subscribe(() => store.reset());
-    assert.ok(epoch.see("e1"));
+    assert.ok(epoch.see("100"));
     store.ingest([task({ title: "edited later", updatedAt: "2026-12-29T12:00:00.000Z" })]);
     const restored = task({ title: "restored", updatedAt: TS });
     assert.equal(store.view(restored).title, "edited later", "without a reset: rejected forever");
-    assert.ok(epoch.see("e2")); // the first answer after the import
+    assert.ok(epoch.see("200")); // the first answer after the import
     store.ingest([restored]);
     assert.equal(store.view(restored).title, "restored");
-    assert.equal(epoch.see("e1"), false, "a late GET from before the import is rejected");
+    assert.equal(epoch.see("100"), false, "a late GET from before the import is rejected");
     assert.ok(epoch.see(null), "responses without the header (non-API) pass");
   });
 
   test("the server sends the epoch (read before the route), the client checks it before using data", () => {
     const api = read("lib/api.ts");
-    assert.ok(api.indexOf(".workspaceEpoch()") < api.indexOf("res = await fn(req"), "read before the route runs");
+    assert.ok(api.indexOf("epoch = await readEpoch();") < api.indexOf("res = await fn(req"), "read before the route runs");
     assert.ok(api.includes('res.headers.set("x-friday-epoch", epoch);'));
     const client = read("lib/client.ts");
     assert.ok(client.indexOf('workspaceEpoch.see(res.headers.get("x-friday-epoch"))') < client.indexOf("json = text ? JSON.parse(text)"));

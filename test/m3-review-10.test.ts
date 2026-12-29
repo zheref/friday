@@ -284,15 +284,15 @@ describe("pass 10 · 7: search matches every term, not just the first eight", ()
 
 describe("pass 10 · 8: Search recovers projects after an initial /projects failure", () => {
   test("a failed project list makes the search summary partial (Retry shown), never complete", () => {
-    assert.equal(searchSummary("complete", true), "partial");
-    assert.equal(searchSummary("complete", false), "complete");
-    assert.equal(searchSummary("loading", true), "loading");
+    assert.equal(searchSummary("complete", "failed"), "partial");
+    assert.equal(searchSummary("complete", "ok"), "complete");
+    assert.equal(searchSummary("loading", "failed"), "loading");
   });
 
   test("Workspace.tsx: every index round (opening Search / the palette, Retry) retries a failed /projects", () => {
     const src = readFileSync(new URL("../src/components/Workspace.tsx", import.meta.url), "utf8");
     const effect = src.slice(src.indexOf("const wantIndex ="), src.indexOf("const retryIndex"));
     assert.match(effect, /\n {4}void loadProjects\(\);/); // every round (pass 11: not only after a failure)
-    assert.ok(src.includes("const indexSummary = searchSummary(summarize(index), projectsFailed);"));
+    assert.ok(src.includes("const indexSummary = searchSummary(summarize(index), projectsStatus);"));
   });
 });

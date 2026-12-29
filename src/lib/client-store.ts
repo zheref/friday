@@ -27,27 +27,44 @@ class Emitter {
 // ---- workspace epoch ------------------------------------------------------------------------
 
 /**
- * The server's workspace epoch (x-friday-epoch), as seen on API responses. An import replaces
- * the workspace, restoring records with their original ids and OLDER timestamps, so the
- * newest-copy-wins stores (TaskStore, OverviewSaves) would reject them forever: when the epoch
- * changes, `replaced` listeners start those stores over — before the response's data is used.
- * An answer still under a retired epoch (a GET sent before the import) is stale: rejected.
+ * The server's workspace epoch (x-friday-epoch), as seen on API responses: an ORDERED number
+ * that an import replacing the workspace increases. Restored records keep their ids and carry
+ * OLDER timestamps, so the newest-copy-wins stores (TaskStore, OverviewSaves, the editors)
+ * would reject them forever: when a higher epoch shows up, listeners start those stores over —
+ * before that response's data is used. A response under a lower epoch than the highest seen
+ * (a GET sent before the import, answering late) is stale: rejected, and it never lowers the
+ * epoch. Being ordered, no arrival order of answers can retire the newest epoch.
  */
 export class WorkspaceEpoch extends Emitter {
-  private current: string | null = null;
-  private readonly retired = new Set<string>();
+  private highest: number | null = null;
+  /** Bumped on every replacement seen: work begun under an older generation is stale. */
+  generation = 0;
+
+  /** The highest epoch seen (what writes are sent for), or null before any response. */
+  get current(): string | null {
+    return this.highest === null ? null : String(this.highest);
+  }
 
   /** Note a response's epoch. Returns false if the response is from a replaced workspace. */
   see(epoch: string | null): boolean {
-    if (!epoch || epoch === this.current) return true;
-    if (this.retired.has(epoch)) return false;
-    const first = this.current === null;
-    if (!first) this.retired.add(this.current!);
-    this.current = epoch;
-    if (!first) this.emit();
+    const e = epoch === null || epoch === "" ? Number.NaN : Number(epoch);
+    if (!Number.isFinite(e)) return true; // no (or a foreign) header: nothing to order by
+    if (this.highest === null) {
+      this.highest = e;
+      return true;
+    }
+    if (e < this.highest) return false;
+    if (e > this.highest) {
+      this.highest = e;
+      this.generation++;
+      this.emit();
+    }
     return true;
   }
 }
+
+/** A write begun under workspace generation `begun` must not be sent under `now`. */
+export const stalePatch = (begun: number, now: number) => begun !== now;
 
 // ---- tasks ------------------------------------------------------------------------------------
 
@@ -66,9 +83,15 @@ export class TaskStore extends Emitter {
   private pending = new Map<string, { seq: number; patch: TaskPatch }[]>();
   private seq = 0;
 
-  /** Forget every server copy (the workspace was replaced: older timestamps are current now). */
+  /**
+   * The workspace was replaced: forget every server copy (older timestamps are current now) and
+   * every pending patch — they were made for records that no longer exist, and replaying them
+   * over the restored ones would show (and, if sent, write) changes nobody made to those.
+   * In-flight patches then settle against nothing (succeed/fail of a dropped seq is a no-op).
+   */
   reset() {
     this.confirmed.clear();
+    this.pending.clear();
     this.emit();
   }
 
@@ -171,6 +194,11 @@ const wantsIndex = (e: IndexEntry) => e.palette || e.view !== "project";
 export function reentersIndex(prev: IndexEntry, next: IndexEntry): boolean {
   if (!wantsIndex(prev) || !wantsIndex(next)) return false;
   return (next.palette && !prev.palette) || (next.view !== prev.view && next.view !== "project");
+}
+
+/** Back in the project view, still on the same project, after a cross-project view. */
+export function returnsToProject(prev: { view: string; p: string | null }, next: { view: string; p: string | null }): boolean {
+  return prev.view !== "project" && next.view === "project" && next.p !== null && prev.p === next.p;
 }
 
 /**
@@ -475,12 +503,16 @@ export function settlePart(prev: IndexState, round: number, part: IndexPart, res
 
 export type IndexSummary = "loading" | "complete" | "partial";
 
+export type ProjectsStatus = "loading" | "ok" | "failed";
+
 /**
- * The summary Search and the palette show: the index's, but never "complete" while the project
- * list failed to load — projects are searched too, so the results would silently miss them.
+ * The summary Search and the palette show: the index's, with the project list counted as one
+ * more part — projects are searched too. Never "complete" while it is still loading or failed.
  */
-export const searchSummary = (index: IndexSummary, projectsFailed: boolean): IndexSummary =>
-  projectsFailed && index === "complete" ? "partial" : index;
+export function searchSummary(index: IndexSummary, projects: ProjectsStatus): IndexSummary {
+  if (index === "loading" || projects === "loading") return "loading";
+  return projects === "failed" ? "partial" : index;
+}
 
 /** For the palette and Search: still loading / everything loaded / done, but some parts failed. */
 export function summarize(ix: IndexState): IndexSummary {

@@ -18,6 +18,8 @@ function tryFile(base) {
 
 export async function resolve(specifier, context, next) {
   if (specifier === "server-only") return { url: STUB, shortCircuit: true };
+  // Next's entry points are CommonJS files without an "exports" map: ESM needs the extension.
+  if (specifier === "next/server") return next("next/server.js", context);
   let target = null;
   if (specifier.startsWith("@/")) target = tryFile(path.join(SRC, specifier.slice(2)));
   else if ((specifier.startsWith("./") || specifier.startsWith("../")) && context.parentURL?.startsWith("file:")) {
