@@ -30,7 +30,12 @@ const TOOLS: { kind: Format; label: string; title: string; key?: string }[] = [
 function useEditorMode(): [EditorMode, (m: EditorMode) => void] {
   const [mode, setMode] = useState<EditorMode>("write");
   useEffect(() => {
-    const saved = window.localStorage.getItem(MODE_KEY);
+    let saved: string | null = null;
+    try {
+      saved = window.localStorage.getItem(MODE_KEY);
+    } catch {
+      /* storage blocked */
+    }
     if (saved && (MODES as string[]).includes(saved)) setMode(saved as EditorMode);
   }, []);
   return [

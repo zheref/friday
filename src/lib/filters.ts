@@ -107,3 +107,12 @@ export function filtersToParams(f: TaskFilters, p: URLSearchParams = new URLSear
 export function toggleIn<T>(list: readonly T[], v: T): T[] {
   return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
 }
+
+/**
+ * The filters a view that COUNTS open vs done (Assignments) should load with: the same filters,
+ * but finished tasks included — hiding them first would report "1 open · 0 done" for an agent
+ * with five finished tasks. An explicit status choice is kept as is: it means exactly that.
+ */
+export function withFinished(f: TaskFilters): TaskFilters {
+  return f.status.length ? f : { ...f, done: true };
+}

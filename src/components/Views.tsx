@@ -151,7 +151,7 @@ function Reassign({ task, options, owner, onPatch }: { task: Task; options: Retu
       aria-label={`Reassign “${task.title}”`}
       title="Reassign"
       onChange={(e) => {
-        const next = assigneesForChoice(e.target.value, task);
+        const next = assigneesForChoice(e.target.value, task, options);
         if (next) onPatch(task, { assignees: next });
       }}
       className="max-w-36 shrink-0 cursor-pointer rounded border border-transparent bg-transparent px-1 py-0.5 text-[11px] text-ink-2 outline-none transition-colors hover:border-line focus:border-cyan/50 focus:bg-surface-3"
@@ -167,7 +167,11 @@ function Reassign({ task, options, owner, onPatch }: { task: Task; options: Retu
 }
 
 /** `allTasks` feeds the reassign picker, so a filtered view can still reassign to anyone. */
-export function AssignmentsView({ tasks, allTasks, projects, owner, onPatch, onOpen }: ViewProps & { allTasks: Task[] }) {
+/**
+ * `tasks` must include finished ones (see filters.withFinished) so open/done counts are true;
+ * done rows stay folded per assignee unless `expandDone` (the user asked to see done tasks).
+ */
+export function AssignmentsView({ tasks, allTasks, projects, owner, onPatch, onOpen, expandDone = false }: ViewProps & { allTasks: Task[]; expandDone?: boolean }) {
   const groups = useMemo(() => groupByAssignee(tasks), [tasks]);
   const options = useMemo(() => assignOptions(allTasks), [allTasks]);
   const name = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
@@ -194,7 +198,7 @@ export function AssignmentsView({ tasks, allTasks, projects, owner, onPatch, onO
             <div className="space-y-3">
               {g.buckets.map((b) => {
                 const k = `${key}:${b.name}`;
-                const done = showDone[k];
+                const done = showDone[k] ?? expandDone;
                 const list = done ? [...b.open, ...b.done] : b.open;
                 return (
                   <div key={k}>

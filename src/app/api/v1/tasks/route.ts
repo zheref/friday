@@ -37,7 +37,7 @@ export const GET = handle(async (req) => {
     unassigned: extras.unassigned,
     q,
   });
-  return ok(extras.due ? tasks.filter((t) => matchesDue(t.deadline, extras.due!, extras.today)) : tasks);
+  return ok(extras.due ? tasks.filter((t) => matchesDue(t.deadline, extras.due!, extras.today, extras.tz)) : tasks);
 });
 
 export const POST = handle(async (req) => {

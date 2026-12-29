@@ -14,6 +14,8 @@ import {
 } from "@/lib/storage/types";
 
 import type { TaskPatch } from "@/lib/board";
+import { deadlineDay } from "@/lib/dates";
+import { editedFields, rebaseDraft } from "@/lib/workspace-state";
 
 import { MarkdownEditor } from "./Markdown";
 import { TASK_STATUS_LABEL, useToast } from "./ui";
@@ -28,9 +30,6 @@ type Props = {
   onPatch: (patch: TaskPatch) => Promise<boolean>;
 };
 
-const FIELDS = ["title", "body", "status", "priority", "deadline", "assignees"] as const;
-const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
-
 export function TaskPanel({ task, attachments, onClose, onChanged, onPatch }: Props) {
   const toast = useToast();
   const [draft, setDraft] = useState(task);
@@ -40,47 +39,28 @@ export function TaskPanel({ task, attachments, onClose, onChanged, onPatch }: Pr
   const titleRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // A newer copy of the task (save, optimistic move, refresh) updates every field the user
-  // hasn't touched — unsaved edits in the others survive.
+  // A newer copy of the task (save, optimistic move, refresh, an agent's CLI edit) updates every
+  // field the user hasn't touched — unsaved edits in the others survive.
   const base = useRef(task);
   useEffect(() => {
     const prev = base.current;
     base.current = task;
-    if (prev === task) return;
-    setDraft((d) => {
-      const next = { ...task };
-      for (const f of FIELDS) if (!same(d[f], prev[f])) (next as Record<string, unknown>)[f] = d[f];
-      return next;
-    });
+    if (prev !== task) setDraft((d) => rebaseDraft(d, prev, task));
   }, [task]);
 
-  const dirty =
-    draft.title !== task.title ||
-    draft.body !== task.body ||
-    draft.status !== task.status ||
-    draft.priority !== task.priority ||
-    (draft.deadline ?? "") !== (task.deadline ?? "") ||
-    JSON.stringify(draft.assignees) !== JSON.stringify(task.assignees);
+  // Only what the user changed, measured against the newest copy: Save never re-sends (and so
+  // never reverts) a field someone else changed while the panel was open.
+  const edits = editedFields(draft, task);
+  const dirty = Object.keys(edits).length > 0;
 
   async function save() {
     if (!draft.title.trim()) return toast("Title can’t be empty", "error");
+    if (!dirty) return;
     setSaving(true);
-    try {
-      await api.updateTask(task.id, {
-        title: draft.title,
-        body: draft.body,
-        status: draft.status,
-        priority: draft.priority,
-        deadline: draft.deadline || null,
-        assignees: draft.assignees,
-      });
-      toast("Task saved");
-      onChanged();
-    } catch (e) {
-      toast((e as Error).message, "error");
-    } finally {
-      setSaving(false);
-    }
+    // Same optimistic, per-task serialized path as board moves (the failure toast comes from it).
+    const ok = await onPatch(edits);
+    setSaving(false);
+    if (ok) toast("Task saved");
   }
 
   async function quickStatus(status: Task["status"]) {
@@ -193,7 +173,8 @@ export function TaskPanel({ task, attachments, onClose, onChanged, onPatch }: Pr
             <input
               type="date"
               className="field"
-              value={(draft.deadline ?? "").slice(0, 10)}
+              // The day the deadline falls on HERE (a datetime deadline can be another UTC day).
+              value={deadlineDay(draft.deadline) ?? ""}
               onChange={(e) => setDraft({ ...draft, deadline: e.target.value || null })}
             />
           </label>

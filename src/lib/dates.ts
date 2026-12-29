@@ -1,5 +1,11 @@
-// Calendar-day logic for deadlines. Pure: every function takes "today" explicitly (a local
-// YYYY-MM-DD), so the UI, the API and the tests agree on what "overdue" means.
+// Calendar-day logic for deadlines. Pure: every function takes "today" explicitly, so the UI,
+// the API and the tests agree on what "overdue" means.
+//
+// Timezone policy (one rule everywhere):
+//  * A date-only deadline ("2026-12-31") is that calendar day, in every timezone.
+//  * A datetime deadline is an instant; it falls on the calendar day it is IN THE VIEWER'S
+//    timezone. The browser uses its own zone; the API uses `tz=` (IANA name) when the caller
+//    sends one, else the server's zone. `today` and `tz` should describe the same viewer.
 
 import type { Task } from "./storage/types";
 
@@ -21,18 +27,42 @@ export function isYmd(v: unknown): boolean {
   return d <= new Date(Date.UTC(y, mo, 0)).getUTCDate();
 }
 
+const ymdFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Is `tz` an IANA timezone this runtime knows ("America/Bogota", "UTC")? */
+export function isTimeZone(tz: unknown): boolean {
+  if (typeof tz !== "string" || !tz || tz.length > 64 || !/^[A-Za-z0-9_+\-/]+$/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The calendar date of instant `d` in `timeZone` (default: this runtime's local zone). */
+export function ymdIn(d: Date, timeZone?: string): string {
+  if (!timeZone) return localYmd(d);
+  let f = ymdFormatters.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    ymdFormatters.set(timeZone, f);
+  }
+  const parts = Object.fromEntries(f.formatToParts(d).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
 /**
- * The calendar day a deadline falls on, as the user sees it:
- *  - date-only ("2026-12-31") is that day, in every timezone;
- *  - a datetime is converted to the LOCAL day (an offset like +09:00 can move it);
- *  - anything unparseable counts as no deadline.
+ * The calendar day a deadline falls on, as the viewer sees it (see the policy above):
+ * date-only is that day; a datetime is converted to `timeZone` (default: local); anything
+ * unparseable counts as no deadline.
  */
-export function deadlineDay(deadline: string | null | undefined): string | null {
+export function deadlineDay(deadline: string | null | undefined, timeZone?: string): string | null {
   if (!deadline) return null;
   if (isYmd(deadline)) return deadline;
   if (!deadline.includes("T")) return null;
   const t = new Date(deadline);
-  return Number.isNaN(t.getTime()) ? null : localYmd(t);
+  return Number.isNaN(t.getTime()) ? null : ymdIn(t, timeZone);
 }
 
 const toUtc = (ymd: string) => {
@@ -67,8 +97,8 @@ export const DEADLINE_BUCKET_LABEL: Record<DeadlineBucket, string> = {
 /** Days after today that still count as "upcoming" (inclusive). */
 export const UPCOMING_DAYS = 7;
 
-export function deadlineBucket(deadline: string | null | undefined, today: string): DeadlineBucket {
-  const day = deadlineDay(deadline);
+export function deadlineBucket(deadline: string | null | undefined, today: string, timeZone?: string): DeadlineBucket {
+  const day = deadlineDay(deadline, timeZone);
   if (!day) return "none";
   const n = daysBetween(today, day);
   if (n < 0) return "overdue";
@@ -112,9 +142,9 @@ export const DUE_FILTER_LABEL: Record<DueFilter, string> = {
   none: "No deadline",
 };
 
-export function matchesDue(deadline: string | null | undefined, due: DueFilter, today: string): boolean {
+export function matchesDue(deadline: string | null | undefined, due: DueFilter, today: string, timeZone?: string): boolean {
   if (due === "all") return true;
-  const b = deadlineBucket(deadline, today);
+  const b = deadlineBucket(deadline, today, timeZone);
   if (due === "week") return b === "today" || b === "upcoming";
   return b === due;
 }

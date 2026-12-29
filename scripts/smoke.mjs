@@ -321,22 +321,29 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     assert.deepEqual(await titles("due=week&today=2026-12-29"), [now, soon].sort());
     assert.equal((await titles("due=none")).length, 1);
     assert.deepEqual(await titles("assignee=none&due=week&today=2026-12-29"), [now, soon].sort());
-    for (const bad of ["priority=critical", "due=soon", "today=2027-02-30", "priority="]) {
+    // A datetime deadline is read in the caller's timezone (?tz=): 02:00 UTC on the 30th is
+    // still the 29th in Bogotá (UTC−5), but already the 30th in UTC.
+    const night = await mk("Datetime deadline", { deadline: "2026-12-30T02:00:00.000Z" });
+    assert.ok((await titles("due=today&today=2026-12-29&tz=America/Bogota")).includes(night), "Bogotá: due today");
+    assert.ok(!(await titles("due=today&today=2026-12-29&tz=UTC")).includes(night), "UTC: not today");
+    assert.ok((await titles("due=week&today=2026-12-29&tz=UTC")).includes(night), "UTC: this week");
+    for (const bad of ["priority=critical", "due=soon", "today=2027-02-30", "priority=", "tz=Mars/Olympus", "tz=../../etc"]) {
       const r = await api("GET", `/tasks?${bad}`);
       assert.equal(r.status, 400, `${bad} → ${r.status}`);
     }
   });
 
   await step("search: one ranked list across projects, tasks, notes, decisions, links", async () => {
-    let r = await api("GET", "/search?q=sqlite");
+    // Scoped to this run's fixture project, so an external run against a real workspace passes.
+    let r = await api("GET", `/search?q=sqlite&projectId=${ids.a}`);
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.data[0]?.id, ids.d, "decision found by title");
     assert.equal(r.json.data[0].type, "decision");
-    r = await api("GET", "/search?q=wire%20api");
+    r = await api("GET", `/search?q=wire%20api&projectId=${ids.a}`);
     assert.equal(r.json.data[0].id, ids.t);
     assert.equal(r.json.data[0].type, "task");
-    r = await api("GET", `/search?q=smk%20alph&types=project`);
-    assert.deepEqual(r.json.data.map((h) => h.id), [ids.a], "fuzzy project match");
+    r = await api("GET", `/search?q=smk%20alph&types=project&limit=200`);
+    assert.ok(r.json.data.some((h) => h.id === ids.a), "fuzzy project match");
     r = await api("GET", `/search?q=updated&types=note&projectId=${ids.a}&limit=5`);
     assert.deepEqual(r.json.data.map((h) => h.id), [ids.n]);
     assert.match(r.json.data[0].snippet, /Updated/);

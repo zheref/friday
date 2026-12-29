@@ -2,10 +2,11 @@
 // validation the routes apply is unit-tested.
 //
 //   GET /api/v1/tasks   ?priority=high,urgent  ?due=overdue|today|week|none  ?today=YYYY-MM-DD
+//                       ?tz=America/Bogota (IANA zone datetime deadlines are read in)
 //                       ?assignee=none  (unassigned; joins the existing kind / kind:name forms)
 //   GET /api/v1/search  ?q=  ?types=task,note,…  ?projectId=prj_…  ?limit=1..200
 
-import { DUE_FILTERS, type DueFilter, isYmd, localYmd } from "./dates";
+import { DUE_FILTERS, type DueFilter, isTimeZone, isYmd, localYmd, ymdIn } from "./dates";
 import { SEARCH_TYPES, type SearchType } from "./search";
 import { TASK_PRIORITIES, type TaskPriority } from "./storage/types";
 
@@ -29,12 +30,15 @@ export interface TaskQueryExtras {
   due?: Exclude<DueFilter, "all">;
   /** The calendar day "overdue"/"today"/"week" are relative to. */
   today: string;
+  /** The timezone datetime deadlines (and a defaulted `today`) are read in; undefined = server's. */
+  tz?: string;
   unassigned: boolean;
 }
 
 /**
- * `today` defaults to the server's local date; a browser passes its own so "today" means the
- * user's day even when the server runs in another timezone.
+ * `tz` names the caller's timezone: datetime deadlines are bucketed by their calendar day there,
+ * and `today` defaults to the current date there. Without `tz`, both use the server's zone.
+ * A browser passes both so "today" means the user's day wherever the server runs.
  */
 export function parseTaskQueryExtras(p: URLSearchParams, now: Date = new Date()): TaskQueryExtras {
   const priority = csv(p, "priority", TASK_PRIORITIES);
@@ -46,7 +50,10 @@ export function parseTaskQueryExtras(p: URLSearchParams, now: Date = new Date())
   }
   const todayRaw = p.get("today");
   if (todayRaw !== null && !isYmd(todayRaw)) throw new QueryError('"today" must be a calendar date (YYYY-MM-DD)');
-  return { priority, due, today: todayRaw ?? localYmd(now), unassigned: p.get("assignee") === "none" };
+  const tzRaw = p.get("tz");
+  if (tzRaw !== null && !isTimeZone(tzRaw)) throw new QueryError('"tz" must be an IANA timezone name, e.g. America/Bogota or UTC');
+  const tz = tzRaw ?? undefined;
+  return { priority, due, today: todayRaw ?? (tz ? ymdIn(now, tz) : localYmd(now)), tz, unassigned: p.get("assignee") === "none" };
 }
 
 export interface SearchQuery {

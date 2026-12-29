@@ -4,12 +4,27 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ownerLabel } from "@/lib/assignments";
-import { applyOptimistic, type BoardColumn, confirm, rollback, type TaskPatch } from "@/lib/board";
+import { type BoardColumn, KeyedSerialQueue, OptimisticTasks, replaceTask, type TaskPatch } from "@/lib/board";
 import { announceLocked, api, clearLocalApiCaches, copyText, onLockedElsewhere } from "@/lib/client";
 import { deadlineBucket, localYmd } from "@/lib/dates";
-import { activeFilterCount, filterTasks, filtersFromParams, filtersToParams, isFinished, type TaskFilters } from "@/lib/filters";
+import { activeFilterCount, filterTasks, filtersFromParams, filtersToParams, isFinished, type TaskFilters, withFinished } from "@/lib/filters";
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
-import { type Decision, type Note, PROJECT_STATUSES, type Project, type ProjectContext, type ProjectLink, type Task, type TaskStatus } from "@/lib/storage/types";
+import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
+import {
+  CoalescingSaver,
+  cursorIndex,
+  type DeepLink,
+  EMPTY_INDEX,
+  filterKey,
+  freshest,
+  indexComplete,
+  type IndexPart,
+  Latest,
+  mergeIndex,
+  moveCursor,
+  tasksReady,
+  type WorkspaceIndex,
+} from "@/lib/workspace-state";
 
 import { Board } from "./Board";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
@@ -27,13 +42,6 @@ type Tab = (typeof TABS)[number];
 /** Top-level views. "project" is the default (no ?view=). */
 const VIEWS = ["project", "deadlines", "assignments", "search"] as const;
 type View = (typeof VIEWS)[number];
-
-interface WorkspaceIndex {
-  tasks: Task[];
-  notes: Note[];
-  decisions: Decision[];
-  links: ProjectLink[];
-}
 
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
@@ -62,7 +70,10 @@ function WorkspaceInner() {
   const board = params.get("mode") === "board";
   const searchQ = params.get("s") ?? "";
   const searchTypes = useMemo(() => csvTypes(params.get("types")), [params]);
-  const filters = useMemo(() => filtersFromParams(params), [params]);
+  // Keyed on the filter VALUES only: adding ?task= (opening a task) must not look like a filter
+  // change (that reset the keyboard cursor, so `x` after Esc hit the wrong row).
+  const fKey = filterKey(params);
+  const filters = useMemo(() => filtersFromParams(new URLSearchParams(fKey)), [fKey]);
 
   /** Merge `patch` into the current URL (null removes a key). Replace, not push: no history spam. */
   const nav = useCallback(
@@ -86,11 +97,16 @@ function WorkspaceInner() {
   // ---- data -----------------------------------------------------------------------
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [ctx, setCtx] = useState<ProjectContext | null>(null);
-  const [index, setIndex] = useState<WorkspaceIndex | null>(null);
+  const [index, setIndex] = useState<WorkspaceIndex>(EMPTY_INDEX);
+  const [indexLoading, setIndexLoading] = useState(false);
   const [indexRev, setIndexRev] = useState(0);
   const [tab, setTab] = useState<Tab>("tasks");
-  const [deepLink, setDeepLink] = useState<{ kind: "note" | "decision"; id: string } | null>(null);
-  const [cursor, setCursor] = useState(0);
+  const [deepLink, setDeepLink] = useState<DeepLink | null>(null);
+  // The keyboard cursor follows a TASK (by id), not a row number, across list changes.
+  const [cursorId, setCursorId] = useState<string | null>(null);
+  const optimistic = useRef(new OptimisticTasks()).current;
+  const patchQueue = useRef(new KeyedSerialQueue()).current;
+  const ctxLoads = useRef(new Latest()).current;
   const [offline, setOffline] = useState(false);
   const [help, setHelp] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -104,7 +120,7 @@ function WorkspaceInner() {
 
   const select = useCallback(
     (id: string | null) => {
-      setCursor(0);
+      setCursorId(null);
       setDeepLink(null);
       nav({ p: id, task: null, view: null });
     },
@@ -124,27 +140,46 @@ function WorkspaceInner() {
   }, []);
 
   const loadCtx = useCallback(async () => {
+    // A ticket per load: an answer for a project no longer selected, or one overtaken by a later
+    // refresh, is dropped instead of overwriting newer data.
+    const ticket = ctxLoads.take();
     if (!selectedId) return setCtx(null);
     try {
-      setCtx(await api.project(selectedId));
+      const next = await api.project(selectedId);
+      if (!ctxLoads.isCurrent(ticket)) return;
+      // Replay patches still in flight, so a refresh never undoes a pending move on screen.
+      setCtx({ ...next, tasks: optimistic.overlayAll(next.tasks) });
     } catch (e) {
+      if (!ctxLoads.isCurrent(ticket)) return;
       setCtx(null);
       if ((e as { status?: number }).status === 404) nav({ p: null, task: null });
     }
-  }, [selectedId, nav]);
+  }, [selectedId, nav, ctxLoads, optimistic]);
 
   // The cross-project index (Deadlines, Assignments, Search, palette) loads only when needed.
   const wantIndex = palette || view !== "project";
+  // Four independent loads: a failed /links must not hold back the tasks Deadlines and
+  // Assignments need. Failures are tracked (and retried on reconnect or by the user).
   useEffect(() => {
     if (!wantIndex) return;
     let live = true;
-    Promise.all([api.tasks(), api.notes(), api.decisions(), api.links()])
-      .then(([tasks, notes, decisions, links]) => live && setIndex({ tasks, notes, decisions, links }))
-      .catch(() => {});
+    setIndexLoading(true);
+    const loads: Record<IndexPart, Promise<unknown[]>> = { tasks: api.tasks(), notes: api.notes(), decisions: api.decisions(), links: api.links() };
+    const parts = Object.keys(loads) as IndexPart[];
+    Promise.allSettled(parts.map((k) => loads[k])).then((settled) => {
+      if (!live) return;
+      const results = Object.fromEntries(parts.map((k, i) => [k, settled[i]])) as Record<IndexPart, PromiseSettledResult<unknown[]>>;
+      setIndex((prev) => {
+        const next = mergeIndex(prev, results);
+        return next.tasks ? { ...next, tasks: optimistic.overlayAll(next.tasks) } : next;
+      });
+      setIndexLoading(false);
+    });
     return () => {
       live = false;
     };
-  }, [wantIndex, indexRev]);
+  }, [wantIndex, indexRev, optimistic]);
+  const retryIndex = useCallback(() => setIndexRev((r) => r + 1), []);
 
   const refresh = useCallback(() => {
     loadProjects();
@@ -162,7 +197,7 @@ function WorkspaceInner() {
     () =>
       onLockedElsewhere(() => {
         setCtx(null);
-        setIndex(null);
+        setIndex(EMPTY_INDEX);
         setProjects(null);
         const here = `${window.location.pathname}${window.location.search}`;
         window.location.replace(`/unlock?next=${encodeURIComponent(here)}`);
@@ -177,7 +212,7 @@ function WorkspaceInner() {
     if (!selectedId && projects?.length) nav({ p: projects[0].id });
   }, [projects, selectedId, nav]);
   useEffect(() => {
-    const on = () => setOffline(false);
+    const on = () => (setOffline(false), setIndexRev((r) => r + 1));
     const off = () => setOffline(true);
     window.addEventListener("online", on);
     window.addEventListener("offline", off);
@@ -186,41 +221,62 @@ function WorkspaceInner() {
       window.removeEventListener("offline", off);
     };
   }, []);
-  useEffect(() => setCursor(0), [filters]);
 
   // ---- optimistic task updates -------------------------------------------------------
-  /** Apply at once everywhere the task is shown; persist; roll back (and say so) on failure. */
+  /**
+   * Show the change at once everywhere the task appears, then persist it. A task's PATCHes go
+   * out one at a time, in order; the ledger (lib/board.ts) keeps what's shown = last server copy
+   * + every patch still pending, so overlapping edits, failures and refreshes compose correctly.
+   */
   const patchTask = useCallback(
-    async (task: Task, patch: TaskPatch): Promise<boolean> => {
-      setCtx((c) => c && { ...c, tasks: applyOptimistic(c.tasks, task.id, patch) });
-      setIndex((w) => w && { ...w, tasks: applyOptimistic(w.tasks, task.id, patch) });
-      try {
-        const saved = await api.updateTask(task.id, patch);
-        setCtx((c) => c && { ...c, tasks: confirm(c.tasks, saved, patch) });
-        setIndex((w) => w && { ...w, tasks: confirm(w.tasks, saved, patch) });
-        return true;
-      } catch (e) {
-        setCtx((c) => c && { ...c, tasks: rollback(c.tasks, task, patch) });
-        setIndex((w) => w && { ...w, tasks: rollback(w.tasks, task, patch) });
-        toast(`Couldn’t update “${task.title}” — ${(e as Error).message}. Change undone.`, "error");
-        return false;
-      }
+    (task: Task, patch: TaskPatch): Promise<boolean> => {
+      const show = (t: Task | null) => {
+        if (!t) return;
+        setCtx((c) => c && { ...c, tasks: replaceTask(c.tasks, t) });
+        setIndex((w) => (w.tasks ? { ...w, tasks: replaceTask(w.tasks, t) } : w));
+      };
+      const { seq, display } = optimistic.begin(task, patch);
+      show(display);
+      return patchQueue.run(task.id, async () => {
+        try {
+          const saved = await api.updateTask(task.id, patch);
+          show(optimistic.succeed(task.id, seq, saved));
+          return true;
+        } catch (e) {
+          show(optimistic.fail(task.id, seq));
+          toast(`Couldn’t update “${task.title}” — ${(e as Error).message}. Change undone.`, "error");
+          return false;
+        }
+      });
     },
-    [toast],
+    [toast, optimistic, patchQueue],
   );
   const moveTask = useCallback((t: Task, to: BoardColumn) => void patchTask(t, { status: to }), [patchTask]);
 
   // ---- derived ------------------------------------------------------------------------
-  const allTasks = index?.tasks ?? [];
+  const allTasks = useMemo(() => index.tasks ?? [], [index.tasks]);
   const projectTasks = useMemo(() => ctx?.tasks ?? [], [ctx]);
   const visibleTasks = useMemo(
     () => (board ? filterTasks(projectTasks, { ...filters, status: [], done: true }, today) : filterTasks(projectTasks, filters, today)),
     [projectTasks, filters, board, today],
   );
-  const owner = useMemo(() => ownerLabel(index?.tasks ?? projectTasks), [index, projectTasks]);
-  const openTaskObj = (ctx?.tasks.find((t) => t.id === openTaskId) ?? index?.tasks.find((t) => t.id === openTaskId)) || null;
+  const cursor = cursorIndex(visibleTasks, cursorId);
+  const owner = useMemo(() => ownerLabel(index.tasks ?? projectTasks), [index.tasks, projectTasks]);
+  // The project context and the cross-project index are loaded separately; show whichever copy
+  // of the task is NEWER (an agent may have changed it since the context loaded).
+  const openTaskObj = freshest(ctx?.tasks.find((t) => t.id === openTaskId), index.tasks?.find((t) => t.id === openTaskId));
   const overdue = useMemo(() => allTasks.filter((t) => !isFinished(t.status) && deadlineBucket(t.deadline, today) === "overdue").length, [allTasks, today]);
-  const docs = useMemo<SearchDoc[]>(() => buildSearchDocs({ projects: projects ?? [], ...index }), [projects, index]);
+  const docs = useMemo<SearchDoc[]>(
+    () =>
+      buildSearchDocs({
+        projects: projects ?? [],
+        tasks: index.tasks ?? undefined,
+        notes: index.notes ?? undefined,
+        decisions: index.decisions ?? undefined,
+        links: index.links ?? undefined,
+      }),
+    [projects, index],
+  );
 
   const copyProject = useCallback(async () => {
     if (!ctx) return toast("Open a project first", "error");
@@ -259,7 +315,6 @@ function WorkspaceInner() {
 
   const pick = useCallback(
     (doc: SearchDoc) => {
-      setCursor(0);
       if (doc.type === "project") {
         setTab("tasks");
         nav({ view: null, p: doc.id, task: null });
@@ -268,7 +323,8 @@ function WorkspaceInner() {
         nav({ view: null, p: doc.projectId, task: doc.id });
       } else if (doc.type === "note" || doc.type === "decision") {
         setTab(doc.type === "note" ? "notes" : "decisions");
-        setDeepLink({ kind: doc.type, id: doc.id });
+        // The target lives in doc.projectId: the section waits for THAT context to load.
+        setDeepLink({ kind: doc.type, id: doc.id, projectId: doc.projectId });
         nav({ view: null, p: doc.projectId, task: null });
       } else {
         setTab("links");
@@ -277,7 +333,13 @@ function WorkspaceInner() {
     },
     [nav],
   );
-  const clearDeepLink = useCallback(() => setDeepLink(null), []);
+  const clearDeepLink = useCallback(
+    (missing: boolean) => {
+      setDeepLink(null);
+      if (missing) toast("That item no longer exists", "error");
+    },
+    [toast],
+  );
 
   const actions = useMemo<PaletteAction[]>(
     () => [
@@ -377,11 +439,11 @@ function WorkspaceInner() {
           break;
         case "j":
         case "ArrowDown":
-          if (listMode) (e.preventDefault(), setCursor((c) => Math.min(c + 1, visibleTasks.length - 1)));
+          if (listMode) (e.preventDefault(), setCursorId(moveCursor(visibleTasks, cursorId, 1)));
           break;
         case "k":
         case "ArrowUp":
-          if (listMode) (e.preventDefault(), setCursor((c) => Math.max(c - 1, 0)));
+          if (listMode) (e.preventDefault(), setCursorId(moveCursor(visibleTasks, cursorId, -1)));
           break;
         case "Enter":
           if (listMode && visibleTasks[cursor]) openTask(visibleTasks[cursor]);
@@ -398,7 +460,7 @@ function WorkspaceInner() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx]);
+  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx]);
 
   // ---- actions --------------------------------------------------------------------
   async function createProject(name: string) {
@@ -434,7 +496,7 @@ function WorkspaceInner() {
     }
     announceLocked();
     setCtx(null);
-    setIndex(null);
+    setIndex(EMPTY_INDEX);
     setProjects(null);
     window.location.assign("/unlock");
   }
@@ -449,13 +511,15 @@ function WorkspaceInner() {
     }
   }
 
-  async function patchProject(input: Partial<Project>) {
-    if (!ctx) return;
+  async function patchProject(input: Partial<Project>): Promise<boolean> {
+    if (!ctx) return false;
     try {
       await api.updateProject(ctx.project.id, input);
       refresh();
+      return true;
     } catch (e) {
       toast((e as Error).message, "error");
+      return false;
     }
   }
 
@@ -579,16 +643,24 @@ function WorkspaceInner() {
             </header>
             <section className="flex-1 overflow-y-auto px-8 py-6">
               <div className="max-w-4xl space-y-5">
+                {index.failed.length > 0 && !indexLoading && (tasksReady(index) || view === "search") && (
+                  <IndexError partial offline={offline} onRetry={retryIndex} />
+                )}
                 {view === "search" ? (
                   <SearchView
-                    docs={index ? docs : null}
+                    // Whatever has loaded is searchable; after a failed round, at least the projects are.
+                    docs={index.tasks || index.notes || index.decisions || index.links || (!indexLoading && index.failed.length) ? docs : null}
                     q={searchQ}
                     types={searchTypes}
                     onChange={(s, types) => nav({ s: s.trim() ? s : null, types: types.length ? types.join(",") : null })}
                     onPick={pick}
                   />
-                ) : !index ? (
-                  <Empty>{offline ? "Offline — reconnect to load your workspace." : "Loading…"}</Empty>
+                ) : !tasksReady(index) ? (
+                  index.failed.includes("tasks") && !indexLoading ? (
+                    <IndexError offline={offline} onRetry={retryIndex} />
+                  ) : (
+                    <Empty>{offline ? "Offline — reconnect to load your workspace." : "Loading…"}</Empty>
+                  )
                 ) : view === "deadlines" ? (
                   <>
                     <FilterBar {...filterProps} deadlines={false} summary={summary(crossTasks({ ...filters, due: "all" }).length, allTasks.length)} />
@@ -598,7 +670,8 @@ function WorkspaceInner() {
                   <>
                     <FilterBar {...filterProps} assignees={false} summary={summary(crossTasks({ ...filters, who: "all" }).length, allTasks.length)} />
                     <AssignmentsView
-                      tasks={crossTasks({ ...filters, who: "all" })}
+                      tasks={crossTasks(withFinished({ ...filters, who: "all" }))}
+                      expandDone={filters.done || filters.status.some(isFinished)}
                       allTasks={allTasks}
                       projects={projects ?? []}
                       owner={owner}
@@ -741,15 +814,15 @@ function WorkspaceInner() {
                         )}
                         <ul className="space-y-1.5">
                           {visibleTasks.map((t, i) => (
-                            <TaskRow key={t.id} task={t} active={i === cursor} onOpen={() => (setCursor(i), openTask(t))} onToggle={() => patchTask(t, { status: t.status === "done" ? "todo" : "done" })} />
+                            <TaskRow key={t.id} task={t} active={i === cursor} onOpen={() => (setCursorId(t.id), openTask(t))} onToggle={() => patchTask(t, { status: t.status === "done" ? "todo" : "done" })} />
                           ))}
                         </ul>
                       </>
                     )}
                   </div>
                 )}
-                {tab === "notes" && <NotesSection ctx={ctx} refresh={refresh} openId={deepLink?.kind === "note" ? deepLink.id : null} onOpened={clearDeepLink} />}
-                {tab === "decisions" && <DecisionsSection ctx={ctx} refresh={refresh} openId={deepLink?.kind === "decision" ? deepLink.id : null} onOpened={clearDeepLink} />}
+                {tab === "notes" && <NotesSection ctx={ctx} refresh={refresh} deepLink={deepLink} onOpened={clearDeepLink} />}
+                {tab === "decisions" && <DecisionsSection ctx={ctx} refresh={refresh} deepLink={deepLink} onOpened={clearDeepLink} />}
                 {tab === "links" && <LinksSection ctx={ctx} refresh={refresh} projects={projects ?? []} onOpen={select} />}
                 {tab === "files" && <FilesSection ctx={ctx} refresh={refresh} />}
               </div>
@@ -773,13 +846,29 @@ function WorkspaceInner() {
         <CommandPalette
           onClose={() => setPalette(false)}
           docs={docs}
-          indexing={!index}
+          indexing={!indexComplete(index)}
           actions={actions}
           onPick={pick}
           onSeeAll={(s) => nav({ view: "search", s, task: null })}
         />
       )}
       {help && <HelpOverlay onClose={() => setHelp(false)} />}
+    </div>
+  );
+}
+
+function IndexError({ offline, onRetry, partial = false }: { offline: boolean; onRetry: () => void; partial?: boolean }) {
+  return (
+    <div role="alert" className="flex items-center gap-3 rounded-lg border border-amber/30 bg-amber/5 px-4 py-2.5 text-[13px] text-ink-2">
+      <span className="size-1.5 rounded-full bg-amber" />
+      {partial
+        ? "Some of the workspace couldn’t load — search results may be incomplete."
+        : offline
+          ? "Offline — reconnect to load your workspace."
+          : "Couldn’t load the workspace’s tasks."}
+      <button className="btn ml-auto py-0.5 text-[12px]" onClick={onRetry}>
+        Retry
+      </button>
     </div>
   );
 }
@@ -862,15 +951,36 @@ function TaskRow({ task, active, onOpen, onToggle }: { task: Task; active: boole
   );
 }
 
-function ProjectDescription({ project, onSave }: { project: Project; onSave: (v: string) => void }) {
+function ProjectDescription({ project, onSave }: { project: Project; onSave: (v: string) => Promise<boolean> }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(project.description);
-  useEffect(() => setValue(project.description), [project.description]);
+  // What the overview SHOWS: ticking a checkbox updates it at once, and saves coalesce (one in
+  // flight, the newest queued), each sending the whole current text — so two quick ticks can't
+  // each compute a document from the stale description and undo one another.
+  const [shown, setShown] = useState(project.description);
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
+  const saver = useRef<CoalescingSaver<string> | null>(null);
+  saver.current ??= new CoalescingSaver(project.description, (v) => onSaveRef.current(v), (confirmed) => setShown(confirmed));
+  useEffect(() => {
+    // A refresh while saves are pending would show an intermediate value; wait for them.
+    if (saver.current!.busy) return;
+    saver.current!.reset(project.description);
+    setShown(project.description);
+    setValue(project.description);
+  }, [project.description]);
+  const toggle = useCallback((next: string) => {
+    setShown(next);
+    void saver.current!.push(next);
+  }, []);
   const commit = () => {
     setEditing(false);
-    if (value !== project.description) onSave(value);
+    if (value !== shown) {
+      setShown(value);
+      void saver.current!.push(value);
+    }
   };
-  const cancel = () => (setValue(project.description), setEditing(false));
+  const cancel = () => (setValue(shown), setEditing(false));
   if (editing) {
     return (
       <div
@@ -906,17 +1016,17 @@ function ProjectDescription({ project, onSave }: { project: Project; onSave: (v:
   }
   return (
     <div className="group relative mt-3">
-      {project.description ? (
+      {shown ? (
         <div className="max-h-28 overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]">
-          <MarkdownView source={project.description} className="text-[13px]" onToggleTask={onSave} />
+          <MarkdownView source={shown} className="text-[13px]" onToggleTask={toggle} />
         </div>
       ) : (
         <button onClick={() => setEditing(true)} className="text-sm text-muted hover:text-ink">
           + Add an overview…
         </button>
       )}
-      {project.description && (
-        <button onClick={() => setEditing(true)} className="btn-ghost absolute right-0 top-0 py-0.5 text-[11px] opacity-0 group-hover:opacity-100 focus:opacity-100">
+      {shown && (
+        <button onClick={() => (setValue(shown), setEditing(true))} className="btn-ghost absolute right-0 top-0 py-0.5 text-[11px] opacity-0 group-hover:opacity-100 focus:opacity-100">
           Edit
         </button>
       )}

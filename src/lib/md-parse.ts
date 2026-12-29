@@ -41,6 +41,12 @@ export type Block =
 export const MAX_SOURCE = 200_000;
 const MAX_BLOCK_DEPTH = 12;
 const MAX_INLINE_DEPTH = 8;
+/** Widest table rendered; extra columns are dropped. */
+export const MAX_TABLE_COLS = 64;
+/** Table cells per document; rows past the budget render as plain text. */
+export const MAX_TABLE_CELLS = 10_000;
+/** Blocks (paragraphs, list items, cells' parents…) per document; the rest renders as plain text. */
+export const MAX_BLOCKS = 10_000;
 /** Paragraphs longer than this render as plain text (no inline parsing). */
 const MAX_INLINE_SOURCE = 20_000;
 /** How far ahead an opening delimiter looks for its closer. */
@@ -352,6 +358,13 @@ function startsBlock(lines: Line[], i: number): boolean {
   return FENCE.test(s) || HEADING.test(s) || HR.test(s) || QUOTE.test(s) || LIST_ITEM.test(s) || isTableStart(lines, i);
 }
 
+/**
+ * Per-document work budget. Output size is bounded by these, not by the source length alone: a
+ * 4 KB table header can otherwise ask for 100k cells, and every rendered node costs the browser.
+ * Reset by parseMarkdown (parsing is synchronous, so one module-level budget is safe).
+ */
+const budget = { cells: MAX_TABLE_CELLS, blocks: MAX_BLOCKS };
+
 function parseBlocks(lines: Line[], depth: number): Block[] {
   const out: Block[] = [];
   let i = 0;
@@ -362,12 +375,13 @@ function parseBlocks(lines: Line[], depth: number): Block[] {
       continue;
     }
 
-    // Too deep: everything below renders as plain text.
-    if (depth >= MAX_BLOCK_DEPTH) {
+    // Too deep, or out of budget: everything below renders as one plain-text paragraph.
+    if (depth >= MAX_BLOCK_DEPTH || budget.blocks <= 0) {
       out.push({ t: "paragraph", c: [{ t: "text", v: lines.slice(i).map((l) => l.s).join("\n") }] });
       break;
     }
 
+    budget.blocks--;
     const fence = FENCE.exec(s);
     if (fence) {
       const [, ind, marks, lang] = fence;
@@ -399,16 +413,19 @@ function parseBlocks(lines: Line[], depth: number): Block[] {
       continue;
     }
 
-    if (isTableStart(lines, i)) {
-      const head = splitRow(s);
-      const align: Align[] = splitRow(lines[i + 1].s).map((c) =>
-        c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : null,
-      );
+    if (isTableStart(lines, i) && budget.cells >= Math.min(splitRow(s).length, MAX_TABLE_COLS)) {
+      const head = splitRow(s).slice(0, MAX_TABLE_COLS);
+      const align: Align[] = splitRow(lines[i + 1].s)
+        .slice(0, MAX_TABLE_COLS)
+        .map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : null));
+      budget.cells -= head.length;
       i += 2;
       const rows: Inline[][][] = [];
-      while (i < lines.length && !isBlank(lines[i].s) && lines[i].s.includes("|") && rows.length < 1000) {
+      // Every body row costs a full header's width of cells, however short it is in the source.
+      while (i < lines.length && !isBlank(lines[i].s) && lines[i].s.includes("|") && budget.cells >= head.length) {
         const cells = splitRow(lines[i].s);
         rows.push(head.map((_, k) => parseInline(cells[k] ?? "", 1)));
+        budget.cells -= head.length;
         i++;
       }
       out.push({ t: "table", align, head: head.map((h) => parseInline(h, 1)), rows });
@@ -464,7 +481,10 @@ function parseList(lines: Line[], start: number, depth: number): { block: Block;
     const m = LIST_ITEM.exec(line.s);
     // A sibling item: same list kind, indented less than the current item's content.
     if (m && kindOf(m[2]) === kind && (!cur || m[1].length < contentIndent)) {
+      // Out of block budget: end the list here; the caller renders the rest as plain text.
+      if (cur && budget.blocks <= 0) break;
       finish();
+      budget.blocks--;
       const gap = m[3].length;
       contentIndent = m[1].length + m[2].length + (m[4] === "" ? 1 : gap > 4 ? 1 : gap);
       let text = m[4];
@@ -480,14 +500,16 @@ function parseList(lines: Line[], start: number, depth: number): { block: Block;
     }
     if (!cur) break;
     if (isBlank(line.s)) {
-      // Keep the blank only if the list continues after it.
+      // Consume the whole run of blank lines in ONE pass (re-scanning it from every blank line
+      // was quadratic), then keep it only if the list continues after it.
       let j = i + 1;
       while (j < lines.length && isBlank(lines[j].s)) j++;
       const nextLine = lines[j];
       const nm = nextLine && LIST_ITEM.exec(nextLine.s);
       if (nextLine && (indentOf(nextLine.s) >= contentIndent || (nm && kindOf(nm[2]) === kind && nm[1].length < contentIndent))) {
+        // One blank is enough to mark the gap (a loose item); the rest add nothing.
         (cur as { lines: Line[] }).lines.push({ s: "", n: line.n });
-        i++;
+        i = j;
         continue;
       }
       break;
@@ -514,6 +536,8 @@ function parseList(lines: Line[], start: number, depth: number): { block: Block;
 /** Parse Markdown into blocks. Never throws; input beyond MAX_SOURCE is ignored. */
 export function parseMarkdown(src: string): Block[] {
   const text = src.slice(0, MAX_SOURCE).replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+  budget.cells = MAX_TABLE_CELLS;
+  budget.blocks = MAX_BLOCKS;
   return parseBlocks(
     text.split("\n").map((s, n) => ({ s, n })),
     0,

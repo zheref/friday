@@ -13,18 +13,23 @@ import {
   type ProjectContext,
 } from "@/lib/storage/types";
 
+import { type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
+
 import { MarkdownEditor } from "./Markdown";
 import { Empty, useToast } from "./ui";
 
 type SectionProps = { ctx: ProjectContext; refresh: () => void };
-/** Open this item's editor on mount (a jump from the palette or search), then acknowledge. */
-type DeepLink = { openId?: string | null; onOpened?: () => void };
+/**
+ * A jump from the palette or search. Acted on only once the target's OWN project context is
+ * loaded (resolveDeepLink); then the item opens (or is confirmed missing) and is acknowledged.
+ */
+type DeepLinkProps = { deepLink?: DeepLink | null; onOpened?: (missing: boolean) => void };
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
 
 // ---- Notes ------------------------------------------------------------------
 
-export function NotesSection({ ctx, refresh, openId, onOpened }: SectionProps & DeepLink) {
+export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps & DeepLinkProps) {
   const toast = useToast();
   const [editing, setEditing] = useState<Note | "new" | null>(null);
   const [title, setTitle] = useState("");
@@ -37,11 +42,11 @@ export function NotesSection({ ctx, refresh, openId, onOpened }: SectionProps & 
   }
 
   useEffect(() => {
-    if (!openId) return;
-    const n = ctx.notes.find((x) => x.id === openId);
-    if (n) open(n);
-    onOpened?.();
-  }, [openId, ctx.notes, onOpened]);
+    const r = resolveDeepLink(deepLink ?? null, ctx.project.id, ctx.notes, "note");
+    if (r.state === "wait") return;
+    if (r.state === "open") open(r.item);
+    onOpened?.(r.state === "missing");
+  }, [deepLink, ctx.project.id, ctx.notes, onOpened]);
 
   async function save() {
     if (!title.trim()) return toast("Title required", "error");
@@ -111,7 +116,7 @@ export function NotesSection({ ctx, refresh, openId, onOpened }: SectionProps & 
 
 const EMPTY_DECISION = { title: "", status: "accepted" as Decision["status"], context: "", decision: "", consequences: "" };
 
-export function DecisionsSection({ ctx, refresh, openId, onOpened }: SectionProps & DeepLink) {
+export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionProps & DeepLinkProps) {
   const toast = useToast();
   const [editing, setEditing] = useState<Decision | "new" | null>(null);
   const [form, setForm] = useState(EMPTY_DECISION);
@@ -122,11 +127,11 @@ export function DecisionsSection({ ctx, refresh, openId, onOpened }: SectionProp
   }
 
   useEffect(() => {
-    if (!openId) return;
-    const d = ctx.decisions.find((x) => x.id === openId);
-    if (d) open(d);
-    onOpened?.();
-  }, [openId, ctx.decisions, onOpened]);
+    const r = resolveDeepLink(deepLink ?? null, ctx.project.id, ctx.decisions, "decision");
+    if (r.state === "wait") return;
+    if (r.state === "open") open(r.item);
+    onOpened?.(r.state === "missing");
+  }, [deepLink, ctx.project.id, ctx.decisions, onOpened]);
 
   async function save() {
     if (!form.title.trim()) return toast("Title required", "error");

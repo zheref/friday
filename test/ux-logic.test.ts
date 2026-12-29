@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 
 import { assigneesForChoice, assignOptions, currentChoice, groupByAssignee, ownerLabel } from "../src/lib/assignments.ts";
-import { adjacentColumn, applyOptimistic, columnFor, confirm, groupForBoard, isMove, rollback } from "../src/lib/board.ts";
+import { adjacentColumn, columnFor, groupForBoard, isMove, KeyedSerialQueue, OptimisticTasks, type TaskPatch } from "../src/lib/board.ts";
 import { addDays, daysBetween, deadlineBucket, deadlineDay, deadlineLabel, groupByDeadline, isYmd, localYmd, matchesDue } from "../src/lib/dates.ts";
 import { activeFilterCount, DEFAULT_FILTERS, filterTasks, filtersFromParams, filtersToParams, matchesWho, type TaskFilters } from "../src/lib/filters.ts";
 import { parseSearchQuery, parseTaskQueryExtras, QueryError } from "../src/lib/query-params.ts";
@@ -300,63 +300,92 @@ describe("board columns", () => {
   });
 });
 
-describe("optimistic task updates", () => {
-  const a = task({ status: "todo" });
-  const b = task({ status: "blocked" });
+describe("optimistic task updates (regression: overlapping mutations)", () => {
+  const server = (t: Task, patch: TaskPatch, stamp: string): Task => ({ ...t, ...patch, updatedAt: stamp });
 
-  test("apply patches one task and leaves the rest (and unknown ids) alone", () => {
-    const next = applyOptimistic([a, b], a.id, { status: "done" });
-    assert.equal(next[0].status, "done");
-    assert.equal(next[1], b);
-    const same = [a, b];
-    assert.equal(applyOptimistic(same, "tsk_missing", { status: "done" }), same);
+  test("two overlapping patches that both FAIL end at the original value", () => {
+    const o = new OptimisticTasks();
+    const a = task({ status: "todo" });
+    const p1 = o.begin(a, { status: "in_progress" });
+    const p2 = o.begin(p1.display, { status: "done" });
+    assert.equal(p2.display.status, "done");
+    assert.equal(o.fail(a.id, p1.seq)?.status, "done", "the newer pending patch still shows");
+    assert.equal(o.fail(a.id, p2.seq)?.status, "todo", "not the intermediate in_progress");
+    assert.equal(o.pending(a.id), 0);
   });
 
-  test("rollback restores the previous value after a failure", () => {
-    const after = applyOptimistic([a, b], a.id, { status: "in_progress" });
-    const back = rollback(after, a, { status: "in_progress" });
-    assert.equal(back[0].status, "todo");
+  test("status then deadline, both SUCCEED in order: both changes stay", () => {
+    const o = new OptimisticTasks();
+    const a = task({ status: "todo", deadline: null });
+    const p1 = o.begin(a, { status: "done" });
+    const p2 = o.begin(p1.display, { deadline: "2027-01-01" });
+    // The first answer predates the second patch: it must not drop the pending deadline.
+    const s1 = server(a, { status: "done" }, "2026-12-29T10:00:00.001Z");
+    const after1 = o.succeed(a.id, p1.seq, s1)!;
+    assert.equal(after1.status, "done");
+    assert.equal(after1.deadline, "2027-01-01");
+    const s2 = server(s1, { deadline: "2027-01-01" }, "2026-12-29T10:00:00.002Z");
+    assert.deepEqual(o.succeed(a.id, p2.seq, s2), s2);
   });
 
-  test("rollback never clobbers a newer change", () => {
-    let list = applyOptimistic([a], a.id, { status: "in_progress" }); // move 1 (will fail)
-    list = applyOptimistic(list, a.id, { status: "done" }); // move 2 (wins)
-    assert.equal(rollback(list, a, { status: "in_progress" })[0].status, "done");
-    // A refresh that replaced the task with different server data also wins.
-    const refreshed = [{ ...a, status: "blocked" as const, title: "renamed" }];
-    assert.equal(rollback(refreshed, a, { status: "in_progress" }), refreshed);
+  test("first fails, second succeeds; and first succeeds, second fails", () => {
+    const o = new OptimisticTasks();
+    const a = task({ status: "todo", priority: "low" });
+    const p1 = o.begin(a, { status: "blocked" });
+    const p2 = o.begin(p1.display, { priority: "urgent" });
+    const shown = o.fail(a.id, p1.seq)!;
+    assert.deepEqual([shown.status, shown.priority], ["todo", "urgent"]);
+    const s2 = server(a, { priority: "urgent" }, "2026-12-29T10:00:00.003Z");
+    assert.deepEqual(o.succeed(a.id, p2.seq, s2), s2);
+
+    const b = task({ status: "todo", priority: "low" });
+    const q1 = o.begin(b, { status: "in_progress" });
+    const q2 = o.begin(q1.display, { priority: "high" });
+    const sb = server(b, { status: "in_progress" }, "2026-12-29T10:00:00.004Z");
+    o.succeed(b.id, q1.seq, sb);
+    assert.deepEqual(o.fail(b.id, q2.seq), sb, "keeps the confirmed status, drops the failed priority");
   });
 
-  test("rollback touches only the patched fields", () => {
-    let list = applyOptimistic([a], a.id, { status: "done" });
-    list = applyOptimistic(list, a.id, { priority: "urgent" }); // a second, successful edit
-    const back = rollback(list, a, { status: "done" });
-    assert.equal(back[0].status, "todo");
-    assert.equal(back[0].priority, "urgent");
+  test("REVERSED response order: an older answer after a newer one is ignored", () => {
+    const o = new OptimisticTasks();
+    const a = task({ status: "todo" });
+    const p1 = o.begin(a, { status: "in_progress" });
+    const p2 = o.begin(p1.display, { status: "done" });
+    const s2 = server(a, { status: "done" }, "2026-12-29T10:00:00.006Z");
+    assert.equal(o.succeed(a.id, p2.seq, s2)?.status, "done");
+    const s1 = server(a, { status: "in_progress" }, "2026-12-29T10:00:00.005Z");
+    // p1's ledger entry is gone; a late answer for it can't move the card back.
+    assert.equal(o.succeed(a.id, p1.seq, s1), null);
   });
 
-  test("confirm adopts the server copy, unless superseded", () => {
-    const list = applyOptimistic([a], a.id, { deadline: "2027-01-01" });
-    const saved = { ...a, deadline: "2027-01-01", updatedAt: "2026-12-29T00:00:00.000Z" };
-    assert.equal(confirm(list, saved, { deadline: "2027-01-01" })[0].updatedAt, saved.updatedAt);
-    const newer = applyOptimistic(list, a.id, { deadline: "2027-02-02" });
-    assert.equal(confirm(newer, saved, { deadline: "2027-01-01" })[0].deadline, "2027-02-02");
+  test("a refresh during a pending patch replays the patch on the fresh copy", () => {
+    const o = new OptimisticTasks();
+    const a = task({ status: "todo", title: "old" });
+    o.begin(a, { status: "done" });
+    const fresh = { ...a, title: "renamed by an agent", updatedAt: "2026-12-29T11:00:00.000Z" };
+    const shown = o.overlayAll([fresh])[0];
+    assert.equal(shown.status, "done", "the pending move survives the refresh");
+    assert.equal(shown.title, "renamed by an agent", "and so does the newer server data");
+    const untouched = task();
+    assert.equal(o.overlayAll([untouched])[0], untouched);
   });
 
-  test("updaters are pure (safe to run twice, as React StrictMode does)", () => {
-    const list = [a, b];
-    const once = applyOptimistic(list, a.id, { status: "done" });
-    const twice = applyOptimistic(list, a.id, { status: "done" });
-    assert.deepEqual(once, twice);
-    assert.equal(list[0].status, "todo", "input not mutated");
-    assert.deepEqual(rollback(once, a, { status: "done" }), rollback(once, a, { status: "done" }));
+  test("assignee patches replay by value", () => {
+    const o = new OptimisticTasks();
+    const a = task();
+    const p = o.begin(a, { assignees: [{ kind: "agent", name: "codex" }] });
+    assert.deepEqual(p.display.assignees, [{ kind: "agent", name: "codex" }]);
+    assert.deepEqual(o.fail(a.id, p.seq)?.assignees, []);
   });
 
-  test("assignee patches compare by value", () => {
-    const patch = { assignees: [{ kind: "agent" as const, name: "codex" }] };
-    const list = applyOptimistic([a], a.id, patch);
-    const fresh = [{ ...list[0], assignees: [{ kind: "agent" as const, name: "codex" }] }]; // new array, same value
-    assert.equal(rollback(fresh, a, patch)[0].assignees.length, 0);
+  test("a task's PATCHes run one at a time, in submission order, even when one fails", async () => {
+    const q = new KeyedSerialQueue();
+    const log: string[] = [];
+    const job = (name: string, ms: number, fail = false) => () =>
+      new Promise<string>((res, rej) => setTimeout(() => (log.push(name), fail ? rej(new Error(name)) : res(name)), ms));
+    const r = await Promise.allSettled([q.run("t1", job("a1", 30, true)), q.run("t1", job("a2", 1)), q.run("t2", job("b1", 5)), q.run("t1", job("a3", 1))]);
+    assert.deepEqual(log, ["b1", "a1", "a2", "a3"], "t1 serialized; t2 independent");
+    assert.deepEqual(r.map((x) => x.status), ["rejected", "fulfilled", "fulfilled", "fulfilled"]);
   });
 });
 
@@ -395,7 +424,7 @@ describe("assignments grouping and reassignment", () => {
 
   test("reassign options come from the workspace; self and unassigned first", () => {
     const opts = assignOptions([t1, t2, t3, t4]);
-    assert.deepEqual(opts.map((o) => o.value), ["self", "unassigned", "agent:claude", "agent:codex", "person:Ana"]);
+    assert.deepEqual(opts.map((o) => o.value), ["self", "unassigned", "agent:claude", "agent:codex", "person:ana"]);
   });
 
   test("choices map to assignee lists (and keep the owner's own name)", () => {
@@ -425,11 +454,12 @@ describe("API query parameters (GET /tasks, GET /search)", () => {
 
   test("tasks: priority, due, today and assignee=none", () => {
     const now = new Date(2026, 11, 29, 12);
-    assert.deepEqual(parseTaskQueryExtras(p(""), now), { priority: undefined, due: undefined, today: "2026-12-29", unassigned: false });
+    assert.deepEqual(parseTaskQueryExtras(p(""), now), { priority: undefined, due: undefined, today: "2026-12-29", tz: undefined, unassigned: false });
     assert.deepEqual(parseTaskQueryExtras(p("priority=high,urgent,high&due=week&today=2027-01-02&assignee=none"), now), {
       priority: ["high", "urgent"],
       due: "week",
       today: "2027-01-02",
+      tz: undefined,
       unassigned: true,
     });
     assert.equal(parseTaskQueryExtras(p("due=all"), now).due, undefined);

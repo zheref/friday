@@ -76,7 +76,7 @@ skills/friday/SKILL.md      teaches local agents to use Friday
 
 Filters (text, status, priority, assignee type, deadline bucket) live in the URL (`?q=&status=&priority=&who=&due=&done=1`), so a filtered view can be bookmarked or shared. Task bodies, notes, decisions and project overviews use a Write / Split / Preview Markdown editor.
 
-API additions: `GET /api/v1/search?q=…[&types=task,note,…][&projectId=][&limit=]`. `GET /api/v1/tasks` also accepts `priority=high,urgent`, `due=overdue|today|week|none` (with an optional `today=YYYY-MM-DD` for the caller's own calendar day) and `assignee=none`.
+API additions: `GET /api/v1/search?q=…[&types=task,note,…][&projectId=][&limit=]`. `GET /api/v1/tasks` also accepts `priority=high,urgent`, `due=overdue|today|week|none` (with optional `today=YYYY-MM-DD` and `tz=<IANA zone>` for the caller's own calendar day; a datetime deadline falls on its day in that zone, a date-only one never shifts) and `assignee=none`.
 
 ## Keyboard
 

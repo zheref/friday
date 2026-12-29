@@ -54,15 +54,23 @@ export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignee
 }
 
 // ---- quick reassignment ---------------------------------------------------------------
+//
+// Assignee names match case-insensitively (storage and grouping both treat "claude" and "Claude"
+// as one agent), so the picker's VALUES use one canonical identity — kind + lower-cased name —
+// and the original spelling is only for display. currentChoice() and the options always agree.
 
-/** A reassign choice, encoded for a <select>: "unassigned" | "self" | "agent:claude" | "person:Ana". */
+/** A reassign choice, encoded for a <select>: "unassigned" | "self" | "agent:claude" | "person:ana". */
 export type AssignChoice = string;
 
 export interface AssignOption {
   value: AssignChoice;
   kind: AssigneeKind | "unassigned";
+  /** Display spelling (the first one seen). */
   name: string;
 }
+
+/** The canonical picker value for an assignee. */
+export const choiceFor = (a: Assignee): AssignChoice => (a.kind === "self" ? "self" : `${a.kind}:${a.name.trim().toLowerCase()}`);
 
 /** Every assignee already used in the workspace, for the reassign picker (owner and "unassigned" first). */
 export function assignOptions(tasks: Pick<Task, "assignees">[]): AssignOption[] {
@@ -70,8 +78,8 @@ export function assignOptions(tasks: Pick<Task, "assignees">[]): AssignOption[] 
   for (const t of tasks) {
     for (const a of t.assignees) {
       if (a.kind === "self") continue;
-      const key = `${a.kind}:${a.name.toLowerCase()}`;
-      if (!seen.has(key)) seen.set(key, { value: `${a.kind}:${a.name}`, kind: a.kind, name: a.name });
+      const value = choiceFor(a);
+      if (!seen.has(value)) seen.set(value, { value, kind: a.kind, name: a.name });
     }
   }
   const rest = [...seen.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
@@ -82,22 +90,25 @@ export function assignOptions(tasks: Pick<Task, "assignees">[]): AssignOption[] 
 export function currentChoice(task: Pick<Task, "assignees">): AssignChoice {
   if (!task.assignees.length) return "unassigned";
   if (task.assignees.length > 1) return "";
-  const [a] = task.assignees;
-  return a.kind === "self" ? "self" : `${a.kind}:${a.name}`;
+  return choiceFor(task.assignees[0]);
 }
 
 /**
- * The new assignee list for a choice. "self" keeps the owner's existing self-name if the task
- * had one (so "Sergio" doesn't become "me"). Returns null for an unknown/invalid choice.
+ * The new assignee list for a choice. Spelling: the task's own (if it already has that
+ * assignee), else the picker's display name, else the name in the choice. "self" keeps the
+ * owner's existing self-name (so "Sergio" doesn't become "me"). Null for an invalid choice.
  */
-export function assigneesForChoice(choice: AssignChoice, task: Pick<Task, "assignees">): Assignee[] | null {
+export function assigneesForChoice(choice: AssignChoice, task: Pick<Task, "assignees">, options: AssignOption[] = []): Assignee[] | null {
   if (choice === "unassigned") return [];
   if (choice === "self") return [{ kind: "self", name: task.assignees.find((a) => a.kind === "self")?.name ?? "me" }];
   const i = choice.indexOf(":");
   if (i <= 0) return null;
   const kind = choice.slice(0, i);
-  const name = choice.slice(i + 1).trim();
-  if ((kind !== "agent" && kind !== "person") || !name || name.length > 120) return null;
+  const raw = choice.slice(i + 1).trim();
+  if ((kind !== "agent" && kind !== "person") || !raw || raw.length > 120) return null;
+  const canonical = `${kind}:${raw.toLowerCase()}`;
+  const name =
+    task.assignees.find((a) => choiceFor(a) === canonical)?.name ?? options.find((o) => o.value === canonical)?.name ?? raw;
   return [{ kind, name }];
 }
 
