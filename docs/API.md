@@ -62,10 +62,11 @@ get 403. Clients that send no `Origin`, such as the CLI and curl, pass.
 <a id="privacy-denylist"></a>**Privacy denylist (optional).** Names that must never be stored
 here (employers, clients, people) can be listed in a file on the server:
 `~/.config/friday/denylist.txt`, or the path in `FRIDAY_DENYLIST_FILE`. One term per line; blank
-lines and lines starting with `#` are ignored. Every write is then checked, ignoring case: all text
-in JSON bodies (including restored backups), attachment filenames, and what Friday derives from them
-(a codename made from a name, or the `me` that `self` stands for), but not file contents. A match is refused with 422 and nothing is
-stored:
+lines and lines starting with `#` are ignored. Every write is then checked: all text in JSON bodies
+(including restored backups), attachment filenames, and what Friday derives from them (a codename
+made from a name, or the `me` that `self` stands for), but not file contents. Case is ignored in any
+script (`Straße` also matches `STRASSE`), and so are invisible characters. A match is refused with 422
+and nothing is stored:
 
 ```json
 { "error": { "message": "Request blocked by privacy denylist: use project codenames instead of protected names." } }

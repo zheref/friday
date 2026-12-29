@@ -26,10 +26,29 @@ export function denylistPath(env: Record<string, string | undefined> = process.e
 }
 
 /**
- * The form both sides are compared in. Control characters go first: the validators strip them
- * before storing, so "Ac\u0000me" would otherwise pass here and be stored as "Acme".
+ * One non-ASCII character, case-folded on its own: lowercasing a whole text depends on context
+ * (a final Σ becomes ς, not σ) and leaves ß unlike SS. Through upper case and back, every case
+ * variant of a character meets in one form (ẞ, ß → ss; Σ, σ, ς → σ).
  */
-const normalize = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").normalize("NFKC").toLowerCase();
+const foldChar = (c: string) => Array.from(c.toLowerCase().toUpperCase(), (x) => x.toLowerCase()).join("");
+
+/**
+ * The form both sides are compared in, close to Unicode's NFKC_Casefold. Control characters go
+ * first: the validators strip them before storing, so "Ac\u0000me" would otherwise pass here and be
+ * stored as "Acme". Invisible characters (zero-width space, soft hyphen) hide nothing either, and
+ * the dotted İ matches a plain i.
+ */
+const normalize = (s: string) => {
+  const text = s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+  if (/^[\u0000-\u007f]*$/.test(text)) return text.toLowerCase();
+  return text
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .normalize("NFKC")
+    .replace(/[^\u0000-\u007f]/gu, foldChar)
+    .toLowerCase()
+    .replace(/i\u0307/g, "i")
+    .normalize("NFKC");
+};
 
 export function parseDenylist(text: string): string[] {
   const terms = text
@@ -46,10 +65,15 @@ let cached: { file: string; stamp: string; terms: string[] } | null = null;
 
 function loadTerms(): string[] {
   const file = denylistPath();
+  let fd: number | undefined;
   try {
-    const st = fs.statSync(file);
-    const stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
-    if (cached?.file !== file || cached.stamp !== stamp) cached = { file, stamp, terms: parseDenylist(fs.readFileSync(file, "utf8")) };
+    // Opened every time, so a file that has become unreadable is noticed even when its terms are
+    // cached. The change time covers what the others miss: an edit that keeps the size and restores
+    // the modification time.
+    fd = fs.openSync(file, "r");
+    const st = fs.fstatSync(fd, { bigint: true });
+    const stamp = [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs, st.mode].join(":");
+    if (cached?.file !== file || cached.stamp !== stamp) cached = { file, stamp, terms: parseDenylist(fs.readFileSync(fd, "utf8")) };
     return cached.terms;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
@@ -57,6 +81,8 @@ function loadTerms(): string[] {
     // It exists but can't be read: whoever wrote it expects protection, so don't go on without.
     console.error(`[friday] the privacy denylist can't be read (${code ?? "error"}); refusing writes`);
     throw new HttpError(503, "The privacy denylist can't be read on the server; writes are refused until it is fixed");
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 

@@ -42,8 +42,8 @@ M6 also went beyond the backlog:
 | M5 | 0 | 5 | 0 | 5 |
 | M6 | 0 | 3 | 0 | 3 |
 | Post-v1: app icon | 0 | 1 | 0 | 1 |
-| M7 | 0 | 11 | 2 | 13 |
-| **Total** | **1** | **37** | **10** | **48** |
+| M7 | 0 | 13 | 2 | 15 |
+| **Total** | **1** | **39** | **10** | **50** |
 
 The one open P1 is the M3 convergence edge case: an older data directory copied over a newer one
 on disk, while a tab is open. It needs manual file surgery to trigger, and it stays tracked by its
@@ -199,3 +199,10 @@ Codex Pass 3 on `6c81f4d` found **1 P1** (assignee shorthand expanded after the 
 - [ ] **[P2] Apply backup collection limits before traversing the denylist** (`src/app/api/v1/backup/route.ts:72-73`) — A restore scans the whole document against the denylist before `validateBackup()` enforces the row limits. Check the collection sizes first.
 - [ ] **[P2] Protect existing files when downloading corporate attachments** (`skills/friday-corporate/SKILL.md:227`) — The attachment example still writes straight to its target. Use `curl -fsS` into a temporary file and `mv`, as the backup example does.
 - [ ] **[P3] Preserve the next history entry's selected kind** (`src/components/TaskHistory.tsx:89-93`) — A successful add resets the kind picker, including a kind chosen while the request was pending. Reset it only if it is still the submitted one.
+
+## M7 Convergence Backlog (Codex Pass 5)
+
+Codex Pass 5 on `420bca2` found **2 P1** (denylist cache, Unicode case folding), both fixed with regression tests in `test/m7-review-5.test.ts`, and two new P2s. Its other findings were already logged above.
+
+- [ ] **[P2] Require absolute ticket URLs with an explicit authority** (`src/lib/tickets.ts:29-33`) — `new URL(v)` accepts values such as `https:tracker.example/browse/ABC-1`, stored and rendered unchanged, which the browser resolves relative to Friday's own origin. Require an explicit `http://` or `https://` authority, or persist the canonical URL, for ticket creation and backup restoration.
+- [ ] **[P2] Propagate failed corporate backup downloads** (`skills/friday-corporate/SKILL.md:248-249`) — The backup command's final cleanup `|| rm -f "$tmp"` returns success whenever cleanup succeeds, so a failed download can look successful. Preserve a nonzero exit status after cleanup.
