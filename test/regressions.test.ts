@@ -710,3 +710,135 @@ describe("pass 4 P2: stored timestamps are canonical (fixed-width milliseconds)"
     assert.ok("2026-01-01T00:00:00.000Z" < "2026-01-01T00:00:00.500Z");
   });
 });
+
+describe("pass 5 P1: cached workspace data can't survive gate activation", () => {
+  type FakeRes = { ok: boolean; status: number; type: string; headers: Headers; clone(): FakeRes; body: string };
+  const res = (status: number, headers: Record<string, string> = {}, body = "{}"): FakeRes => {
+    const r: FakeRes = { ok: status >= 200 && status < 300, status, type: "basic", headers: new Headers(headers), body, clone: () => r };
+    return r;
+  };
+  const offline = () => Promise.reject(new TypeError("Failed to fetch"));
+  const gatedRes = () => res(401, { "x-friday-auth": "required" });
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  }
+  // The pass-3/4 harness lives in another describe; load the same real sw.js the same way.
+  async function sw(opts: { failDelete?: boolean } = {}) {
+    const stores = new Map<string, { url: string; res: FakeRes }[]>();
+    const state = { failDelete: !!opts.failDelete, deletes: 0 };
+    const listFor = (name: string) => {
+      if (!stores.has(name)) stores.set(name, []);
+      return stores.get(name)!;
+    };
+    const caches = {
+      open: async (name: string) => {
+        const list = listFor(name);
+        return {
+          put: async (req: { url: string }, r: FakeRes) => void list.push({ url: req.url, res: r }),
+          delete: async (req: { url: string }) => {
+            const i = list.findIndex((e) => e.url === req.url);
+            if (i >= 0) list.splice(i, 1);
+            return i >= 0;
+          },
+          match: async (req: { url: string }) => list.find((e) => e.url === req.url)?.res,
+        };
+      },
+      delete: async (name: string) => {
+        state.deletes++;
+        if (state.failDelete) throw new Error("storage unavailable");
+        return stores.delete(name);
+      },
+      keys: async () => [...stores.keys()],
+      match: async () => undefined,
+    };
+    let next: () => FakeRes | Promise<FakeRes> = () => res(200);
+    const listeners: Record<string, (e: unknown) => void> = {};
+    const self = { location: { origin: "http://127.0.0.1:3000" }, addEventListener: (t: string, f: (e: unknown) => void) => (listeners[t] = f) };
+    const vm = await import("node:vm");
+    const ctx = vm.createContext({ self, caches, fetch: async () => next(), URL, Headers, Response, JSON, Promise });
+    vm.runInContext(fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8"), ctx);
+    const api = vm.runInContext("API_CACHE", ctx) as string;
+    const get = (p: string, { method = "GET", mode = "cors" } = {}) => {
+      let pending: Promise<FakeRes> | undefined;
+      listeners.fetch({ request: { method, url: `http://127.0.0.1:3000${p}`, mode }, respondWith: (pr: Promise<FakeRes>) => (pending = pr) });
+      return pending!;
+    };
+    return {
+      state,
+      get,
+      respond: (f: () => FakeRes | Promise<FakeRes>) => (next = f),
+      prime: (p: string) => listFor(api).push({ url: `http://127.0.0.1:3000${p}`, res: res(200, {}, `stale ${p}`) }),
+      cached: () => stores.get(api)?.length ?? 0,
+    };
+  }
+
+  test("1: a rejected caches.delete() still blocks offline replay (503), and the purge is retried", async () => {
+    const h = await sw({ failDelete: true });
+    h.prime("/api/v1/projects/prj_a/context");
+    h.respond(gatedRes);
+    assert.equal((await h.get("/api/v1/projects")).status, 401);
+    assert.equal(h.cached(), 1, "delete failed: the stale entry is still on disk");
+    h.respond(offline);
+    const r = await h.get("/api/v1/projects/prj_a/context");
+    assert.equal(r.status, 503, "stale workspace data is never replayed");
+    assert.notEqual(r.body, "stale /api/v1/projects/prj_a/context");
+    // Storage recovers: the next API request retries the purge.
+    h.state.failDelete = false;
+    const before = h.state.deletes;
+    await h.get("/api/v1/projects/prj_a/context");
+    assert.ok(h.state.deletes > before, "purge retried");
+    assert.equal(h.cached(), 0);
+    assert.equal((await h.get("/api/v1/projects/prj_a/context")).status, 503);
+  });
+
+  test("2: an ungated read that completes after the purge does not repopulate the cache", async () => {
+    const h = await sw();
+    h.prime("/api/v1/projects/prj_a/context");
+    const slow = deferred<FakeRes>();
+    h.respond(() => slow.promise);
+    const inflight = h.get("/api/v1/projects/prj_a/context"); // started while still open
+    h.respond(gatedRes);
+    assert.equal((await h.get("/api/v1/projects")).status, 401); // gate seen → purge succeeds
+    assert.equal(h.cached(), 0);
+    slow.resolve(res(200, {}, "fresh but pre-gate")); // the old read lands afterwards
+    assert.equal((await inflight).status, 200, "the user still gets their live response");
+    assert.equal(h.cached(), 0, "but it is not cached");
+    h.respond(offline);
+    assert.equal((await h.get("/api/v1/projects/prj_a/context")).status, 503);
+  });
+
+  test("a gate seen while a cache.put is in flight takes the entry back out", async () => {
+    const h = await sw();
+    const slow = deferred<FakeRes>();
+    h.respond(() => slow.promise);
+    const a = h.get("/api/v1/projects");
+    h.respond(gatedRes);
+    const b = h.get("/api/v1/tasks"); // gate lands while a is still pending
+    slow.resolve(res(200, {}, "open data"));
+    await Promise.all([a, b]);
+    assert.equal(h.cached(), 0);
+  });
+
+  test("while the gate is active, offline reads are 503 even with nothing to purge", async () => {
+    const h = await sw();
+    h.respond(gatedRes);
+    await h.get("/api/v1/auth/session");
+    h.respond(offline);
+    assert.equal((await h.get("/api/v1/projects")).status, 503);
+  });
+
+  test("a server that becomes open again resumes offline caching", async () => {
+    const h = await sw();
+    h.respond(gatedRes);
+    await h.get("/api/v1/projects");
+    h.respond(() => res(200, {}, "open again"));
+    await h.get("/api/v1/projects"); // started after the gate → clears gateActive
+    assert.equal(h.cached(), 1);
+    h.respond(offline);
+    const r = await h.get("/api/v1/projects");
+    assert.equal(r.status, 200);
+    assert.equal(r.body, "open again");
+  });
+});

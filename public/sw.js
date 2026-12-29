@@ -44,7 +44,52 @@ async function quietly(fn) {
   }
 }
 
-const purgeApiCache = () => quietly(() => caches.delete(API_CACHE));
+// ---- gate state -------------------------------------------------------------------
+//
+// epoch         bumps every time the gate is seen. A response may be cached only if no gate was
+//               seen while it was in flight (a read that started before the gate must not
+//               repopulate the cache after the purge).
+// purgePending  the API cache may still hold data from before the gate: caches.delete() has not
+//               succeeded yet. Retried on every /api/* request until it does.
+// gateActive    the server is gated: set on any gated response, cleared only by an ungated
+//               response to a request that STARTED after the latest gate sighting.
+// While purgePending or gateActive, offline API reads are 503 — the cache is never consulted.
+
+let epoch = 0;
+let purgePending = false;
+let gateActive = false;
+
+const replayBlocked = () => purgePending || gateActive;
+
+async function tryPurge() {
+  try {
+    await caches.delete(API_CACHE);
+    purgePending = false;
+  } catch {
+    purgePending = true; // keep blocking replay; retry on the next API request
+  }
+}
+
+/** The gate was seen (or the page asked to forget cached reads). */
+async function onGate({ active = true } = {}) {
+  epoch++;
+  purgePending = true;
+  if (active) gateActive = true;
+  await tryPurge();
+}
+
+/** Record what a response says about the gate. Returns true if it may be cached. */
+async function noteResponse(res, startEpoch) {
+  if (gated(res)) {
+    await onGate();
+    return false;
+  }
+  if (startEpoch !== epoch) return false; // a gate was seen while this was in flight
+  gateActive = false; // the server answered openly to a request made after the last gate
+  return !purgePending;
+}
+
+const purgeApiCache = () => onGate({ active: false });
 
 const offlineApi = () =>
   new Response(JSON.stringify({ error: { message: "Offline and not cached", offline: true } }), {
@@ -54,29 +99,39 @@ const offlineApi = () =>
 
 /** Uncached /api/* traffic (writes, auth, navigations, downloads): pass through, but watch for the gate. */
 async function observeApi(request) {
+  if (purgePending) await tryPurge();
+  const startEpoch = epoch;
   const res = await fetch(request);
-  if (gated(res)) await purgeApiCache();
+  await noteResponse(res, startEpoch);
   return res;
 }
 
 /** Cacheable API reads: network first; the last good copy only when offline. */
 async function apiNetworkFirst(request) {
+  if (purgePending) await tryPurge();
+  const startEpoch = epoch;
   let res;
   try {
     res = await fetch(request);
   } catch {
+    if (replayBlocked()) return offlineApi(); // never replay data cached before the gate
     let hit;
     await quietly(async () => (hit = await (await caches.open(API_CACHE)).match(request)));
     return hit || offlineApi();
   }
-  if (gated(res)) {
-    await purgeApiCache();
-  } else {
-    const copy = storable(res) ? res.clone() : null;
+  const mayCache = await noteResponse(res, startEpoch);
+  if (!gated(res)) {
+    const copy = mayCache && storable(res) ? res.clone() : null;
     await quietly(async () => {
+      if (!copy) {
+        if (!replayBlocked()) await (await caches.open(API_CACHE)).delete(request);
+        return;
+      }
       const cache = await caches.open(API_CACHE);
-      if (copy) await cache.put(request, copy);
-      else await cache.delete(request);
+      if (epoch !== startEpoch || replayBlocked()) return; // gate seen while opening
+      await cache.put(request, copy);
+      // A gate seen during the put: its purge may have run first — take the entry back out.
+      if (epoch !== startEpoch) await cache.delete(request);
     });
   }
   return res;
