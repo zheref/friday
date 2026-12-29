@@ -25,6 +25,36 @@ export function slugifyCodename(name: string): string {
   return slug || "project";
 }
 
+/** Bases that say nothing about the project, for names that must not show in the codename. */
+const NEUTRAL = ["project", "workspace", "item", "p"];
+
+/**
+ * deriveCodename() for where refusing isn't possible (the migration): never one that `denied`
+ * matches, whether through the name as written, its slug, or a collision suffix.
+ */
+export function deriveAllowedCodename(name: string, taken: ReadonlySet<string>, denied: (text: string) => boolean): string {
+  const bases = denied(name) ? NEUTRAL : [slugifyCodename(name), ...NEUTRAL];
+  for (const base of bases) {
+    if (denied(base)) continue; // so is every suffixed form
+    // Past `taken.size` suffixes only the denylist can still say no: give up on this base then.
+    let tries = taken.size + 100;
+    try {
+      return deriveCodename(base, (c) => {
+        if (tries-- < 0) throw EXHAUSTED;
+        return taken.has(c) || denied(c);
+      });
+    } catch (err) {
+      if (err !== EXHAUSTED) throw err;
+    }
+  }
+  // The list denies even those: random letters name nobody, so the last try is taken as it is.
+  for (let i = 0; ; i++) {
+    const random = Array.from({ length: 12 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+    if (!taken.has(random) && (i >= 100 || !denied(random))) return random;
+  }
+}
+const EXHAUSTED = Symbol("exhausted");
+
 /** The name's codename, or the first free one of `-2`, `-3`, … when it is taken. */
 export function deriveCodename(name: string, taken: (codename: string) => boolean): string {
   const base = slugifyCodename(name);

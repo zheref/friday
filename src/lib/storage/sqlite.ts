@@ -6,8 +6,8 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
-import { CODENAME_RULE, deriveCodename, isCodename, slugifyCodename } from "../codename";
-import { assertAllowedByDenylist, eventPrivacy, holdsProtectedName, PROTECTED_NAME } from "../denylist";
+import { CODENAME_RULE, deriveAllowedCodename, deriveCodename, isCodename } from "../codename";
+import { assertAllowedByDenylist, denylistTest, eventPrivacy, holdsProtectedName, PROTECTED_NAME } from "../denylist";
 import { describeTaskChanges, ticketEvent } from "../history";
 import { isSafeFilename, toSafeFilename } from "../limits";
 import { SYMMETRIC_LINK_KINDS } from "../links";
@@ -160,11 +160,17 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
     if (!columns.some((c) => c.name === "codename")) db.exec("ALTER TABLE projects ADD COLUMN codename TEXT");
     // Oldest project first, so the same database always gets the same codenames.
     const taken = new Set((db.prepare("SELECT codename FROM projects WHERE codename IS NOT NULL").all() as { codename: string }[]).map((r) => r.codename));
-    // A name on the privacy denylist gives a neutral codename: startup can't refuse one.
-    const { redact } = eventPrivacy();
+    // Startup can't refuse a name on the privacy denylist, so it gets a neutral codename. If the
+    // list can't be read, any name might be on it: every project gets one.
+    let denied: ((text: string) => boolean) | null = null;
+    try {
+      denied = denylistTest();
+    } catch {
+      /* already logged */
+    }
     const set = db.prepare("UPDATE projects SET codename = $codename WHERE id = $id");
     for (const p of db.prepare("SELECT id, name FROM projects WHERE codename IS NULL ORDER BY created_at, id").all() as { id: string; name: string }[]) {
-      const codename = deriveCodename(redact(slugifyCodename(p.name)) === PROTECTED_NAME ? "project" : p.name, (c) => taken.has(c));
+      const codename = denied ? deriveAllowedCodename(p.name, taken, denied) : deriveCodename("project", (c) => taken.has(c));
       taken.add(codename);
       set.run({ id: p.id, codename });
     }

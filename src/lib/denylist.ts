@@ -61,7 +61,7 @@ function loadTerms(): string[] {
 }
 
 /** Whether one text holds a protected name, by the list as it is now. Throws 503 when it can't be read. */
-function denylistTest(): (text: string) => boolean {
+export function denylistTest(): (text: string) => boolean {
   const terms = loadTerms();
   return (s) => {
     const n = terms.length ? normalize(s) : "";

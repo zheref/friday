@@ -383,45 +383,60 @@ export const ROUTE_COVERAGE = {
   "GET /search": "search",
 };
 
-const enc = encodeURIComponent;
+/**
+ * An id that goes into a request path. Checked, not just encoded: "." and ".." survive encoding,
+ * and fetch resolves them, so `tickets remove <taskId> ..` would DELETE the task itself.
+ */
+function idArg(v, prefix, what = "<id>") {
+  need(v, what);
+  if (!new RegExp(`^${prefix}_[A-Za-z0-9_-]{4,64}$`).test(v)) die(`${what} must look like ${prefix}_xxxxxxxx, got "${v}"`);
+  return v;
+}
+
+/** A project in a request path: its id or its codename (same rules as src/lib/codename.ts). */
+function projectRef(v) {
+  need(v, "<id>");
+  if (!/^(?:prj_[A-Za-z0-9_-]{4,64}|[a-z0-9][a-z0-9-]{0,62})$/.test(v)) die(`<id> must be a project id like prj_xxxxxxxx or a codename, got "${v}"`);
+  return v;
+}
 
 const tickets = {
-  list: async ({ pos }) => print(await request("GET", `/tasks/${enc(need(pos[0], "<taskId>"))}/tickets`)),
+  list: async ({ pos }) => print(await request("GET", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/tickets`)),
   add: async ({ pos, flags }) => {
-    const task = need(pos[0], "<taskId>");
+    const task = idArg(pos[0], "tsk", "<taskId>");
     const explicit = flags.provider !== undefined || flags.key !== undefined;
     if (!explicit && !flags["json-body"]) need(pos[1], "<reference> (ABC-123, owner/repo#45 or a ticket URL)");
-    print(await request("POST", `/tasks/${enc(task)}/tickets`, {
+    print(await request("POST", `/tasks/${task}/tickets`, {
       json: jsonBody(flags, { input: pos[1], provider: flags.provider, key: flags.key, url: flags["ticket-url"], title: flags.title }),
     }));
   },
   remove: async ({ pos }) =>
-    print(await request("DELETE", `/tasks/${enc(need(pos[0], "<taskId>"))}/tickets/${enc(need(pos[1], "<ticketId>"))}`)),
+    print(await request("DELETE", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/tickets/${idArg(pos[1], "tkt", "<ticketId>")}`)),
 };
 
 async function addHistory({ pos, flags }) {
-  const task = need(pos[0], "<taskId>");
+  const task = idArg(pos[0], "tsk", "<taskId>");
   const body = pos[1] ?? readBody(flags);
   if (!flags["json-body"]) need(body, `the text: "…", --body or --body-file`);
-  print(await request("POST", `/tasks/${enc(task)}/history`, { json: jsonBody(flags, { kind: flags.kind, body }) }));
+  print(await request("POST", `/tasks/${task}/history`, { json: jsonBody(flags, { kind: flags.kind, body }) }));
 }
 
 const history = {
   list: async ({ pos, flags }) =>
-    print(await request("GET", `/tasks/${enc(need(pos[0], "<taskId>"))}/history${qs({
+    print(await request("GET", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/history${qs({
       kind: flags.kind,
       limit: flags.limit,
       includeDeleted: flags["include-deleted"] === true ? 1 : undefined,
     })}`)),
   add: addHistory,
   edit: async ({ pos, flags }) => {
-    const p = `/tasks/${enc(need(pos[0], "<taskId>"))}/history/${enc(need(pos[1], "<entryId>"))}`;
+    const p = `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/history/${idArg(pos[1], "hst", "<entryId>")}`;
     const change = jsonBody(flags, { kind: flags.kind, body: pos[2] ?? readBody(flags) });
     if (!Object.keys(change).length) die(`nothing to change: pass the new "text" and/or --kind`);
     print(await request("PATCH", p, { json: change }));
   },
   delete: async ({ pos }) =>
-    print(await request("DELETE", `/tasks/${enc(need(pos[0], "<taskId>"))}/history/${enc(need(pos[1], "<entryId>"))}`)),
+    print(await request("DELETE", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/history/${idArg(pos[1], "hst", "<entryId>")}`)),
 };
 
 const commands = {
@@ -487,17 +502,17 @@ const commands = {
 
   projects: {
     list: async ({ flags }) => print(await request("GET", `/projects${qs({ status: flags.status })}`)),
-    get: async ({ pos, flags }) => print(await request("GET", `/projects/${need(pos[0], "<id>")}${flags.context ? "?include=context" : ""}`)),
+    get: async ({ pos, flags }) => print(await request("GET", `/projects/${projectRef(pos[0])}${flags.context ? "?include=context" : ""}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/projects", {
         json: jsonBody(flags, { name: need(flags.name, "--name"), codename: flags.codename, description: flags.description, status: flags.status, metadata: meta(flags) }),
       })),
     update: async ({ pos, flags }) =>
-      print(await request("PATCH", `/projects/${need(pos[0], "<id>")}`, {
+      print(await request("PATCH", `/projects/${projectRef(pos[0])}`, {
         json: jsonBody(flags, { name: flags.name, codename: flags.codename, description: flags.description, status: flags.status, metadata: meta(flags) }),
       })),
-    delete: async ({ pos }) => print(await request("DELETE", `/projects/${need(pos[0], "<id>")}`)),
-    export: async ({ pos, flags }) => exportMarkdown(`/projects/${need(pos[0], "<id>")}/export`, flags),
+    delete: async ({ pos }) => print(await request("DELETE", `/projects/${projectRef(pos[0])}`)),
+    export: async ({ pos, flags }) => exportMarkdown(`/projects/${projectRef(pos[0])}/export`, flags),
   },
 
   tasks: {
@@ -517,7 +532,7 @@ const commands = {
           })}`,
         ),
       ),
-    get: async ({ pos }) => print(await request("GET", `/tasks/${need(pos[0], "<id>")}`)),
+    get: async ({ pos }) => print(await request("GET", `/tasks/${idArg(pos[0], "tsk")}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/tasks", {
         json: jsonBody(flags, {
@@ -531,7 +546,7 @@ const commands = {
         }),
       })),
     update: async ({ pos, flags }) =>
-      print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, {
+      print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, {
         json: jsonBody(flags, {
           projectId: flags.project,
           title: flags.title,
@@ -542,11 +557,11 @@ const commands = {
           assignees: assignees(flags),
         }),
       })),
-    done: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "done" } })),
-    start: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "in_progress" } })),
-    block: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "blocked" } })),
-    delete: async ({ pos }) => print(await request("DELETE", `/tasks/${need(pos[0], "<id>")}`)),
-    export: async ({ pos, flags }) => exportMarkdown(`/tasks/${need(pos[0], "<id>")}/export`, flags),
+    done: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "done" } })),
+    start: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "in_progress" } })),
+    block: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "blocked" } })),
+    delete: async ({ pos }) => print(await request("DELETE", `/tasks/${idArg(pos[0], "tsk")}`)),
+    export: async ({ pos, flags }) => exportMarkdown(`/tasks/${idArg(pos[0], "tsk")}/export`, flags),
     ticket: tickets,
     history,
     comment: addHistory,
@@ -556,19 +571,19 @@ const commands = {
 
   notes: {
     list: async ({ flags }) => print(await request("GET", `/notes${qs({ projectId: flags.project })}`)),
-    get: async ({ pos }) => print(await request("GET", `/notes/${need(pos[0], "<id>")}`)),
+    get: async ({ pos }) => print(await request("GET", `/notes/${idArg(pos[0], "note")}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/notes", {
         json: jsonBody(flags, { projectId: need(flags.project, "--project"), title: need(flags.title, "--title"), body: readBody(flags) }),
       })),
     update: async ({ pos, flags }) =>
-      print(await request("PATCH", `/notes/${need(pos[0], "<id>")}`, { json: jsonBody(flags, { title: flags.title, body: readBody(flags) }) })),
-    delete: async ({ pos }) => print(await request("DELETE", `/notes/${need(pos[0], "<id>")}`)),
+      print(await request("PATCH", `/notes/${idArg(pos[0], "note")}`, { json: jsonBody(flags, { title: flags.title, body: readBody(flags) }) })),
+    delete: async ({ pos }) => print(await request("DELETE", `/notes/${idArg(pos[0], "note")}`)),
   },
 
   decisions: {
     list: async ({ flags }) => print(await request("GET", `/decisions${qs({ projectId: flags.project })}`)),
-    get: async ({ pos }) => print(await request("GET", `/decisions/${need(pos[0], "<id>")}`)),
+    get: async ({ pos }) => print(await request("GET", `/decisions/${idArg(pos[0], "dec")}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/decisions", {
         json: jsonBody(flags, {
@@ -581,28 +596,28 @@ const commands = {
         }),
       })),
     update: async ({ pos, flags }) =>
-      print(await request("PATCH", `/decisions/${need(pos[0], "<id>")}`, {
+      print(await request("PATCH", `/decisions/${idArg(pos[0], "dec")}`, {
         json: jsonBody(flags, { title: flags.title, status: flags.status, context: flags.context, decision: flags.decision, consequences: flags.consequences }),
       })),
-    delete: async ({ pos }) => print(await request("DELETE", `/decisions/${need(pos[0], "<id>")}`)),
+    delete: async ({ pos }) => print(await request("DELETE", `/decisions/${idArg(pos[0], "dec")}`)),
   },
 
   links: {
     list: async ({ flags }) => print(await request("GET", `/links${qs({ projectId: flags.project })}`)),
-    get: async ({ pos }) => print(await request("GET", `/links/${need(pos[0], "<id>")}`)),
+    get: async ({ pos }) => print(await request("GET", `/links/${idArg(pos[0], "lnk")}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/links", {
         json: jsonBody(flags, { fromProjectId: need(flags.from, "--from"), toProjectId: need(flags.to, "--to"), kind: flags.kind, note: flags.note }),
       })),
-    delete: async ({ pos }) => print(await request("DELETE", `/links/${need(pos[0], "<id>")}`)),
+    delete: async ({ pos }) => print(await request("DELETE", `/links/${idArg(pos[0], "lnk")}`)),
   },
 
   attachments: {
     list: async ({ flags }) => print(await request("GET", `/attachments${qs({ projectId: flags.project, taskId: flags.task })}`)),
-    get: async ({ pos }) => print(await request("GET", `/attachments/${need(pos[0], "<id>")}`)),
+    get: async ({ pos }) => print(await request("GET", `/attachments/${idArg(pos[0], "att")}`)),
     limits: async () => print(await request("GET", "/attachments/limits")),
     preview: async ({ pos }) => {
-      const res = await request("GET", `/attachments/${need(pos[0], "<id>")}/content?preview=text`, { raw: true });
+      const res = await request("GET", `/attachments/${idArg(pos[0], "att")}/content?preview=text`, { raw: true });
       const text = await res.text();
       const truncated = res.headers.get("x-friday-truncated") === "1";
       const total = Number(res.headers.get("x-friday-total-bytes") ?? 0);
@@ -620,7 +635,7 @@ const commands = {
       print(await request("POST", "/attachments", { form }));
     },
     download: async ({ pos, flags }) => {
-      const id = need(pos[0], "<id>");
+      const id = idArg(pos[0], "att");
       const meta = await request("GET", `/attachments/${id}`);
       const res = await request("GET", `/attachments/${id}/content?download`, { raw: true });
       const out = flags.out || path.join(process.cwd(), safeDownloadName(meta.filename));
@@ -628,7 +643,7 @@ const commands = {
       if (JSON_OUT) print({ ...meta, path: out });
       else process.stderr.write(`wrote ${out} (${meta.size} bytes)\n`);
     },
-    delete: async ({ pos }) => print(await request("DELETE", `/attachments/${need(pos[0], "<id>")}`)),
+    delete: async ({ pos }) => print(await request("DELETE", `/attachments/${idArg(pos[0], "att")}`)),
   },
 };
 
