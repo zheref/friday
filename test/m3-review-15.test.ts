@@ -48,3 +48,6 @@ describe("pass 15 · P1 2: a stale task edit is refused before any optimistic st
     assert.equal(store.confirmedCopy(restored).title, "old", "the old copy would win over the restored one");
   });
 });
+
+// Deferred (docs/BACKLOG.md, "M3 Convergence Backlog (Codex Pass 16)").
+test.todo("rejects writes when disk-restored data directory has a lower workspace epoch than an open tab");
