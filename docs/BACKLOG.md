@@ -89,3 +89,21 @@ Non-blocking findings from the third Codex review of M5 (line numbers as of `b92
 
 - [ ] **[P2]** `src/lib/restore-guard.ts:25-27` — Require a non-null counted epoch before authorizing a destructive replace. Today two `null`s compare equal. If a proxy strips `x-friday-epoch`, a replace is authorized with no epoch to bind it to, and the server-side stale check never runs.
 - [ ] **[P2]** `public/sw.js:33-40` — When precaching fails during a service-worker upgrade, keep the previous worker's navigation caches. Today it calls `skipWaiting()` unconditionally: a partly-precached new worker takes over, and activate then drops the old caches, which can leave no offline shell.
+
+## M5 Convergence Backlog (Codex Pass 4)
+
+Codex Pass 4 on `2eab86e` (`gpt-6.3-astra`, high) found **0 P1**, **13 P2**, **0 P3**. Logged for M6/post-v1 polish:
+
+- **[P2] Keep local writes available when loopback is reachable** (`src/lib/client.ts:36-41`) — Use actual server reachability rather than `navigator.onLine` as authoritative so loopback writes work without Wi-Fi.
+- **[P2] Require a known epoch before authorizing a destructive restore** (`src/lib/restore-guard.ts:25-28`) — Require a non-null `countedEpoch` for replacement and expose a recoverable error if `x-friday-epoch` is stripped.
+- **[P2] Invalidate replacement counts when ordinary writes occur** (`src/components/BackupDialog.tsx:64-68`) — Bind replacement confirmation to a mutation revision checked transactionally during restore, or refresh/reconfirm on workspace changes.
+- **[P2] Report the committed epoch after a successful restore** (`src/components/BackupDialog.tsx:162-165`) — Return or fetch the post-import committed epoch after `POST /backup` so old client state invalidates immediately even if `loadProjects()` fails.
+- **[P2] Provide recovery when workspace counting fails** (`src/components/BackupDialog.tsx:71-75`) — Expose a failed state and Retry button running `recount()` after 3 failed count attempts.
+- **[P2] Wait for the server's backup limit before validating files** (`src/components/BackupDialog.tsx:129-132`) — Wait for `backupLimits()` before validating file size and make failed limit lookup retryable.
+- **[P2] Preserve an offline fallback across service-worker upgrades** (`public/sw.js:33-41`) — Require a usable offline fallback before activating/calling `skipWaiting()` so stale caches aren't deleted without a replacement.
+- **[P2] Make offline retry work without JavaScript hydration** (`src/app/offline/RetryButton.tsx:4-8`) — Use a native `<a href="/">` fallback enhanced with JS when hydrated.
+- **[P2] Honor `--out` when requesting JSON exports** (`bin/friday.mjs:280-284`) — Route `--json --out <file>` for project/task exports and bundles through file-output handling.
+- **[P2] Avoid reporting a successful logout for a stateless CLI** (`bin/friday.mjs:355`) — Clarify that `auth logout` cannot revoke a Bearer token and direct the user to clear their configured token.
+- **[P2] Isolate the backup-limits test from the user's workspace** (`test/m5-pwa.test.ts:285-291`) — Install a temporary storage adapter and isolate access-gate config around the backup-limits test.
+- **[P2] Isolate CLI integration tests from inherited access-gate settings** (`test/m5-cli.test.ts:129-134`) — Clear/restore gate env vars and reset cached access config around CLI integration tests.
+- **[P2] Keep keyboard focus inside the restore dialog** (`src/components/BackupDialog.tsx:187-195`) — Trap keyboard focus inside `BackupDialog` (or make underlying workspace inert) while mounted (target for M6 accessibility pass).
