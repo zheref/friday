@@ -70,7 +70,7 @@ const id = (prefix: string): Check => (v) =>
 const text = (max = MAX_TEXT, required = false): Check => (v) =>
   typeof v !== "string" ? "must be a string" : v.length > max ? `exceeds ${max} chars` : required && !v.trim() ? "must not be empty" : null;
 /** Stored timestamps must be exactly what the storage layer writes (sorted as text by SQLite). */
-const iso: Check = (v) => (isIsoTimestamp(v) ? null : "must be an ISO-8601 UTC timestamp (YYYY-MM-DDTHH:MM:SS.sssZ)");
+const iso: Check = (v) => (isIsoTimestamp(v) ? null : "must be an ISO-8601 UTC timestamp with milliseconds (YYYY-MM-DDTHH:mm:ss.sssZ)");
 /** Same rule as API writes of decidedAt / deadline (api.nullableDate). */
 const isoDateOrNull: Check = (v) =>
   v === null || isIsoDate(v) ? null : "must be a date (YYYY-MM-DD), an ISO datetime, or null";
@@ -130,7 +130,7 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   if (!isObj(input)) throw new BackupValidationError(["backup must be a JSON object"]);
   if (input.format !== BACKUP_FORMAT) issues.push(`format must be "${BACKUP_FORMAT}"`);
   if (input.version !== BACKUP_VERSION) issues.push(`version ${String(input.version)} is not supported (expected ${BACKUP_VERSION})`);
-  if (!isIsoTimestamp(input.exportedAt)) issues.push("exportedAt must be an ISO-8601 UTC timestamp");
+  if (!isIsoTimestamp(input.exportedAt)) issues.push("exportedAt must be an ISO-8601 UTC timestamp with milliseconds");
 
   // Size limits first and fatal: never walk an oversized collection.
   for (const collection of Object.keys(SCHEMAS)) {
@@ -213,4 +213,23 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   });
   if (issues.length) throw new BackupValidationError(issues);
   return snap;
+}
+
+export type SerializedBackup = { ok: true; body: string; bytes: number } | { ok: false; reason: "too_large"; bytes: number | null };
+
+/**
+ * Serialize a snapshot for download, never past `maxBytes`. Compact JSON (pretty-printing can
+ * multiply the size of nested metadata), and a RangeError from V8's string-length ceiling is
+ * reported as "too large" rather than escaping as a 500.
+ */
+export function serializeBackup(snap: WorkspaceSnapshot, maxBytes: number): SerializedBackup {
+  let body: string;
+  try {
+    body = JSON.stringify(snap);
+  } catch (err) {
+    if (err instanceof RangeError) return { ok: false, reason: "too_large", bytes: null };
+    throw err;
+  }
+  const bytes = Buffer.byteLength(body);
+  return bytes > maxBytes ? { ok: false, reason: "too_large", bytes } : { ok: true, body, bytes };
 }

@@ -42,8 +42,12 @@ export const MAX_ASSIGNEE_NAME = 120;
 
 /** YYYY-MM-DD, or an ISO datetime (minutes required, seconds/ms/offset optional). */
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-](\d{2}):(\d{2}))?)?$/;
-/** Stored timestamps, as written by Date#toISOString(): UTC, seconds required. */
-const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+/**
+ * Stored timestamps, exactly as Date#toISOString() writes them: UTC with milliseconds
+ * (YYYY-MM-DDTHH:mm:ss.sssZ). One fixed width is what makes SQLite's text ordering chronological —
+ * with optional fractions "…00:00:00Z" would sort after "…00:00:00.500Z".
+ */
+const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const daysInMonth = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 
@@ -66,7 +70,7 @@ export function isIsoDate(v: unknown): v is string {
   return true;
 }
 
-/** createdAt/updatedAt/exportedAt: the exact shape the storage layer writes, on a real date. */
+/** createdAt/updatedAt/exportedAt: the exact canonical shape the storage layer writes, on a real date. */
 export function isIsoTimestamp(v: unknown): v is string {
   return typeof v === "string" && TIMESTAMP_RE.test(v) && isIsoDate(v);
 }

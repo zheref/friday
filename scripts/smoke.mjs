@@ -419,6 +419,18 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
       assert.equal((await api("GET", "/backup")).status, 200, "fixed record → export works again");
     });
 
+    await step("backup: export is compact JSON; restore requires canonical millisecond timestamps", async () => {
+      const r = await api("GET", "/backup");
+      assert.equal(r.status, 200, r.text);
+      assert.ok(!r.text.includes("\n"), "compact (no pretty-print)");
+      const snap = JSON.parse(r.text);
+      assert.match(snap.exportedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      snap.projects[0].createdAt = snap.projects[0].createdAt.replace(/\.\d{3}Z$/, "Z");
+      const bad = await api("POST", "/backup?mode=replace", JSON.stringify(snap));
+      assert.equal(bad.status, 400, bad.text);
+      assert.match(bad.text, /with milliseconds/);
+    });
+
     await step("data stays in FRIDAY_DATA_DIR, outside the repo", async () => {
       assert.ok(fs.existsSync(path.join(dataDir, "friday.db")));
       assert.ok(fs.readdirSync(path.join(dataDir, "attachments")).length >= 1);

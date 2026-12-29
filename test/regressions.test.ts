@@ -328,7 +328,7 @@ describe("pass 2 P2: login throttling uses the same trust boundary as the gate",
 });
 
 describe("pass 2 P2: backup validation is bounded", () => {
-  const base = { format: "friday-backup", version: 1, exportedAt: "2026-01-01T00:00:00Z", app: { name: "friday", version: "x", schemaVersion: 2 }, projects: [], tasks: [], notes: [], decisions: [], links: [], attachments: [] };
+  const base = { format: "friday-backup", version: 1, exportedAt: "2026-01-01T00:00:00.000Z", app: { name: "friday", version: "x", schemaVersion: 2 }, projects: [], tasks: [], notes: [], decisions: [], links: [], attachments: [] };
 
   test("an oversized collection is rejected before any row is inspected", async () => {
     const { MAX_ROWS } = await import("../src/lib/backup.ts");
@@ -416,14 +416,17 @@ describe("pass 3 P1: the service worker purges every cached API read once the ga
     return r;
   };
 
-  async function harness(serverResponse: () => FakeRes | Promise<FakeRes>) {
+  async function harness(serverResponse: () => FakeRes | Promise<FakeRes>, opts: { failPut?: boolean } = {}) {
     const stores = new Map<string, Entry[]>();
     const deleted: string[] = [];
     const store = (name: string) => {
       if (!stores.has(name)) stores.set(name, []);
       const list = stores.get(name)!;
       return {
-        put: async (req: { url: string }, r: FakeRes) => void list.push({ url: req.url, res: r }),
+        put: async (req: { url: string }, r: FakeRes) => {
+          if (opts.failPut) throw new Error("QuotaExceededError");
+          list.push({ url: req.url, res: r });
+        },
         delete: async (req: { url: string }) => {
           const i = list.findIndex((e) => e.url === req.url);
           if (i >= 0) list.splice(i, 1);
@@ -446,16 +449,23 @@ describe("pass 3 P1: the service worker purges every cached API read once the ga
     const listeners: Record<string, (e: unknown) => void> = {};
     const self = { location: { origin: "http://127.0.0.1:3000" }, addEventListener: (t: string, f: (e: unknown) => void) => (listeners[t] = f) };
     const vm = await import("node:vm");
-    const ctx = vm.createContext({ self, caches, fetch: async () => serverResponse(), URL, Headers, Response, JSON, Promise });
+    let next: () => FakeRes | Promise<FakeRes> = serverResponse;
+    const ctx = vm.createContext({ self, caches, fetch: async () => next(), URL, Headers, Response, JSON, Promise });
     vm.runInContext(fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8"), ctx);
-    const runtime = (vm.runInContext("RUNTIME", ctx) as string);
-    const get = async (p: string) => {
+    const runtime = vm.runInContext("API_CACHE", ctx) as string;
+    /** Dispatch a fetch event; resolves with what the SW responded, or undefined if it passed. */
+    const get = async (p: string, { method = "GET", mode = "cors" } = {}) => {
       let pending: Promise<unknown> | undefined;
       const url = `http://127.0.0.1:3000${p}`;
-      listeners.fetch({ request: { method: "GET", url, mode: "cors" }, respondWith: (pr: Promise<unknown>) => (pending = pr) });
-      return pending;
+      listeners.fetch({ request: { method, url, mode }, respondWith: (pr: Promise<unknown>) => (pending = pr) });
+      return pending ? ((await pending) as FakeRes) : undefined;
     };
-    return { stores, deleted, runtime, get, prime: (p: string) => store(runtime).put({ url: `http://127.0.0.1:3000${p}` }, res(200)) };
+    const prime = async (p: string) => {
+      const list = stores.get(runtime) ?? [];
+      stores.set(runtime, list);
+      list.push({ url: `http://127.0.0.1:3000${p}`, res: res(200, {}, `cached ${p}`) });
+    };
+    return { stores, deleted, runtime, get, prime, respond: (f: () => FakeRes | Promise<FakeRes>) => (next = f) };
   }
 
   for (const [label, reply] of [
@@ -480,7 +490,53 @@ describe("pass 3 P1: the service worker purges every cached API read once the ga
   });
 
   test("the cache version is bumped so existing installs purge on activate", () => {
-    assert.match(fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8"), /const VERSION = "friday-v3"/);
+    assert.match(fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8"), /const VERSION = "friday-v4"/);
+  });
+
+  // ---- pass 4 ----
+  const offline = () => Promise.reject(new TypeError("Failed to fetch"));
+
+  for (const [label, p, req] of [
+    ["an API navigation", "/api/v1/projects/prj_x/context", { mode: "navigate" }],
+    ["a POST write", "/api/v1/projects", { method: "POST" }],
+    ["a PATCH write", "/api/v1/tasks/tsk_x", { method: "PATCH" }],
+    ["an auth endpoint (GET)", "/api/v1/auth/session", {}],
+    ["an auth endpoint (POST)", "/api/v1/auth/login", { method: "POST" }],
+    ["a file download", "/api/v1/attachments/att_x/content", {}],
+  ] as const) {
+    test(`pass 4 P1: a gated 401 on ${label} purges cached reads; offline then serves nothing stale`, async () => {
+      const h = await harness(() => res(401, { "x-friday-auth": "required" }));
+      await h.prime("/api/v1/projects/prj_other1/context");
+      const r = await h.get(p, req);
+      assert.ok(r, "the SW handled it (did not bypass gate detection)");
+      assert.equal(r!.status, 401);
+      assert.ok(h.deleted.includes(h.runtime), "API cache purged");
+      h.respond(offline);
+      const later = await h.get("/api/v1/projects/prj_other1/context");
+      assert.equal(later!.status, 503, "offline read of previously cached workspace data is not served");
+    });
+  }
+
+  test("pass 4 P1: the header alone (gated 200 on an auth endpoint) also purges", async () => {
+    const h = await harness(() => res(200, { "x-friday-auth": "required", "cache-control": "no-store" }));
+    await h.prime("/api/v1/projects");
+    await h.get("/api/v1/auth/session");
+    assert.ok(h.deleted.includes(h.runtime));
+  });
+
+  test("pass 4 P1: purging API reads leaves the static cache alone", () => {
+    const sw = fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8");
+    assert.match(sw, /const API_CACHE = `\$\{VERSION\}-api-runtime`/);
+    assert.match(sw, /const STATIC = `\$\{VERSION\}-static`/);
+    assert.doesNotMatch(sw.slice(sw.indexOf("const STATIC")).split("\n")[0], /runtime/, "page clearing (matches 'runtime') can't hit static");
+  });
+
+  test("pass 4 P2: a failing cache.put still returns the live network response", async () => {
+    const h = await harness(() => res(200, {}, "live"), { failPut: true });
+    await h.prime("/api/v1/projects");
+    const r = await h.get("/api/v1/projects");
+    assert.equal(r!.status, 200);
+    assert.equal(r!.body, "live", "not the stale cached copy, not a 503");
   });
 });
 
@@ -545,7 +601,7 @@ describe("pass 3 P2: backup limits apply to referential issues and export size",
     assert.equal(maxBackupBytes({ FRIDAY_MAX_BACKUP_MB: "nonsense" }), 100 * 1024 * 1024);
     const route = fs.readFileSync(path.join(ROOT, "src/app/api/v1/backup/route.ts"), "utf8");
     assert.doesNotMatch(route, /structuredClone/);
-    assert.match(route, /Buffer\.byteLength\(body\)\s*;[\s\S]*bytes > MAX_BACKUP_BYTES/);
+    assert.match(route, /serializeBackup\(snap, MAX_BACKUP_BYTES\)/);
   });
 
   test("metadata nesting is bounded (API and restore), so no JSON walk can overflow", async () => {
@@ -617,5 +673,40 @@ describe("pass 3 P2: serve.mjs reports the gate from the same dotenv files Next.
     assert.equal(run({ FRIDAY_ACCESS_TOKEN: "real-environment-wins-0123" }).token, "real-environment-wins-0123");
     const serve = fs.readFileSync(path.join(ROOT, "scripts/serve.mjs"), "utf8");
     assert.ok(serve.indexOf("loadNextEnv(root)") > 0 && serve.indexOf("loadNextEnv(root)") < serve.indexOf("loadAccessConfig(process.env"));
+  });
+});
+
+describe("pass 4 P2: backup serialization is bounded and compact", () => {
+  test("compact JSON; over the limit → too_large; V8 RangeError → too_large (not a 500)", async () => {
+    const { serializeBackup } = await import("../src/lib/backup.ts");
+    await t.store.createProject({ name: "P", metadata: { a: { b: { c: [1, 2, 3] } } } });
+    const snap = await t.store.exportWorkspace("x");
+    const out = serializeBackup(snap, 10 * 1024 * 1024);
+    assert.ok(out.ok);
+    assert.equal(out.ok && out.body, JSON.stringify(snap), "compact, no pretty-print whitespace");
+    assert.deepEqual(serializeBackup(snap, 10), { ok: false, reason: "too_large", bytes: Buffer.byteLength(JSON.stringify(snap)) });
+    const huge = { ...snap, toJSON: () => { throw new RangeError("Invalid string length"); } } as unknown as typeof snap;
+    assert.deepEqual(serializeBackup(huge, 10 * 1024 * 1024), { ok: false, reason: "too_large", bytes: null });
+    const broken = { ...snap, toJSON: () => { throw new TypeError("other"); } } as unknown as typeof snap;
+    assert.throws(() => serializeBackup(broken, 1), TypeError, "only RangeError is reclassified");
+  });
+});
+
+describe("pass 4 P2: stored timestamps are canonical (fixed-width milliseconds)", () => {
+  test("only YYYY-MM-DDTHH:mm:ss.sssZ is accepted, so text order is chronological", async () => {
+    const { isIsoTimestamp } = await import("../src/lib/limits.ts");
+    assert.equal(isIsoTimestamp("2026-01-01T00:00:00.000Z"), true);
+    for (const bad of ["2026-01-01T00:00:00Z", "2026-01-01T00:00:00.5Z", "2026-01-01T00:00:00.50Z", "2026-01-01T00:00:00.5000Z"]) {
+      assert.equal(isIsoTimestamp(bad), false, bad);
+    }
+    const p = await t.store.createProject({ name: "P" });
+    const snap = await t.store.exportWorkspace("x");
+    assert.ok(isIsoTimestamp(snap.exportedAt) && isIsoTimestamp(p.createdAt), "what we write is canonical");
+    const s = structuredClone(snap);
+    s.projects[0].createdAt = "2026-01-01T00:00:00Z";
+    assert.throws(() => validateBackup(s), /with milliseconds/);
+    // The ordering this protects:
+    assert.ok("2026-01-01T00:00:00Z" > "2026-01-01T00:00:00.500Z", "mixed widths sort wrongly as text");
+    assert.ok("2026-01-01T00:00:00.000Z" < "2026-01-01T00:00:00.500Z");
   });
 });
