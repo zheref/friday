@@ -32,6 +32,7 @@ import {
   type ProjectLink,
   type ProjectStatus,
   type ProjectUpdate,
+  type SampleWorkspace,
   type StorageAdapter,
   StorageError,
   type StorageHealth,
@@ -374,26 +375,28 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createProject(input: ProjectCreate): Promise<Project> {
-    const ts = now();
-    const id = newId("prj");
-    this.guard(() =>
-      this.tx(() =>
-        this.run(
-          `INSERT INTO projects (id, codename, name, description, status, metadata, created_at, updated_at)
-           VALUES ($id, $codename, $name, $description, $status, $metadata, $ts, $ts)`,
-          {
-            id,
-            codename: this.codenameFor(input.codename, input.name),
-            name: input.name,
-            description: input.description ?? "",
-            status: input.status ?? "active",
-            metadata: JSON.stringify(input.metadata ?? {}),
-            ts,
-          },
-        ),
-      ),
-    );
+    const id = this.guard(() => this.tx(() => this.insertProject(input)));
     return (await this.getProject(id))!;
+  }
+
+  // The insert…() methods are synchronous and run inside the caller's transaction, so several
+  // records can be created as one (createSample).
+  private insertProject(input: ProjectCreate): string {
+    const id = newId("prj");
+    this.run(
+      `INSERT INTO projects (id, codename, name, description, status, metadata, created_at, updated_at)
+       VALUES ($id, $codename, $name, $description, $status, $metadata, $ts, $ts)`,
+      {
+        id,
+        codename: this.codenameFor(input.codename, input.name),
+        name: input.name,
+        description: input.description ?? "",
+        status: input.status ?? "active",
+        metadata: JSON.stringify(input.metadata ?? {}),
+        ts: now(),
+      },
+    );
+    return id;
   }
 
   // Every update below reads, merges, stamps and writes in ONE synchronous transaction: no
@@ -563,30 +566,31 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createTask(input: TaskCreate): Promise<Task> {
+    const id = this.guard(() => this.tx(() => this.insertTask(input)));
+    return (await this.getTask(id))!;
+  }
+
+  private insertTask(input: TaskCreate): string {
     this.requireProject(input.projectId);
     const id = newId("tsk");
     const ts = now();
-    this.guard(() =>
-      this.tx(() => {
-        this.run(
-          `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, created_at, updated_at)
-           VALUES ($id, $projectId, $title, $body, $status, $priority, $deadline, $ts, $ts)`,
-          {
-            id,
-            projectId: input.projectId,
-            title: input.title,
-            body: input.body ?? "",
-            status: input.status ?? "todo",
-            priority: input.priority ?? "medium",
-            deadline: input.deadline ?? null,
-            ts,
-          },
-        );
-        this.writeAssignees(id, input.assignees ?? []);
-        this.touchProject(input.projectId);
-      }),
+    this.run(
+      `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, created_at, updated_at)
+       VALUES ($id, $projectId, $title, $body, $status, $priority, $deadline, $ts, $ts)`,
+      {
+        id,
+        projectId: input.projectId,
+        title: input.title,
+        body: input.body ?? "",
+        status: input.status ?? "todo",
+        priority: input.priority ?? "medium",
+        deadline: input.deadline ?? null,
+        ts,
+      },
     );
-    return (await this.getTask(id))!;
+    this.writeAssignees(id, input.assignees ?? []);
+    this.touchProject(input.projectId);
+    return id;
   }
 
   async updateTask(id: string, input: TaskUpdate): Promise<Task | null> {
@@ -820,21 +824,22 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createNote(input: NoteCreate): Promise<Note> {
+    const id = this.guard(() => this.tx(() => this.insertNote(input)));
+    return (await this.getNote(id))!;
+  }
+
+  private insertNote(input: NoteCreate): string {
     const id = newId("note");
     const ts = now();
     // The insert and the project touch together: a touch refused (the project's stamp at the
     // year-9999 ceiling) rolls the insert back — no orphan note for a retry to duplicate.
-    this.guard(() =>
-      this.tx(() => {
-        this.requireProject(input.projectId);
-        this.run(
-          "INSERT INTO notes (id, project_id, title, body, created_at, updated_at) VALUES ($id, $p, $title, $body, $ts, $ts)",
-          { id, p: input.projectId, title: input.title, body: input.body ?? "", ts },
-        );
-        this.touchProject(input.projectId);
-      }),
+    this.requireProject(input.projectId);
+    this.run(
+      "INSERT INTO notes (id, project_id, title, body, created_at, updated_at) VALUES ($id, $p, $title, $body, $ts, $ts)",
+      { id, p: input.projectId, title: input.title, body: input.body ?? "", ts },
     );
-    return (await this.getNote(id))!;
+    this.touchProject(input.projectId);
+    return id;
   }
 
   async updateNote(id: string, input: NoteUpdate): Promise<Note | null> {
@@ -894,31 +899,32 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createDecision(input: DecisionCreate): Promise<Decision> {
+    const id = this.guard(() => this.tx(() => this.insertDecision(input)));
+    return (await this.getDecision(id))!;
+  }
+
+  private insertDecision(input: DecisionCreate): string {
     const id = newId("dec");
     const ts = now();
     const status = input.status ?? "accepted";
-    this.guard(() =>
-      this.tx(() => {
-        this.requireProject(input.projectId);
-        this.run(
-          `INSERT INTO decisions (id, project_id, title, status, context, decision, consequences, decided_at, created_at, updated_at)
-           VALUES ($id, $p, $title, $status, $context, $decision, $consequences, $decidedAt, $ts, $ts)`,
-          {
-            id,
-            p: input.projectId,
-            title: input.title,
-            status,
-            context: input.context ?? "",
-            decision: input.decision ?? "",
-            consequences: input.consequences ?? "",
-            decidedAt: input.decidedAt ?? (status === "accepted" ? ts : null),
-            ts,
-          },
-        );
-        this.touchProject(input.projectId); // with the insert (see createNote)
-      }),
+    this.requireProject(input.projectId);
+    this.run(
+      `INSERT INTO decisions (id, project_id, title, status, context, decision, consequences, decided_at, created_at, updated_at)
+       VALUES ($id, $p, $title, $status, $context, $decision, $consequences, $decidedAt, $ts, $ts)`,
+      {
+        id,
+        p: input.projectId,
+        title: input.title,
+        status,
+        context: input.context ?? "",
+        decision: input.decision ?? "",
+        consequences: input.consequences ?? "",
+        decidedAt: input.decidedAt ?? (status === "accepted" ? ts : null),
+        ts,
+      },
     );
-    return (await this.getDecision(id))!;
+    this.touchProject(input.projectId); // with the insert (see createNote)
+    return id;
   }
 
   async updateDecision(id: string, input: DecisionUpdate): Promise<Decision | null> {
@@ -980,28 +986,29 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createLink(input: LinkCreate): Promise<ProjectLink> {
+    const id = this.guard(() => this.tx(() => this.insertLink(input)));
+    return (await this.getLink(id))!;
+  }
+
+  private insertLink(input: LinkCreate): string {
     if (input.fromProjectId === input.toProjectId) throw new StorageError("A project cannot link to itself", "invalid");
     const id = newId("lnk");
-    this.guard(() =>
-      this.tx(() => {
-        this.requireProject(input.fromProjectId);
-        this.requireProject(input.toProjectId);
-        const kind = input.kind ?? "relates_to";
-        // Same pair, same kind — or, for a symmetric kind, the same pair the other way round.
-        const dup = this.get(
-          `SELECT id FROM project_links WHERE kind = $kind AND ((from_project_id = $f AND to_project_id = $t)${
-            SYMMETRIC_LINK_KINDS.has(kind) ? " OR (from_project_id = $t AND to_project_id = $f)" : ""
-          })`,
-          { kind, f: input.fromProjectId, t: input.toProjectId },
-        );
-        if (dup) throw new StorageError(`These projects are already linked (${kind.replace(/_/g, " ")})`, "conflict");
-        this.run(
-          "INSERT INTO project_links (id, from_project_id, to_project_id, kind, note, created_at) VALUES ($id, $f, $t, $kind, $note, $ts)",
-          { id, f: input.fromProjectId, t: input.toProjectId, kind: input.kind ?? "relates_to", note: input.note ?? "", ts: now() },
-        );
-      }),
+    this.requireProject(input.fromProjectId);
+    this.requireProject(input.toProjectId);
+    const kind = input.kind ?? "relates_to";
+    // Same pair, same kind — or, for a symmetric kind, the same pair the other way round.
+    const dup = this.get(
+      `SELECT id FROM project_links WHERE kind = $kind AND ((from_project_id = $f AND to_project_id = $t)${
+        SYMMETRIC_LINK_KINDS.has(kind) ? " OR (from_project_id = $t AND to_project_id = $f)" : ""
+      })`,
+      { kind, f: input.fromProjectId, t: input.toProjectId },
     );
-    return (await this.getLink(id))!;
+    if (dup) throw new StorageError(`These projects are already linked (${kind.replace(/_/g, " ")})`, "conflict");
+    this.run(
+      "INSERT INTO project_links (id, from_project_id, to_project_id, kind, note, created_at) VALUES ($id, $f, $t, $kind, $note, $ts)",
+      { id, f: input.fromProjectId, t: input.toProjectId, kind: input.kind ?? "relates_to", note: input.note ?? "", ts: now() },
+    );
+    return id;
   }
 
   async deleteLink(id: string): Promise<boolean> {
@@ -1125,6 +1132,22 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   // ---- backup / restore -----------------------------------------------------
+
+  /** All of it or nothing: every text is checked against the denylist under the same transaction. */
+  async createSample(sample: SampleWorkspace): Promise<Project[]> {
+    const ids = this.guard(() =>
+      this.tx(() => {
+        assertAllowedByDenylist(sample);
+        const projects = sample.projects.map((p) => this.insertProject(p)); // checks derived codenames
+        for (const { project, ...t } of sample.tasks) this.insertTask({ ...t, projectId: projects[project] });
+        for (const { project, ...n } of sample.notes) this.insertNote({ ...n, projectId: projects[project] });
+        for (const { project, ...d } of sample.decisions) this.insertDecision({ ...d, projectId: projects[project] });
+        for (const { from, to, ...l } of sample.links) this.insertLink({ ...l, fromProjectId: projects[from], toProjectId: projects[to] });
+        return projects;
+      }),
+    );
+    return ids.map((id) => this.readProject(id)!);
+  }
 
   async countTicketsAndHistory(): Promise<{ tickets: number; history: number }> {
     const r = this.get("SELECT (SELECT COUNT(*) FROM task_tickets) AS tickets, (SELECT COUNT(*) FROM task_history) AS history")!;

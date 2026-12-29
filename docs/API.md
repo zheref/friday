@@ -78,7 +78,9 @@ file there is no check; a file that exists but can't be read refuses writes with
 A name can be listed after it was stored. You can still edit or delete those records, and the events
 Friday records meanwhile say `[protected name]` instead. `GET /backup` answers 422 until they are
 gone, with `issues` naming each record and field (never the text). Deleting a history entry that holds
-such a name erases its text for good; this also works on events and on entries already deleted.
+such a name erases its text for good; this also works on events and on entries already deleted. While
+the list can't be read, deleting a history entry answers 503, since the server can't tell which it is.
+Ids, checksums and the API's own words (a `status`, `priority`, `kind` or `provider`) are never matched.
 
 **Limits.**
 

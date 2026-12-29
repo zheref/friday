@@ -126,6 +126,15 @@ export type ProjectUpdate = Partial<Pick<Project, "name" | "codename" | "descrip
 
 export type TaskCreate = Pick<Task, "projectId" | "title"> &
   Partial<Pick<Task, "body" | "status" | "priority" | "deadline" | "assignees">>;
+/** Records to create together; each names its project by position in `projects`. */
+export interface SampleWorkspace {
+  projects: ProjectCreate[];
+  tasks: (Omit<TaskCreate, "projectId"> & { project: number })[];
+  notes: (Omit<NoteCreate, "projectId"> & { project: number })[];
+  decisions: (Omit<DecisionCreate, "projectId"> & { project: number })[];
+  links: (Omit<LinkCreate, "fromProjectId" | "toProjectId"> & { from: number; to: number })[];
+}
+
 export type TaskUpdate = Partial<Pick<Task, "title" | "body" | "status" | "priority" | "deadline" | "assignees" | "projectId">>;
 
 export interface TaskFilter {
@@ -252,9 +261,11 @@ export interface StorageAdapter {
 
   /** True when the workspace holds no projects (and therefore nothing else). */
   isEmpty(): Promise<boolean>;
-  /** Full, consistent snapshot of every record (attachment metadata only). */
+  /** Create a set of linked records in one transaction: a refused one leaves nothing behind. */
+  createSample(sample: SampleWorkspace): Promise<Project[]>;
   /** Every stored ticket and history entry, deleted ones included (as a backup holds them). */
   countTicketsAndHistory(): Promise<{ tickets: number; history: number }>;
+  /** Full, consistent snapshot of every record (attachment metadata only). */
   exportWorkspace(appVersion: string): Promise<WorkspaceSnapshot>;
   /**
    * Restore a VALIDATED snapshot atomically, preserving ids and timestamps. Refuses (conflict)

@@ -42,8 +42,8 @@ M6 also went beyond the backlog:
 | M5 | 0 | 5 | 0 | 5 |
 | M6 | 0 | 3 | 0 | 3 |
 | Post-v1: app icon | 0 | 1 | 0 | 1 |
-| M7 | 0 | 6 | 1 | 7 |
-| **Total** | **1** | **32** | **9** | **42** |
+| M7 | 0 | 9 | 1 | 10 |
+| **Total** | **1** | **35** | **9** | **45** |
 
 The one open P1 is the M3 convergence edge case: an older data directory copied over a newer one
 on disk, while a tab is open. It needs manual file surgery to trigger, and it stays tracked by its
@@ -183,3 +183,11 @@ Codex Pass 1 on `08b47c3` found **4 P1**, **9 P2** and **1 P3**. All four P1s an
 - [ ] **[P2] Bound history reads for task Markdown exports** (`src/app/api/v1/tasks/[id]/export/route.ts:13-14`) — Query only the latest entries and latest blockers instead of the whole history.
 - [ ] **[P2] Avoid quadratic codename allocation during bulk backfills** (`src/lib/codename.ts:30-35`) — Keep a next-suffix cursor per base name during migration and legacy restores.
 - [ ] **[P3] Reject unusable TLS certificates before reporting readiness** (`scripts/serve.mjs:115-119`) — Check for empty PEM files and the certificate's validity period before starting the HTTPS listener.
+
+## M7 Convergence Backlog (Codex Pass 2)
+
+Codex Pass 2 on `08cb8d6` found **2 P1** (seeding past the denylist, schema words blocking backups), both fixed along with two small P2s (history deletion with an unreadable list, corporate backup download), with regression tests in `test/m7-review-2.test.ts`. Still open:
+
+- [ ] **[P2] Check migrated codenames after the collision suffix** (`src/lib/storage/sqlite.ts`, migration v5) — The migration checks the slug before `deriveCodename()` adds `-2`, `-3`, … or shortens it, so the final codename can still match a term such as `atlas-2`. Check the result, and keep deriving until one is allowed.
+- [ ] **[P2] Reset the history editor when the workspace is replaced** (`src/components/TaskHistory.tsx`) — After a restore, an open composer or entry editor can keep text and entries from the previous workspace. Reset them when the workspace epoch changes, as the task editor does.
+- [ ] **[P2] Keep ticket input typed while a link request is pending** (`src/components/Tickets.tsx`) — A successful add clears both inputs, including anything typed while waiting. Clear only the values that were submitted.

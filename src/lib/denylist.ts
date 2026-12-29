@@ -12,7 +12,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { expandHome } from "./access-config.mjs";
+import { BACKUP_FORMAT } from "./backup";
+import { HISTORY_KINDS } from "./history";
 import { HttpError } from "./http-error";
+import { ASSIGNEE_KINDS, DECISION_STATUSES, LINK_KINDS, PROJECT_STATUSES, TASK_PRIORITIES, TASK_STATUSES } from "./storage/types";
+import { TICKET_PROVIDERS } from "./tickets";
 
 export const DENYLIST_MESSAGE = "Request blocked by privacy denylist: use project codenames instead of protected names.";
 
@@ -70,6 +74,19 @@ function denylistTest(): (text: string) => boolean {
  * them by chance, and nobody could fix that record. Only their exact generated shape is exempt.
  */
 const MACHINE_FIELD = /^(?:id|projectId|taskId|fromProjectId|toProjectId|sha256)$/;
+/**
+ * Likewise the schema's own words ("Eve" is not in a history entry of kind "event"): exempt only
+ * in the field that takes them and only when equal to one, so no other text passes this way.
+ */
+const SCHEMA_WORDS = new Map<string, ReadonlySet<string>>([
+  ["status", new Set([...PROJECT_STATUSES, ...TASK_STATUSES, ...DECISION_STATUSES])],
+  ["priority", new Set(TASK_PRIORITIES)],
+  ["kind", new Set([...ASSIGNEE_KINDS, ...LINK_KINDS, ...HISTORY_KINDS])],
+  ["provider", new Set(TICKET_PROVIDERS)],
+]);
+/** The backup's envelope, which no record has: `format`, and `app` as this app writes it. */
+const isEnvelope = (k: string, x: unknown) =>
+  (k === "format" && x === BACKUP_FORMAT) || (k === "app" && !!x && typeof x === "object" && (x as { name?: unknown }).name === "friday" && Object.keys(x).every((f) => /^(?:name|version|schemaVersion)$/.test(f)) && /^[\d.]{1,20}$/.test(String((x as { version?: unknown }).version)));
 const MACHINE_VALUE = /^(?:[a-z]{2,6}_[A-Za-z0-9_-]{12}|[a-f0-9]{64})$/;
 
 /** Every text in a JSON value: string values, plus the keys inside `metadata` (free text too). */
@@ -84,7 +101,8 @@ function matches(value: unknown, hit: (text: string) => boolean): boolean {
     } else if (v && typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
         if (keys && hit(k)) return true;
-        if (!keys && typeof x === "string" && MACHINE_FIELD.test(k) && MACHINE_VALUE.test(x)) continue;
+        if (!keys && typeof x === "string" && ((MACHINE_FIELD.test(k) && MACHINE_VALUE.test(x)) || SCHEMA_WORDS.get(k)?.has(x))) continue;
+        if (v === value && isEnvelope(k, x)) continue;
         stack.push({ v: x, keys: keys || k === "metadata" });
       }
     }
@@ -121,14 +139,11 @@ export function protectedInBackup(snap: object, max = 200): string[] | null {
 
 export const PROTECTED_NAME = "[protected name]";
 
-/** Whether a stored text holds a protected name; false when the list can't be read. */
-export function holdsProtectedName(text: string): boolean {
-  try {
-    return denylistTest()(text);
-  } catch {
-    return false;
-  }
-}
+/**
+ * Whether a stored text holds a protected name. Throws 503 when the list can't be read: a "no"
+ * would let a delete that should erase the text only hide it.
+ */
+export const holdsProtectedName = (text: string): boolean => denylistTest()(text);
 
 /**
  * For the texts Friday writes itself (history events). These describe data stored before a name

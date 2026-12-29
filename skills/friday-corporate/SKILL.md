@@ -244,7 +244,10 @@ curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/export?pro
 A backup is the **whole** workspace, so don't leave one on a corporate machine.
 
 ```bash
-curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/backup" -o friday-backup.json
+# Into a temporary file first: a refused download (401, 422) never replaces an earlier backup
+tmp=$(mktemp ./friday-backup.XXXXXX)
+curl -fsS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/backup" -o "$tmp" && mv "$tmp" friday-backup.json || rm -f "$tmp"
+
 curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/backup/limits"
 
 # Restores into an EMPTY workspace. ?mode=replace would first DELETE everything there: never add it yourself.
