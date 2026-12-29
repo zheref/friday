@@ -47,19 +47,30 @@ export function fold(s: string): string {
 // walks every document in the same order, so a fixed cap below the document count would make
 // each miss evict the next document needed — every keystroke re-folding everything. With room
 // for twice the documents, every live body stays; stale texts (from edits) age out first.
-const foldCache = new Map<string, string>();
+// Each entry remembers the pass (ranking or filtering run) that last used it. When full, the
+// oldest entry is evicted only if it wasn't used in the CURRENT pass; otherwise the new text is
+// folded without being cached. Plain LRU thrashes on a working set just over capacity: a pass
+// walks every document in the same order, so each insert evicts the next document needed —
+// 501 bodies of 16K chars against a 16M-char budget missed all 501 on every keystroke. Now the
+// resident set stays put and only the overflow is re-folded.
+const foldCache = new Map<string, { f: string; pass: number }>();
 const FOLD_CACHE_MIN = 4_000;
 // Also bounded by weight (characters held, key + folded value): a few huge bodies must not pin
 // unbounded memory just because the entry count is small. 16M chars ≈ 32 MB of UTF-16.
 const FOLD_CACHE_MAX_CHARS = 16_000_000;
 let foldCacheChars = 0;
 let foldCacheMax = FOLD_CACHE_MIN;
+let foldPass = 0;
 // Each user of the cache (search ranking, task filtering) reserves room for its own set, so
 // one never evicts the other's working set when they alternate on a keystroke.
 const foldReservations = new Map<string, number>();
 
-/** Make room for `n` long texts folded by `user` (twice that: edits' stale texts age out). */
+/**
+ * A pass over `n` long texts by `user` begins: make room for them (twice that: edits' stale
+ * texts age out first), and start a new pass for the eviction rule above.
+ */
 export function reserveFoldCache(user: string, n: number) {
+  foldPass++;
   foldReservations.set(user, n);
   let total = 0;
   for (const v of foldReservations.values()) total += v;
@@ -72,22 +83,24 @@ export const foldCacheSize = () => ({ entries: foldCache.size, chars: foldCacheC
 
 export function foldCached(s: string): string {
   if (s.length < 256) return fold(s);
-  let f = foldCache.get(s);
-  if (f !== undefined) {
+  const hit = foldCache.get(s);
+  if (hit !== undefined) {
     foldCache.delete(s); // refresh: most recently used last
-    foldCache.set(s, f);
-    return f;
+    hit.pass = foldPass;
+    foldCache.set(s, hit);
+    return hit.f;
   }
   foldStats.misses++;
-  f = fold(s);
+  const f = fold(s);
   const weight = 2 * s.length;
   if (weight > FOLD_CACHE_MAX_CHARS / 4) return f; // one text that big isn't worth evicting for
-  while (foldCache.size && (foldCache.size >= foldCacheMax || foldCacheChars + weight > FOLD_CACHE_MAX_CHARS)) {
-    const old = foldCache.keys().next().value!;
+  while (foldCache.size >= foldCacheMax || foldCacheChars + weight > FOLD_CACHE_MAX_CHARS) {
+    const [old, entry] = foldCache.entries().next().value!;
+    if (entry.pass === foldPass) return f; // everything cached is in use now: don't thrash
     foldCacheChars -= 2 * old.length;
     foldCache.delete(old);
   }
-  foldCache.set(s, f);
+  foldCache.set(s, { f, pass: foldPass });
   foldCacheChars += weight;
   return f;
 }
@@ -169,8 +182,13 @@ function fuzzyScore(text: string, indices: number[], len: number): number | null
   return score - Math.min(indices[0], 50);
 }
 
+/**
+ * The query's terms: every distinct one must match. None is ever dropped (a cap silently
+ * ignored words past the eighth); queries are at most 200 characters at every entry point
+ * (the palette, the Search view, GET /api/v1/search), so ≤ 100 terms.
+ */
 export function tokenize(query: string): string[] {
-  return fold(query).split(/\s+/).filter(Boolean).slice(0, 8);
+  return [...new Set(fold(query).split(/\s+/).filter(Boolean))];
 }
 
 // ---- documents ---------------------------------------------------------------------

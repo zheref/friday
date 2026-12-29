@@ -6,7 +6,7 @@ import { assignmentsDisplay, bucketRows, groupByAssignee } from "../src/lib/assi
 import { Generation, isNavigation, OverviewSaves, TaskStore } from "../src/lib/client-store.ts";
 import { confirmDraft, type Draft, editDraft, openDraft, rebaseDraft, SaveGate, submittedRevs } from "../src/lib/draft.ts";
 import { checkboxColumns, isTableSep, type Block, type ListItem, matchHeading, parseMarkdown, setTaskChecked } from "../src/lib/md-parse.ts";
-import { rankDocs, type SearchDoc, searchDocs, searchViewResults, type SearchType } from "../src/lib/search.ts";
+import { foldStats, rankDocs, type SearchDoc, searchDocs, searchViewResults, type SearchType } from "../src/lib/search.ts";
 import type { Project, Task } from "../src/lib/storage/types.ts";
 import { taskChanges } from "../src/lib/workspace-state.ts";
 import { SLACK, linearCeiling } from "./timing.ts";
@@ -417,11 +417,13 @@ describe("pass 4 · 8: Search keeps up with typing on large documents", () => {
     };
     // "nee…" matches no title (not even fuzzily, unlike "ne" ~ "Note"), so every keystroke
     // searches every body.
-    const cold = time("nee"); // folds (and caches) all 4.8 MB once
+    time("nee"); // folds (and caches) all 4.8 MB once
+    const before = foldStats.misses;
     const warm = ["need", "needl", "needle", "needle1", "needle2"].map(time);
     const worst = Math.max(...warm);
     assert.ok(worst < 30 * SLACK, `warm keystroke ${worst.toFixed(0)}ms`);
-    assert.ok(worst < cold / 3, `warm ${worst.toFixed(0)}ms vs cold ${cold.toFixed(0)}ms: bodies are not re-folded`);
+    // Deterministic (a time ratio flaked under parallel-suite load): warm keystrokes fold nothing.
+    assert.equal(foldStats.misses - before, 0, "bodies are not re-folded");
   });
 
   test("one pass gives the same list and counts as the two passes did", () => {

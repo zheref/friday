@@ -123,7 +123,8 @@ const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c);
  *   backslashes right before it (odd count = escaped), and those always lie after the opener
  *   (it's "[" or "("), so escapes are opener-independent. With a running depth P over the run,
  *   an opener's match is the first point where P drops below its level: "next smaller value",
- *   computed for every position in one right-to-left pass.
+ *   computed for every position in one right-to-left pass. (Brackets: see bracket() for the
+ *   code-span rule.)
  */
 class InlineScan {
   private s: string;
@@ -132,6 +133,7 @@ class InlineScan {
   private escaped?: Uint8Array;
   private runs?: Map<number, number[]>;
   private bracketDrop?: Int32Array;
+  private scanWork = 0;
   private parenDrop?: Int32Array;
   private spaceAt?: Int32Array;
   constructor(s: string) {
@@ -229,34 +231,42 @@ class InlineScan {
   }
 
   /**
-   * Index of the "]" matching the "[" at `open` (within SCAN_WINDOW), or -1. Escaped brackets
-   * and brackets inside code spans (as this run's own code-span rules find them, left to right)
-   * don't count.
+   * Index of the "]" matching the "[" at `open` (within SCAN_WINDOW), or -1 — exactly what
+   * scanning from `open` finds: escaped brackets don't count, and a backtick skips to the next
+   * backtick (a code span) when that is inside the window.
+   *
+   * Linear: bracket depth counting escapes only is precomputed (escapes are opener-independent),
+   * and with no backtick between the opener and that answer the scan would find the same thing
+   * — the common case, O(1). Only an opener with a backtick in range is scanned for real, and
+   * that scanning is bounded by a few times the run's length in total; past it the escape-only
+   * answer is used (still a sane match — valid links are never dropped).
    */
   bracket(open: number): number {
     const s = this.s;
     if (!this.bracketDrop) {
       const e = this.esc();
-      const inCode = new Uint8Array(s.length);
-      for (let i = 0; i < s.length; ) {
-        if (s[i] === "\\" && i + 1 < s.length && (s[i + 1] === "\n" || ESCAPABLE.test(s[i + 1]))) i += 2;
-        else if (s[i] === "`") {
-          let n = 0;
-          while (s[i + n] === "`") n++;
-          const close = this.codeCloser(n, i + n);
-          if (close === -1) i += n;
-          else {
-            inCode.fill(1, i, close + n);
-            i = close + n;
-          }
-        } else i++;
-      }
-      this.bracketDrop = InlineScan.drops(s.length, (y) => (inCode[y] || e[y] ? 0 : s[y] === "[" ? 1 : s[y] === "]" ? -1 : 0));
+      this.bracketDrop = InlineScan.drops(s.length, (y) => (e[y] ? 0 : s[y] === "[" ? 1 : s[y] === "]" ? -1 : 0));
+      this.scanWork = 8 * s.length + 8 * SCAN_WINDOW;
     }
-    // The opener counts whatever its own escape/code state: depth is 1 just after it, and the
-    // match is the first "]" taking the depth from P(open + 1) one lower.
+    const limit = Math.min(s.length, open + SCAN_WINDOW);
+    // The opener counts whatever its own escape state: depth is 1 just after it.
     const q = this.bracketDrop[open + 1];
-    return q !== -1 && q - 1 < open + SCAN_WINDOW ? q - 1 : -1;
+    const fast = q !== -1 && q - 1 < limit ? q - 1 : -1;
+    const tick = this.next("`", open + 1);
+    if (tick === -1 || tick > (fast === -1 ? limit - 1 : fast) || this.scanWork <= 0) return fast;
+    let depth = 0;
+    let j = open;
+    for (; j < limit; j++) {
+      const c = s[j];
+      if (c === "\\") j++;
+      else if (c === "`") {
+        const close = this.next("`", j + 1);
+        if (close !== -1 && close < limit) j = close;
+      } else if (c === "[") depth++;
+      else if (c === "]" && --depth === 0) break;
+    }
+    this.scanWork -= Math.min(j, limit) - open + 1;
+    return j < limit ? j : -1;
   }
 
   /** Parse "(url)" or "(url "title")" starting at `open` (the "("). Returns url and end index. */

@@ -14,7 +14,7 @@ import {
 } from "@/lib/storage/types";
 
 import { Generation } from "@/lib/client-store";
-import { type DraftAction, DraftSaver, draftReducer, newer, openDraft } from "@/lib/draft";
+import { type DraftAction, DraftSaver, draftReducer, newer, openDraft, type SaveOutcome } from "@/lib/draft";
 import { type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
 
 import { MarkdownEditor } from "./Markdown";
@@ -40,7 +40,12 @@ const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
  * a newer copy arriving in the list updates every field the user hasn't touched; Save sends only
  * touched fields. So an agent's change is neither hidden from the editor nor reverted by it.
  */
-function useRecordEditor<R extends { id: string; updatedAt: string }, F extends object>(list: readonly R[], toForm: (r: R) => F, empty: F) {
+function useRecordEditor<R extends { id: string; updatedAt: string }, F extends object>(
+  list: readonly R[],
+  toForm: (r: R) => F,
+  empty: F,
+  api: { create: (form: F) => Promise<R>; update: (id: string, patch: Partial<F>) => Promise<R> },
+) {
   const [open, setOpen] = useState<{ record: R | null } | null>(null); // record null = new
   const [draft, dispatchState] = useReducer(draftReducer<F>, empty, openDraft);
   // The draft as of the latest action, not the latest render: an async save reads it right
@@ -55,11 +60,20 @@ function useRecordEditor<R extends { id: string; updatedAt: string }, F extends 
   );
   const toFormRef = useRef(toForm);
   toFormRef.current = toForm;
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  // Unmounted (switched tab): an old editor's queued saves must not overwrite newer ones.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   // Each opening (and closing) is a new editor session; async completions carry theirs.
   const sessions = useRef(new Generation()).current;
   const [session, setSession] = useState(0);
   const saver = useRef<{ s: number; v: DraftSaver<F> } | null>(null);
-  const creating = useRef(false);
 
   const start = useCallback(
     (r: R | "new") => {
@@ -95,29 +109,36 @@ function useRecordEditor<R extends { id: string; updatedAt: string }, F extends 
     },
     edit: (patch: Partial<F>) => dispatch({ t: "edit", patch }),
     /**
-     * The saver for the record open now (one per editor session): saves queue behind one in
-     * flight, and each diffs against the copy the previous one saved (DraftSaver).
+     * Save what the editor holds now (DraftSaver: snapshots, queued in order, a new record's
+     * queued saves PATCH the id its POST returned). One saver per editor session.
      */
-    saverFor: (send: (patch: Partial<F>) => Promise<R>) => {
+    save: (): Promise<SaveOutcome> => {
       if (saver.current?.s !== session) {
         const s = session;
+        const alive = () => mounted.current && sessions.isCurrent(s);
         saver.current = {
           s,
-          v: new DraftSaver<F>({
-            draft: () => latest.current,
-            send: async (patch) => toFormRef.current(await send(patch)),
-            applied: (saved, sent) => {
-              dispatch({ t: "rebase", incoming: saved });
-              dispatch({ t: "confirm", sent });
+          v: new DraftSaver<F>(
+            {
+              draft: () => latest.current,
+              create: async (form) => {
+                const r = await apiRef.current.create(form);
+                if (alive()) setOpen({ record: r }); // the editor now edits the created record
+                return { id: r.id, saved: toFormRef.current(r) };
+              },
+              update: async (id, patch) => toFormRef.current(await apiRef.current.update(id, patch)),
+              applied: (saved, sent) => {
+                dispatch({ t: "rebase", incoming: saved });
+                dispatch({ t: "confirm", sent });
+              },
+              alive,
             },
-            alive: () => sessions.isCurrent(s),
-          }),
+            open?.record?.id ?? null,
+          ),
         };
       }
-      return saver.current.v;
+      return saver.current.v.save();
     },
-    /** A new record is being created: a second Save mustn't create it twice. */
-    creating,
   };
 }
 
@@ -125,7 +146,11 @@ function useRecordEditor<R extends { id: string; updatedAt: string }, F extends 
 
 export function NotesSection({ ctx, refresh, deepLink, onOpened, onUserOpen }: SectionProps & DeepLinkProps) {
   const toast = useToast();
-  const ed = useRecordEditor(ctx.notes, noteForm, EMPTY_NOTE);
+  const projectId = ctx.project.id;
+  const ed = useRecordEditor(ctx.notes, noteForm, EMPTY_NOTE, {
+    create: (f) => api.createNote({ projectId, ...f }),
+    update: (id, patch) => api.updateNote(id, patch),
+  });
   const { open, start } = ed;
   // A pending palette lookup must not then replace the editor the user opened (Navigator).
   const userStart = (r: Note | "new") => (onUserOpen?.(), start(r));
@@ -142,19 +167,8 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened, onUserOpen }: S
     if (!title.trim()) return toast("Title required", "error");
     const s = ed.session;
     try {
-      if (!open?.record) {
-        if (ed.creating.current) return;
-        ed.creating.current = true;
-        try {
-          await api.createNote({ projectId: ctx.project.id, title, body });
-        } finally {
-          ed.creating.current = false;
-        }
-        ed.closeIf(s);
-        return refresh();
-      }
-      const id = open.record.id;
-      const r = await ed.saverFor((patch) => api.updateNote(id, patch)).save();
+      // New or existing, first save or queued behind one in flight (DraftSaver).
+      const r = await ed.save();
       if (r === "done") ed.closeIf(s); // never the editor opened since (e.g. note B via the palette)
       if (r !== "queued") refresh();
     } catch (e) {
@@ -225,7 +239,11 @@ const decisionForm = (d: Decision) => ({ title: d.title, status: d.status, conte
 
 export function DecisionsSection({ ctx, refresh, deepLink, onOpened, onUserOpen }: SectionProps & DeepLinkProps) {
   const toast = useToast();
-  const ed = useRecordEditor(ctx.decisions, decisionForm, EMPTY_DECISION);
+  const projectId = ctx.project.id;
+  const ed = useRecordEditor(ctx.decisions, decisionForm, EMPTY_DECISION, {
+    create: (f) => api.createDecision({ projectId, ...f }),
+    update: (id, patch) => api.updateDecision(id, patch),
+  });
   const { open, start, form } = ed;
   const userStart = (r: Decision | "new") => (onUserOpen?.(), start(r));
 
@@ -240,20 +258,9 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened, onUserOpen 
     if (!form.title.trim()) return toast("Title required", "error");
     const s = ed.session;
     try {
-      if (!open?.record) {
-        if (ed.creating.current) return;
-        ed.creating.current = true;
-        try {
-          await api.createDecision({ projectId: ctx.project.id, ...form });
-        } finally {
-          ed.creating.current = false;
-        }
-        ed.closeIf(s);
-        return refresh();
-      }
-      const id = open.record.id;
-      const r = await ed.saverFor((patch) => api.updateDecision(id, patch)).save();
-      if (r === "done") ed.closeIf(s);
+      // New or existing, first save or queued behind one in flight (DraftSaver).
+      const r = await ed.save();
+      if (r === "done") ed.closeIf(s); // never the editor opened since (e.g. note B via the palette)
       if (r !== "queued") refresh();
     } catch (e) {
       toast((e as Error).message, "error");

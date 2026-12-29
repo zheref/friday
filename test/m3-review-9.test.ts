@@ -32,9 +32,11 @@ describe("pass 9 · 1: reverting during an in-flight save still saves the revert
     const sent: Partial<F>[] = [];
     const pending: (() => void)[] = [];
     let alive = true;
-    const saver = new DraftSaver<F>({
+    const saver = new DraftSaver<F>(
+      {
       draft: () => d,
-      send: (patch) =>
+      create: () => Promise.reject(new Error("not new")),
+      update: (_id, patch) =>
         new Promise<F>((res) => {
           sent.push(patch);
           pending.push(() => {
@@ -47,7 +49,9 @@ describe("pass 9 · 1: reverting during an in-flight save still saves the revert
         act({ t: "confirm", sent: revs });
       },
       alive: () => alive,
-    });
+      },
+      "rec_1",
+    );
     return {
       saver,
       edit: (patch: Partial<F>) => act({ t: "edit", patch }),
@@ -116,7 +120,7 @@ describe("pass 9 · 1: reverting during an in-flight save still saves the revert
 
   test("Sections.tsx saves notes and decisions through the editor's DraftSaver", () => {
     const src = readFileSync(new URL("../src/components/Sections.tsx", import.meta.url), "utf8");
-    assert.equal((src.match(/ed\.saverFor\(/g) ?? []).length, 2);
+    assert.equal((src.match(/await ed\.save\(\)/g) ?? []).length, 2);
     assert.ok(!/changes\(ed\.draft\)/.test(src), "no save diffs the rendered (possibly stale) draft");
     assert.equal((src.match(/if \(r === "done"\) ed\.closeIf\(s\)/g) ?? []).length, 2);
   });

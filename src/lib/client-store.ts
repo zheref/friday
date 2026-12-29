@@ -378,6 +378,13 @@ export function settlePart(prev: IndexState, round: number, part: IndexPart, res
 
 export type IndexSummary = "loading" | "complete" | "partial";
 
+/**
+ * The summary Search and the palette show: the index's, but never "complete" while the project
+ * list failed to load — projects are searched too, so the results would silently miss them.
+ */
+export const searchSummary = (index: IndexSummary, projectsFailed: boolean): IndexSummary =>
+  projectsFailed && index === "complete" ? "partial" : index;
+
 /** For the palette and Search: still loading / everything loaded / done, but some parts failed. */
 export function summarize(ix: IndexState): IndexSummary {
   const st = INDEX_PARTS.map((p) => ix.status[p]);

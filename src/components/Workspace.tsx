@@ -19,6 +19,7 @@ import {
   projectTaskList,
   settlePart,
   statusCounts,
+  searchSummary,
   startRound,
   summarize,
   TaskStore,
@@ -109,6 +110,10 @@ function WorkspaceInner() {
   // mixed in. The TaskStore keeps the newest server copy of every task (by updatedAt) plus the
   // patches in flight; views render store.view(task). See lib/client-store.ts.
   const [projects, setProjects] = useState<Project[] | null>(null);
+  // The last /projects load failed (the list shown may be empty or stale): every index round
+  // retries it, so Search and the palette recover once the connection is back.
+  const [projectsFailed, setProjectsFailed] = useState(false);
+  const projectsFailedRef = useRef(false);
   const [ctxState, setCtx] = useState<ProjectContext | null>(null);
   /** The project whose last context load failed (not 404): what's loaded stays on screen. */
   const [ctxFailed, setCtxFailed] = useState<string | null>(null);
@@ -164,9 +169,13 @@ function WorkspaceInner() {
     try {
       setProjects(await api.projects());
       setOffline(false);
+      projectsFailedRef.current = false;
+      setProjectsFailed(false);
     } catch {
       setOffline(true);
       setProjects((p) => p ?? []);
+      projectsFailedRef.current = true;
+      setProjectsFailed(true);
     }
   }, []);
 
@@ -206,6 +215,8 @@ function WorkspaceInner() {
     if (!wantIndex) return;
     const round = ++indexRound.current;
     setIndex((prev) => startRound(prev, round));
+    // Projects are part of what Search and the palette search: retry them if they failed.
+    if (projectsFailedRef.current) void loadProjects();
     const loads: Record<IndexPart, () => Promise<unknown[]>> = { tasks: api.tasks, notes: api.notes, decisions: api.decisions, links: api.links };
     for (const part of Object.keys(loads) as IndexPart[]) {
       loads[part]().then(
@@ -216,7 +227,7 @@ function WorkspaceInner() {
         () => setIndex((prev) => settlePart(prev, round, part, { ok: false })),
       );
     }
-  }, [wantIndex, indexRev, store]);
+  }, [wantIndex, indexRev, store, loadProjects]);
   const retryIndex = useCallback(() => setIndexRev((r) => r + 1), []);
 
   const refresh = useCallback(() => {
@@ -320,7 +331,7 @@ function WorkspaceInner() {
   // draft never rebases onto an optimistic copy, so a failed save leaves the draft intact.
   const openRaw = ctx?.tasks.find((t) => t.id === openTaskId) ?? indexTasks?.find((t) => t.id === openTaskId);
   const openTaskObj = openRaw ? store.confirmedCopy(openRaw) : null;
-  const indexSummary = summarize(index);
+  const indexSummary = searchSummary(summarize(index), projectsFailed);
   const overdue = useMemo(() => allTasks.filter((t) => !isFinished(t.status) && deadlineBucket(t.deadline, today) === "overdue").length, [allTasks, today]);
   const docs = useMemo<SearchDoc[]>(
     () =>

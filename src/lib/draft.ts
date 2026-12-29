@@ -122,59 +122,102 @@ export class SaveGate {
   }
 }
 
+/** What one Save asked for: the draft's value and edit revisions at the moment it was clicked. */
+interface SaveSnapshot<T> {
+  value: T;
+  revs: Revs<T>;
+}
+
+export interface DraftSaverIO<T extends object> {
+  /** The editor's draft now (as of its latest action, not its latest render). */
+  draft: () => Draft<T>;
+  /** Create the record (it is new): its id, and the saved copy as a form. */
+  create: (value: T) => Promise<{ id: string; saved: T }>;
+  /** Patch the record: the saved copy as a form. */
+  update: (id: string, patch: Partial<T>) => Promise<T>;
+  /** A save landed: rebase the draft on `saved`, confirm the revisions it sent. */
+  applied: (saved: T, sent: Revs<T>) => void;
+  /** The editor that asked is still open and mounted. */
+  alive: () => boolean;
+}
+
+export type SaveOutcome = "done" | "dirty" | "queued" | "stale";
+
 /**
- * Saves an open record's draft so the LATEST desired state always lands. While a save is in
- * flight the draft's base is still the copy it opened from, so diffing a second save against
- * it is wrong: B in flight, the user reverts to A and saves — "A vs base A" is empty, the
- * editor would close, and the database would keep B. Instead a save requested mid-flight is
- * queued; when the first answers, the draft is rebased on the saved copy (base = B) and the
- * queued save diffs against THAT, sending A.
+ * Saves one open record (new or existing) so exactly what the user asked for lands, in order.
  *
- * After a save: clean → `done` (close the editor); still dirty without a new request → stays
- * open (the newer edits are the user's, unsaved). `alive` false (the editor closed or another
- * record opened) stops it before any further request.
+ * - Each Save is a SNAPSHOT of the draft when it was clicked. A Save while one is in flight
+ *   queues its snapshot (a later one replaces it); nothing typed after a click is ever sent
+ *   unless the user saves again.
+ * - Each snapshot is diffed against the copy the previous save returned (the draft's rebased
+ *   base), so "B in flight, revert to A, save" sends A after B.
+ * - A new record's queued snapshot becomes a PATCH to the id the POST returned.
+ * - A failed request's outcome is unknown (the server may have committed it), so the baseline
+ *   is no longer trusted: the next save sends every touched field, equal to the base or not.
+ * - It resolves "done" when the draft matches the last saved copy (close the editor), "dirty"
+ *   when the user edited after their last Save (keep it open), "stale" once the editor closed
+ *   or unmounted (nothing further is sent), "queued" for a Save that joined one in flight.
  */
 export class DraftSaver<T extends object> {
+  private io: DraftSaverIO<T>;
+  private id: string | null;
   private running = false;
-  private again = false;
-  private o: {
-    draft: () => Draft<T>;
-    send: (patch: Partial<T>) => Promise<T>;
-    applied: (saved: T, sent: Revs<T>) => void;
-    alive: () => boolean;
-  };
-  constructor(o: DraftSaver<T>["o"]) {
-    this.o = o;
+  private queued: SaveSnapshot<T> | null = null;
+  private uncertain = false;
+  constructor(io: DraftSaverIO<T>, id: string | null) {
+    this.io = io;
+    this.id = id;
   }
   get busy(): boolean {
     return this.running;
   }
 
-  /** Resolves "done" (clean: close), "dirty" (newer unsaved edits: keep open), "queued" or "stale". */
-  async save(): Promise<"done" | "dirty" | "queued" | "stale"> {
+  async save(): Promise<SaveOutcome> {
+    const d = this.io.draft();
+    const snap: SaveSnapshot<T> = { value: d.value, revs: { ...d.revs } };
     if (this.running) {
-      this.again = true;
+      this.queued = snap;
       return "queued";
     }
     this.running = true;
     try {
-      for (;;) {
-        this.again = false;
-        if (!this.o.alive()) return "stale";
-        const d = this.o.draft();
-        const patch = draftChanges(d, Object.keys(d.base) as (keyof T)[]);
-        if (!Object.keys(patch).length) return "done";
-        const sent = submittedRevs(d, patch);
-        const saved = await this.o.send(patch);
-        if (!this.o.alive()) return "stale";
-        this.o.applied(saved, sent);
-        const after = confirmDraft(rebaseDraft(this.o.draft(), saved), sent);
-        if (this.again) continue; // saved again mid-flight: send the latest (against base = saved)
-        return Object.keys(draftChanges(after, Object.keys(after.base) as (keyof T)[])).length ? "dirty" : "done";
+      for (let next: SaveSnapshot<T> | null = snap; next; ) {
+        if (!this.io.alive()) return "stale";
+        await this.send(next);
+        if (!this.io.alive()) return "stale";
+        next = this.queued;
+        this.queued = null;
       }
+      const now = this.io.draft();
+      return Object.keys(draftChanges(now, Object.keys(now.base) as (keyof T)[])).length ? "dirty" : "done";
     } finally {
       this.running = false;
-      this.again = false;
+      this.queued = null;
     }
+  }
+
+  private async send(snap: SaveSnapshot<T>): Promise<void> {
+    if (this.id === null) {
+      const r = await this.io.create(snap.value);
+      this.id = r.id;
+      this.io.applied(r.saved, snap.revs);
+      return;
+    }
+    const v: Draft<T> = { value: snap.value, base: this.io.draft().base, revs: snap.revs };
+    let patch: Partial<T>;
+    if (this.uncertain) {
+      patch = {};
+      for (const k of Object.keys(snap.revs) as (keyof T)[]) patch[k] = snap.value[k];
+    } else patch = draftChanges(v, Object.keys(v.base) as (keyof T)[]);
+    if (!Object.keys(patch).length) return;
+    let saved: T;
+    try {
+      saved = await this.io.update(this.id, patch);
+    } catch (err) {
+      this.uncertain = true; // it may have committed: don't trust the base any more
+      throw err;
+    }
+    this.uncertain = false;
+    this.io.applied(saved, submittedRevs(v, patch));
   }
 }
