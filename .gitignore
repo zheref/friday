@@ -24,7 +24,7 @@ coverage/
 *.sqlite-journal
 *.sqlite-wal
 *.sqlite-shm
-attachments/
+/attachments/
 
 # local worktrees
 .worktrees/

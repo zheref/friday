@@ -1,4 +1,4 @@
-import { handle, markdownResponse, notFound, ok } from "@/lib/api";
+import { handle, idParam, markdownResponse, notFound, ok } from "@/lib/api";
 import { taskToMarkdown } from "@/lib/markdown";
 import { getStorage } from "@/lib/storage";
 
@@ -6,6 +6,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export const GET = handle<{ id: string }>(async (req, { id }) => {
+  idParam(id, "Task", "tsk");
   const s = getStorage();
   const task = await s.getTask(id);
   if (!task) throw notFound("Task");

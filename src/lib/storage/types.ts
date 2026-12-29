@@ -1,6 +1,8 @@
 // Friday domain model + the storage contract every backend must honour.
 // Nothing outside src/lib/storage should know which backend is in use.
 
+import type { ImportReport, WorkspaceSnapshot } from "../backup";
+
 export const PROJECT_STATUSES = ["active", "paused", "completed", "archived"] as const;
 export const TASK_STATUSES = ["todo", "in_progress", "blocked", "done", "cancelled"] as const;
 export const TASK_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
@@ -182,15 +184,26 @@ export interface StorageAdapter {
   deleteAttachment(id: string): Promise<boolean>;
 
   getProjectContext(id: string): Promise<ProjectContext | null>;
+
+  /** True when the workspace holds no projects (and therefore nothing else). */
+  isEmpty(): Promise<boolean>;
+  /** Full, consistent snapshot of every record (attachment metadata only). */
+  exportWorkspace(appVersion: string): Promise<WorkspaceSnapshot>;
+  /**
+   * Restore a VALIDATED snapshot atomically, preserving ids and timestamps. Refuses (conflict)
+   * when the workspace is not empty unless `replace` is set, which wipes existing records first.
+   */
+  importWorkspace(snapshot: WorkspaceSnapshot, opts?: { replace?: boolean }): Promise<ImportReport>;
+  /** Release resources (tests, shutdown). */
+  close(): void;
 }
 
 /** Thrown for caller mistakes (bad references, constraint violations). Routes map it to 4xx. */
 export class StorageError extends Error {
-  constructor(
-    message: string,
-    public readonly code: "not_found" | "conflict" | "invalid" = "invalid",
-  ) {
+  readonly code: "not_found" | "conflict" | "invalid";
+  constructor(message: string, code: "not_found" | "conflict" | "invalid" = "invalid") {
     super(message);
     this.name = "StorageError";
+    this.code = code;
   }
 }

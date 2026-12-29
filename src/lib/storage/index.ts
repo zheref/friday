@@ -1,18 +1,14 @@
 import "server-only";
 
-import { getDataPaths } from "../config";
-import { SqliteStorageAdapter } from "./sqlite";
+import { createStorage } from "./factory";
 import type { StorageAdapter } from "./types";
 
 export * from "./types";
+export { SUPPORTED_ADAPTERS, UnsupportedStorageAdapterError, resolveAdapterName } from "./factory";
 
 const g = globalThis as unknown as { __fridayStorage?: StorageAdapter };
 
-/** Process-wide storage singleton (survives dev hot reloads). Swap the backend here. */
+/** Process-wide storage singleton (survives dev hot reloads). Backend chosen by FRIDAY_STORAGE_ADAPTER. */
 export function getStorage(): StorageAdapter {
-  if (!g.__fridayStorage) {
-    const { dbPath, attachmentsDir } = getDataPaths();
-    g.__fridayStorage = new SqliteStorageAdapter(dbPath, attachmentsDir);
-  }
-  return g.__fridayStorage;
+  return (g.__fridayStorage ??= createStorage());
 }

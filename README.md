@@ -8,13 +8,24 @@ Next.js App Router + TypeScript + Tailwind, installable PWA, SQLite through Node
 ```bash
 npm install
 npm run dev              # http://127.0.0.1:3000 (dev, no service worker)
-npm run build && npm run start          # production, bound to 127.0.0.1 (PORT, default 3000)
+npm run build && npm run start          # production (scripts/serve.mjs), bound to 127.0.0.1 (PORT, default 3000)
 FRIDAY_PORT=4000 npm run start:intranet # production, bound to 0.0.0.0. See "Security" below
 npm run cli -- help      # or link it: npm link && friday help
-npm run smoke            # health + CRUD smoke test against a running server (FRIDAY_URL)
+
+npm run typecheck        # tsc --noEmit
+npm test                 # node:test suite (storage, markdown, auth gate, backup, seed); no extra deps
+npm run smoke            # boots the build on free loopback ports with throwaway data dirs and
+                         # exercises health, CRUD, validation, seed, backup and the access gate
 ```
 
-Node ≥ 22.13 is required (developed on Node 24). Every script sets `NEXT_TELEMETRY_DISABLED=1`.
+Node 24 is required for `npm test`, which uses the built-in TypeScript type stripping; the app itself runs on Node 22.13 or later. Every script sets `NEXT_TELEMETRY_DISABLED=1`.
+The same verbs are declared in `nen/contract.json`, so `nen shu typecheck|test|build|run` work too.
+
+## First run, seed, backup
+
+- **Empty workspace:** the UI shows an onboarding card with **Create first project** and **Load sample workspace**. The same seed is available as `POST /api/v1/seed` or `friday seed`. It refuses if projects already exist; `?force=1` / `--force` adds the sample projects alongside yours and never deletes anything.
+- **Backup:** `GET /api/v1/backup` (or `friday backup export --out backup.json`) returns every record as one JSON document. Attachments are included as metadata only; their files stay in `$FRIDAY_DATA_DIR/attachments`.
+- **Restore:** `POST /api/v1/backup` (or `friday backup import backup.json`) validates the whole document first, then imports it atomically with the original ids and timestamps. It refuses a non-empty workspace unless you pass `?mode=replace` / `--replace`. An attachment row is restored only if its file is already present with the same sha256; otherwise it is skipped and listed in the report. To move machines, copy the data dir, or restore the JSON and copy `attachments/` alongside it.
 
 ## Data
 
@@ -31,7 +42,13 @@ Back up by copying the data dir while the server is stopped.
 ```
 src/lib/storage/types.ts    domain model + StorageAdapter interface (the only persistence seam)
 src/lib/storage/sqlite.ts   SqliteStorageAdapter (node:sqlite, WAL, FK cascades, user_version migrations)
-src/lib/storage/index.ts    getStorage() singleton, the place to swap backends
+src/lib/storage/factory.ts  FRIDAY_STORAGE_ADAPTER selector (sqlite; clear errors for planned/unknown adapters)
+src/lib/storage/index.ts    getStorage() singleton
+src/lib/auth.ts             optional access gate: token config, loopback detection, Bearer, signed session cookies
+src/lib/backup.ts           backup format + strict validation
+src/lib/seed.ts             sample workspace
+scripts/serve.mjs           production server: stamps the real client address for the gate, then hands off to Next.js
+scripts/lan/friday.conf     lanctl deployment config (port 3130, 0.0.0.0)
 src/lib/markdown.ts         copy-paste-all exporters (task / full project context)
 src/lib/api.ts              route helpers: validation, uniform errors, cross-origin write guard
 src/app/api/v1/**           REST API
@@ -45,8 +62,24 @@ skills/friday/SKILL.md      teaches local agents to use Friday
 
 `p` new project · `n` new task · `[`/`]` switch project · `1–5` tabs · `j`/`k` move · `↵` open · `x` toggle done · `c` copy full context · `⌘S` save · `Esc` close · `?` help
 
-## Security
+## Security and LAN serving
 
-- There is no authentication in M1. `start` binds to loopback only. `start:intranet` exposes full read/write to anyone on your LAN, so use it only on trusted networks.
-- Browser writes are refused unless they come from the same origin, which blocks CSRF from other websites against `127.0.0.1`. Non-browser clients such as the CLI and agents are not affected.
+**No token configured (default):** the server is open, as in M1. `start` binds to loopback only. `start:intranet` without a token prints a warning, because anyone on your LAN could then read and change your data.
+
+**Access gate:** set `FRIDAY_ACCESS_TOKEN` (at least 16 characters), or put it in an owner-only dotenv file and point `FRIDAY_LAN_ENV_FILE` at it, e.g. `~/.config/friday/lan.env`. The file is parsed without any expansion or evaluation, only the `FRIDAY_*` keys are read, and the token is never logged or returned.
+
+- **Loopback** requests (`127.0.0.1`, `::1`, `localhost`) pass without a token, unless `FRIDAY_AUTH_LOOPBACK=1` is set.
+- **Everything else** needs either `Authorization: Bearer <token>` (checked in constant time) or a session cookie from `/unlock`. The cookie is `HttpOnly; SameSite=Lax`, HMAC-signed, lasts 30 days, and becomes invalid when the token changes.
+- **Failed logins** are throttled: 10 failures per client in 15 minutes.
+- **`GET /api/v1/health`** stays public and returns only `{ ok, version, storage: { ok, backend, schemaVersion }, authRequired }`.
+- **The CLI** takes the token from `FRIDAY_ACCESS_TOKEN` or `--token` and exits with code 4 when authentication is missing or rejected.
+- **How loopback is detected:** `scripts/serve.mjs` stamps each request with the real socket address, overwriting anything the client sent, including `X-Forwarded-For`. A request also counts as loopback only if its `Host` is a loopback name, which defeats DNS rebinding. Under bare `next start` or `next dev` that stamp is missing, so a configured gate fails closed and every client must authenticate.
+- **A misconfigured gate** (unreadable env file, too-short token) refuses non-loopback access with a 503 instead of opening up.
+
+**Always on:**
+- Browser writes are refused unless they come from the same origin, which blocks CSRF against `127.0.0.1`.
+- Inputs are validated strictly: unknown fields are rejected, bodies are capped at 1 MB, ids must be well-formed, and dates must be ISO.
+- Pages send security headers: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and `Permissions-Policy`.
 - Attachments are served with `nosniff` and a sandboxing CSP. Only images, plain text and PDF render inline; everything else downloads.
+
+**Persistent LAN deployment:** `scripts/lan/friday.conf` is a lanctl config following the `watchman.conf` pattern. It builds with `npm ci && npm run build` and runs `exec node scripts/serve.mjs --hostname 0.0.0.0 --port 3130`, with `FRIDAY_LAN_ENV_FILE` and `FRIDAY_DATA_DIR` passed through its env file.

@@ -1,4 +1,4 @@
-import { handle, markdownResponse, notFound, ok } from "@/lib/api";
+import { handle, idParam, markdownResponse, notFound, ok } from "@/lib/api";
 import { projectToMarkdown } from "@/lib/markdown";
 import { getStorage } from "@/lib/storage";
 
@@ -6,6 +6,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export const GET = handle<{ id: string }>(async (req, { id }) => {
+  idParam(id, "Project", "prj");
   const ctx = await getStorage().getProjectContext(id);
   if (!ctx) throw notFound("Project");
   const url = new URL(req.url);

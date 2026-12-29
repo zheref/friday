@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
+import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
 import {
   type Assignee,
   type Attachment,
@@ -136,11 +137,12 @@ function parseJson<T>(raw: unknown, fallback: T): T {
 export class SqliteStorageAdapter implements StorageAdapter {
   readonly backend = "sqlite";
   private db: DatabaseSync;
+  private readonly dbPath: string;
+  private readonly attachmentsDir: string;
 
-  constructor(
-    private readonly dbPath: string,
-    private readonly attachmentsDir: string,
-  ) {
+  constructor(dbPath: string, attachmentsDir: string) {
+    this.dbPath = dbPath;
+    this.attachmentsDir = attachmentsDir;
     fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     fs.mkdirSync(attachmentsDir, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(dbPath);
@@ -719,6 +721,138 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const ok = this.run("DELETE FROM attachments WHERE id = $id", { id }).changes > 0;
     if (ok) this.removeBlob(id);
     return ok;
+  }
+
+  // ---- backup / restore -----------------------------------------------------
+
+  async isEmpty(): Promise<boolean> {
+    return !this.get("SELECT 1 AS x FROM projects LIMIT 1");
+  }
+
+  async exportWorkspace(appVersion: string): Promise<WorkspaceSnapshot> {
+    // One read transaction so the snapshot is internally consistent.
+    this.db.exec("BEGIN");
+    try {
+      const { user_version } = this.get("PRAGMA user_version") as { user_version: number };
+      const snap: WorkspaceSnapshot = {
+        format: BACKUP_FORMAT,
+        version: BACKUP_VERSION,
+        exportedAt: now(),
+        app: { name: "friday", version: appVersion, schemaVersion: Number(user_version) },
+        projects: this.all("SELECT * FROM projects ORDER BY created_at, id").map((r) => this.toProject(r)),
+        tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")),
+        notes: this.all("SELECT * FROM notes ORDER BY created_at, id").map((r) => this.toNote(r)),
+        decisions: this.all("SELECT * FROM decisions ORDER BY created_at, id").map((r) => this.toDecision(r)),
+        links: this.all("SELECT * FROM project_links ORDER BY created_at, id").map((r) => this.toLink(r)),
+        attachments: this.all("SELECT * FROM attachments ORDER BY created_at, id").map((r) => this.toAttachment(r)),
+      };
+      return snap;
+    } finally {
+      this.db.exec("COMMIT");
+    }
+  }
+
+  private blobMatches(id: string, sha256: string, size: number): string | null {
+    let data: Buffer;
+    try {
+      data = fs.readFileSync(this.blobPath(id));
+    } catch {
+      return "file not found in attachments directory";
+    }
+    if (data.byteLength !== size) return "file size differs";
+    if (createHash("sha256").update(data).digest("hex") !== sha256) return "file checksum differs";
+    return null;
+  }
+
+  async importWorkspace(snap: WorkspaceSnapshot, opts: { replace?: boolean } = {}): Promise<ImportReport> {
+    const empty = await this.isEmpty();
+    if (!empty && !opts.replace) {
+      throw new StorageError("Workspace is not empty; pass replace to overwrite it", "conflict");
+    }
+    const skippedAttachments: ImportReport["skippedAttachments"] = [];
+    const keepAttachments = snap.attachments.filter((a) => {
+      const reason = this.blobMatches(a.id, a.sha256, a.size);
+      if (reason) skippedAttachments.push({ id: a.id, filename: a.filename, reason });
+      return !reason;
+    });
+    const previousBlobs = empty ? [] : this.all("SELECT id FROM attachments").map((r) => String(r.id));
+
+    this.guard(() =>
+      this.tx(() => {
+        if (!empty) {
+          // Children first is unnecessary with cascades, but explicit is clearer.
+          for (const t of ["task_assignees", "attachments", "project_links", "decisions", "notes", "tasks", "projects"]) {
+            this.db.exec(`DELETE FROM ${t}`);
+          }
+        }
+        for (const p of snap.projects) {
+          this.run(
+            `INSERT INTO projects (id, name, description, status, metadata, created_at, updated_at)
+             VALUES ($id, $name, $description, $status, $metadata, $c, $u)`,
+            { id: p.id, name: p.name, description: p.description, status: p.status, metadata: JSON.stringify(p.metadata), c: p.createdAt, u: p.updatedAt },
+          );
+        }
+        for (const t of snap.tasks) {
+          this.run(
+            `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, created_at, updated_at)
+             VALUES ($id, $p, $title, $body, $status, $priority, $deadline, $c, $u)`,
+            { id: t.id, p: t.projectId, title: t.title, body: t.body, status: t.status, priority: t.priority, deadline: t.deadline, c: t.createdAt, u: t.updatedAt },
+          );
+          this.writeAssignees(t.id, t.assignees);
+        }
+        for (const n of snap.notes) {
+          this.run(
+            "INSERT INTO notes (id, project_id, title, body, created_at, updated_at) VALUES ($id, $p, $title, $body, $c, $u)",
+            { id: n.id, p: n.projectId, title: n.title, body: n.body, c: n.createdAt, u: n.updatedAt },
+          );
+        }
+        for (const d of snap.decisions) {
+          this.run(
+            `INSERT INTO decisions (id, project_id, title, status, context, decision, consequences, decided_at, created_at, updated_at)
+             VALUES ($id, $p, $title, $status, $context, $decision, $consequences, $decidedAt, $c, $u)`,
+            { id: d.id, p: d.projectId, title: d.title, status: d.status, context: d.context, decision: d.decision, consequences: d.consequences, decidedAt: d.decidedAt, c: d.createdAt, u: d.updatedAt },
+          );
+        }
+        for (const l of snap.links) {
+          this.run(
+            "INSERT INTO project_links (id, from_project_id, to_project_id, kind, note, created_at) VALUES ($id, $f, $t, $kind, $note, $c)",
+            { id: l.id, f: l.fromProjectId, t: l.toProjectId, kind: l.kind, note: l.note, c: l.createdAt },
+          );
+        }
+        for (const a of keepAttachments) {
+          this.run(
+            `INSERT INTO attachments (id, project_id, task_id, filename, mime_type, size, sha256, created_at)
+             VALUES ($id, $p, $t, $filename, $mime, $size, $sha, $c)`,
+            { id: a.id, p: a.projectId, t: a.taskId, filename: a.filename, mime: a.mimeType, size: a.size, sha: a.sha256, c: a.createdAt },
+          );
+        }
+      }),
+    );
+
+    // Replace mode: drop files that no longer belong to any attachment row.
+    const kept = new Set(keepAttachments.map((a) => a.id));
+    for (const id of previousBlobs) if (!kept.has(id)) this.removeBlob(id);
+
+    return {
+      mode: empty ? "empty" : "replace",
+      imported: {
+        projects: snap.projects.length,
+        tasks: snap.tasks.length,
+        notes: snap.notes.length,
+        decisions: snap.decisions.length,
+        links: snap.links.length,
+        attachments: keepAttachments.length,
+      },
+      skippedAttachments,
+    };
+  }
+
+  close() {
+    try {
+      this.db.close();
+    } catch {
+      /* already closed */
+    }
   }
 
   // ---- aggregate ------------------------------------------------------------

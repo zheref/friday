@@ -1,0 +1,164 @@
+// Workspace backup format + strict validation. Pure: no storage, no IO.
+
+import {
+  ASSIGNEE_KINDS,
+  type Attachment,
+  type Decision,
+  DECISION_STATUSES,
+  LINK_KINDS,
+  type Note,
+  type Project,
+  type ProjectLink,
+  PROJECT_STATUSES,
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  type Task,
+} from "./storage/types";
+
+export const BACKUP_FORMAT = "friday-backup";
+export const BACKUP_VERSION = 1;
+
+export interface WorkspaceSnapshot {
+  format: typeof BACKUP_FORMAT;
+  version: typeof BACKUP_VERSION;
+  exportedAt: string;
+  app: { name: "friday"; version: string; schemaVersion: number };
+  projects: Project[];
+  tasks: Task[];
+  notes: Note[];
+  decisions: Decision[];
+  links: ProjectLink[];
+  /** Metadata only; file bytes stay in $FRIDAY_DATA_DIR/attachments. */
+  attachments: Attachment[];
+}
+
+export interface ImportReport {
+  mode: "empty" | "replace";
+  imported: Record<"projects" | "tasks" | "notes" | "decisions" | "links" | "attachments", number>;
+  /** Attachment rows skipped because their file is not on disk (or its sha256 differs). */
+  skippedAttachments: { id: string; filename: string; reason: string }[];
+}
+
+export class BackupValidationError extends Error {
+  readonly issues: string[];
+  constructor(issues: string[]) {
+    super(`Invalid backup: ${issues.slice(0, 5).join("; ")}${issues.length > 5 ? ` (+${issues.length - 5} more)` : ""}`);
+    this.name = "BackupValidationError";
+    this.issues = issues;
+  }
+}
+
+const ID = /^[a-z]{2,6}_[A-Za-z0-9_-]{4,64}$/;
+const MAX_TEXT = 200_000;
+
+type Check = (v: unknown) => string | null;
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+const id = (prefix: string): Check => (v) =>
+  typeof v === "string" && ID.test(v) && v.startsWith(`${prefix}_`) ? null : `must be an id starting with "${prefix}_"`;
+const text = (max = MAX_TEXT, required = false): Check => (v) =>
+  typeof v !== "string" ? "must be a string" : v.length > max ? `exceeds ${max} chars` : required && !v.trim() ? "must not be empty" : null;
+const iso: Check = (v) => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? null : "must be an ISO timestamp");
+const isoOrNull: Check = (v) => (v === null ? null : iso(v));
+const oneOf = (allowed: readonly string[]): Check => (v) =>
+  typeof v === "string" && allowed.includes(v) ? null : `must be one of ${allowed.join("|")}`;
+const nullable = (c: Check): Check => (v) => (v === null ? null : c(v));
+const metadataCheck: Check = (v) =>
+  !isObj(v) ? "must be an object" : JSON.stringify(v).length > 64_000 ? "exceeds 64 KB" : null;
+const nonNegInt: Check = (v) => (Number.isInteger(v) && (v as number) >= 0 ? null : "must be a non-negative integer");
+const sha: Check = (v) => (typeof v === "string" && /^[a-f0-9]{64}$/.test(v) ? null : "must be a sha256 hex digest");
+const assigneesCheck: Check = (v) => {
+  if (!Array.isArray(v)) return "must be an array";
+  if (v.length > 50) return "has more than 50 entries";
+  for (const a of v) {
+    if (!isObj(a) || !(ASSIGNEE_KINDS as readonly string[]).includes(a.kind as string)) return "has an entry with an invalid kind";
+    if (typeof a.name !== "string" || !a.name.trim() || a.name.length > 120) return "has an entry with an invalid name";
+  }
+  return null;
+};
+
+const SCHEMAS: Record<string, Record<string, Check>> = {
+  projects: {
+    id: id("prj"), name: text(200, true), description: text(), status: oneOf(PROJECT_STATUSES), metadata: metadataCheck,
+    createdAt: iso, updatedAt: iso,
+  },
+  tasks: {
+    id: id("tsk"), projectId: id("prj"), title: text(300, true), body: text(), status: oneOf(TASK_STATUSES),
+    priority: oneOf(TASK_PRIORITIES), deadline: isoOrNull, assignees: assigneesCheck, createdAt: iso, updatedAt: iso,
+  },
+  notes: { id: id("note"), projectId: id("prj"), title: text(300, true), body: text(), createdAt: iso, updatedAt: iso },
+  decisions: {
+    id: id("dec"), projectId: id("prj"), title: text(300, true), status: oneOf(DECISION_STATUSES), context: text(),
+    decision: text(), consequences: text(), decidedAt: isoOrNull, createdAt: iso, updatedAt: iso,
+  },
+  links: {
+    id: id("lnk"), fromProjectId: id("prj"), toProjectId: id("prj"), kind: oneOf(LINK_KINDS), note: text(2000), createdAt: iso,
+  },
+  attachments: {
+    id: id("att"), projectId: id("prj"), taskId: nullable(id("tsk")), filename: text(255, true), mimeType: text(255, true),
+    size: nonNegInt, sha256: sha, createdAt: iso,
+  },
+};
+
+const MAX_ROWS = 100_000;
+
+/** Validate an untrusted JSON value as a backup. Returns it typed, or throws with every issue found. */
+export function validateBackup(input: unknown): WorkspaceSnapshot {
+  const issues: string[] = [];
+  if (!isObj(input)) throw new BackupValidationError(["backup must be a JSON object"]);
+  if (input.format !== BACKUP_FORMAT) issues.push(`format must be "${BACKUP_FORMAT}"`);
+  if (input.version !== BACKUP_VERSION) issues.push(`version ${String(input.version)} is not supported (expected ${BACKUP_VERSION})`);
+
+  for (const [collection, schema] of Object.entries(SCHEMAS)) {
+    const rows = input[collection];
+    if (!Array.isArray(rows)) {
+      issues.push(`${collection} must be an array`);
+      continue;
+    }
+    if (rows.length > MAX_ROWS) issues.push(`${collection} has more than ${MAX_ROWS} rows`);
+    const seen = new Set<string>();
+    rows.forEach((row, i) => {
+      if (!isObj(row)) return issues.push(`${collection}[${i}] must be an object`);
+      for (const [field, check] of Object.entries(schema)) {
+        const problem = check(row[field]);
+        if (problem) issues.push(`${collection}[${i}].${field} ${problem}`);
+      }
+      const extra = Object.keys(row).filter((k) => !(k in schema));
+      if (extra.length) issues.push(`${collection}[${i}] has unknown field(s): ${extra.join(", ")}`);
+      if (typeof row.id === "string") {
+        if (seen.has(row.id)) issues.push(`${collection}[${i}].id "${row.id}" is duplicated`);
+        seen.add(row.id);
+      }
+    });
+    if (issues.length > 200) break;
+  }
+  if (issues.length) throw new BackupValidationError(issues);
+
+  // Referential integrity.
+  const snap = input as unknown as WorkspaceSnapshot;
+  const projectIds = new Set(snap.projects.map((p) => p.id));
+  const taskProject = new Map(snap.tasks.map((t) => [t.id, t.projectId]));
+  const ref = (where: string, pid: string) => projectIds.has(pid) || issues.push(`${where} references unknown project ${pid}`);
+  snap.tasks.forEach((t, i) => ref(`tasks[${i}]`, t.projectId));
+  snap.notes.forEach((n, i) => ref(`notes[${i}]`, n.projectId));
+  snap.decisions.forEach((d, i) => ref(`decisions[${i}]`, d.projectId));
+  const linkKeys = new Set<string>();
+  snap.links.forEach((l, i) => {
+    ref(`links[${i}]`, l.fromProjectId);
+    ref(`links[${i}]`, l.toProjectId);
+    if (l.fromProjectId === l.toProjectId) issues.push(`links[${i}] links a project to itself`);
+    const key = `${l.fromProjectId}|${l.toProjectId}|${l.kind}`;
+    if (linkKeys.has(key)) issues.push(`links[${i}] duplicates another link`);
+    linkKeys.add(key);
+  });
+  snap.attachments.forEach((a, i) => {
+    ref(`attachments[${i}]`, a.projectId);
+    if (a.taskId) {
+      const owner = taskProject.get(a.taskId);
+      if (!owner) issues.push(`attachments[${i}] references unknown task ${a.taskId}`);
+      else if (owner !== a.projectId) issues.push(`attachments[${i}] task belongs to a different project`);
+    }
+  });
+  if (issues.length) throw new BackupValidationError(issues);
+  return snap;
+}

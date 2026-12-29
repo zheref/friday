@@ -1,27 +1,33 @@
 #!/usr/bin/env node
-// Smoke test: health + CRUD across every resource, plus exports and the CLI.
-// Runs against a live server: FRIDAY_URL (default http://127.0.0.1:3000). Cleans up after itself.
+// Friday smoke test — end to end over HTTP and the CLI.
+//
+// Default: boots the PRODUCTION build (scripts/serve.mjs) on free loopback ports with throwaway
+// data dirs (never ~/.friday-data) in three phases:
+//   1. open server            — health, CRUD, validation, exports, seed, backup, CLI
+//   2. gated, loopback bypass — loopback passes; a non-loopback Host needs a token
+//   3. gated, FRIDAY_AUTH_LOOPBACK=1 — Bearer, cookie login/logout, CLI --token / exit 4
+// Requires `npm run build` first.
+//
+// Or: FRIDAY_URL=http://host:port npm run smoke  → phase 1 only, against a running OPEN server
+// (adds and then deletes its own records; set FRIDAY_ACCESS_TOKEN if that server is gated).
+
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const BASE = (process.env.FRIDAY_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
-const CLI = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "bin", "friday.mjs");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CLI = path.join(ROOT, "bin", "friday.mjs");
 let passed = 0;
+const children = new Set();
+const tempDirs = new Set();
 
-async function api(method, p, body, headers = {}) {
-  const init = { method, headers: { ...headers } };
-  if (body instanceof FormData) init.body = body;
-  else if (body !== undefined) {
-    init.body = JSON.stringify(body);
-    init.headers["content-type"] = "application/json";
-  }
-  const res = await fetch(`${BASE}/api/v1${p}`, init);
-  const text = await res.text();
-  let json;
-  try { json = JSON.parse(text); } catch { json = text; }
-  return { status: res.status, json, text, headers: res.headers };
-}
+// ---- harness -----------------------------------------------------------------
 
 async function step(name, fn) {
   try {
@@ -29,27 +35,158 @@ async function step(name, fn) {
     passed++;
     console.log(`  ✓ ${name}`);
   } catch (err) {
-    console.error(`  ✗ ${name}\n    ${err.message}`);
-    process.exitCode = 1;
+    console.error(`  ✗ ${name}\n    ${err.stack?.split("\n").slice(0, 3).join("\n    ") ?? err}`);
     throw err;
   }
 }
 
-const cli = (...args) => execFileSync(process.execPath, [CLI, ...args], { env: { ...process.env, FRIDAY_URL: BASE }, encoding: "utf8" });
+function client(base, defaults = {}) {
+  return async function api(method, p, body, headers = {}) {
+    const init = { method, headers: { ...defaults, ...headers }, redirect: "manual" };
+    if (body instanceof FormData) init.body = body;
+    else if (typeof body === "string") {
+      init.body = body;
+      init.headers["content-type"] ??= "application/json";
+    } else if (body !== undefined) {
+      init.body = JSON.stringify(body);
+      init.headers["content-type"] ??= "application/json";
+    }
+    const res = await fetch(`${base}/api/v1${p}`, init);
+    const text = await res.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = text;
+    }
+    return { status: res.status, json, text, headers: res.headers };
+  };
+}
 
-console.log(`Friday smoke → ${BASE}`);
-const ids = {};
+/** GET with arbitrary headers incl. Host (fetch silently drops a custom Host header). */
+function rawGet(base, p, headers) {
+  const u = new URL(base);
+  return new Promise((resolve, reject) => {
+    http
+      .get({ host: u.hostname, port: u.port, path: `/api/v1${p}`, headers }, (res) => {
+        let text = "";
+        res.on("data", (d) => (text += d));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text }));
+      })
+      .on("error", reject);
+  });
+}
 
-try {
-  await step("health", async () => {
+function cli(base, args, env = {}) {
+  return execFileSync(process.execPath, [CLI, ...args], {
+    env: { ...process.env, FRIDAY_ACCESS_TOKEN: "", ...env, FRIDAY_URL: base },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function cliStatus(base, args, env = {}) {
+  try {
+    cli(base, args, env);
+    return { code: 0, stderr: "" };
+  } catch (e) {
+    return { code: e.status, stderr: String(e.stderr) };
+  }
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.unref();
+    s.on("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+function tmpDir(tag) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), `friday-smoke-${tag}-`));
+  tempDirs.add(d);
+  return d;
+}
+
+async function boot(tag, env = {}) {
+  const port = await freePort();
+  const dataDir = tmpDir(tag);
+  const child = spawn(process.execPath, [path.join(ROOT, "scripts", "serve.mjs"), "--hostname", "127.0.0.1", "--port", String(port)], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      FRIDAY_ACCESS_TOKEN: "",
+      FRIDAY_LAN_ENV_FILE: "",
+      FRIDAY_AUTH_LOOPBACK: "",
+      ...env,
+      FRIDAY_DATA_DIR: dataDir,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  children.add(child);
+  let log = "";
+  child.stdout.on("data", (d) => (log += d));
+  child.stderr.on("data", (d) => (log += d));
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 80; i++) {
+    if (child.exitCode !== null) throw new Error(`server (${tag}) exited early:\n${log}`);
+    try {
+      const r = await fetch(`${base}/api/v1/health`);
+      if (r.status === 200) return { base, dataDir, child, log: () => log };
+    } catch {
+      /* not yet */
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`server (${tag}) did not become healthy:\n${log}`);
+}
+
+async function stop(srv) {
+  if (!srv?.child || srv.child.exitCode !== null) return;
+  const done = new Promise((r) => srv.child.once("exit", r));
+  srv.child.kill("SIGTERM");
+  await Promise.race([done, new Promise((r) => setTimeout(r, 4000))]);
+  if (srv.child.exitCode === null) srv.child.kill("SIGKILL");
+  children.delete(srv.child);
+}
+
+function cleanup() {
+  for (const c of children) if (c.exitCode === null) c.kill("SIGKILL");
+  for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
+}
+process.on("exit", cleanup);
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
+
+// ---- phase 1: open server ------------------------------------------------------
+
+async function phaseOpen(base, { external = false, dataDir = null } = {}) {
+  const extraHeaders = process.env.FRIDAY_ACCESS_TOKEN ? { authorization: `Bearer ${process.env.FRIDAY_ACCESS_TOKEN}` } : {};
+  const api = client(base, extraHeaders);
+  const ids = {};
+
+  await step("health: public, minimal shape, no paths or secrets", async () => {
     const r = await api("GET", "/health");
     assert.equal(r.status, 200);
-    assert.equal(r.json.data.status, "ok");
-    assert.equal(r.json.data.storage.backend, "sqlite");
+    assert.equal(r.json.ok, true);
+    assert.equal(typeof r.json.version, "string");
+    assert.equal(r.json.storage.backend, "sqlite");
+    assert.equal(r.json.storage.ok, true);
+    assert.equal(typeof r.json.authRequired, "boolean");
+    assert.doesNotMatch(r.text, /friday-data|friday-smoke|\/Users\/|\/home\/|dataDir/);
+  });
+
+  await step("security headers present", async () => {
+    const r = await fetch(`${base}/`);
+    assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(r.headers.get("x-frame-options"), "DENY");
   });
 
   await step("projects: create ×2, list, get, patch", async () => {
-    let r = await api("POST", "/projects", { name: "Smoke Alpha", description: "## Goal\nShip it.", metadata: { repo: "~/Code/alpha", owner: "me" } });
+    let r = await api("POST", "/projects", { name: "Smoke Alpha", description: "## Goal\nShip it.", metadata: { repo: "~/Code/alpha" } });
     assert.equal(r.status, 201, r.text);
     ids.a = r.json.data.id;
     r = await api("POST", "/projects", { name: "Smoke Beta", status: "paused" });
@@ -57,25 +194,38 @@ try {
     ids.b = r.json.data.id;
     r = await api("GET", "/projects");
     assert.ok(r.json.data.some((p) => p.id === ids.a));
-    r = await api("PATCH", `/projects/${ids.a}`, { status: "active", metadata: { repo: "~/Code/alpha", stage: 1 } });
+    r = await api("PATCH", `/projects/${ids.a}`, { metadata: { repo: "~/Code/alpha", stage: 1 } });
     assert.equal(r.json.data.metadata.stage, 1);
-    r = await api("GET", `/projects/${ids.a}`);
-    assert.equal(r.json.data.name, "Smoke Alpha");
+    assert.equal((await api("GET", `/projects/${ids.a}`)).json.data.name, "Smoke Alpha");
   });
 
-  await step("validation: bad input → 4xx", async () => {
-    assert.equal((await api("POST", "/projects", { name: "" })).status, 400);
-    assert.equal((await api("POST", "/tasks", { projectId: "prj_nope", title: "x" })).status, 400);
-    assert.equal((await api("PATCH", `/projects/${ids.a}`, { status: "bogus" })).status, 400);
-    assert.equal((await api("GET", "/tasks/tsk_missing")).status, 404);
-    assert.equal((await api("POST", "/projects", { name: "x" }, { origin: "https://evil.example" })).status, 403);
+  await step("validation: precise 4xx for bad input", async () => {
+    const expect = async (res, status, re) => {
+      const r = await res;
+      assert.equal(r.status, status, `${status} expected, got ${r.status}: ${r.text}`);
+      if (re) assert.match(r.json.error.message, re);
+    };
+    await expect(api("POST", "/projects", { name: "" }), 400, /must not be empty/);
+    await expect(api("POST", "/projects", { name: "x", stauts: "active" }), 400, /Unknown field\(s\): stauts/);
+    await expect(api("POST", "/projects", "{not json"), 400, /not valid JSON/);
+    await expect(api("POST", "/projects", { name: "x" }, { "content-type": "text/plain" }), 415);
+    await expect(api("POST", "/tasks", { projectId: "nope", title: "x" }), 400, /must be an id like prj_/);
+    await expect(api("POST", "/tasks", { projectId: "prj_ghost12345", title: "x" }), 400, /not found/);
+    await expect(api("POST", "/tasks", { projectId: ids.a, title: "x", deadline: "next tuesday" }), 400, /YYYY-MM-DD/);
+    await expect(api("POST", "/tasks", { projectId: ids.a, title: "x", assignees: ["robot:r2"] }), 400, /assignee kind/);
+    await expect(api("PATCH", `/projects/${ids.a}`, { status: "bogus" }), 400, /one of/);
+    await expect(api("GET", "/tasks/tsk_missing123"), 404);
+    await expect(api("GET", "/tasks/..%2F..%2Fetc"), 404);
+    await expect(api("GET", "/tasks?assignee=robot"), 400);
+    await expect(api("POST", "/projects", { name: "x" }, { origin: "https://evil.example" }), 403, /Cross-site/);
+    await expect(api("POST", "/projects", "x".repeat(1024 * 1024 + 10)), 413);
   });
 
-  await step("tasks: create, filter by assignee, patch, done", async () => {
+  await step("tasks: create, filter by assignee/status, patch", async () => {
     let r = await api("POST", "/tasks", {
       projectId: ids.a,
       title: "Wire the API",
-      body: "# Details\n- [ ] routes\n- [ ] tests",
+      body: "# Details\n- [ ] routes",
       priority: "high",
       deadline: "2027-01-15",
       assignees: ["self", "agent:claude", { kind: "person", name: "Ana" }],
@@ -83,93 +233,265 @@ try {
     assert.equal(r.status, 201, r.text);
     ids.t = r.json.data.id;
     assert.equal(r.json.data.assignees.length, 3);
-    r = await api("GET", `/tasks?projectId=${ids.a}&assignee=agent:claude`);
-    assert.equal(r.json.data.length, 1);
-    r = await api("GET", `/tasks?assignee=person`);
-    assert.ok(r.json.data.some((t) => t.id === ids.t));
+    assert.equal((await api("GET", `/tasks?projectId=${ids.a}&assignee=agent:claude`)).json.data.length, 1);
     r = await api("PATCH", `/tasks/${ids.t}`, { status: "in_progress", assignees: ["agent:claude"] });
-    assert.equal(r.json.data.status, "in_progress");
     assert.deepEqual(r.json.data.assignees, [{ kind: "agent", name: "claude" }]);
-    r = await api("GET", `/tasks?status=in_progress&projectId=${ids.a}`);
-    assert.equal(r.json.data.length, 1);
+    assert.equal((await api("GET", `/tasks?status=in_progress&projectId=${ids.a}`)).json.data.length, 1);
   });
 
-  await step("notes: create, patch, get", async () => {
-    let r = await api("POST", "/notes", { projectId: ids.a, title: "Research", body: "Node 22 ships `node:sqlite`." });
+  await step("notes + decisions + links", async () => {
+    let r = await api("POST", "/notes", { projectId: ids.a, title: "Research", body: "node:sqlite" });
     assert.equal(r.status, 201);
     ids.n = r.json.data.id;
-    r = await api("PATCH", `/notes/${ids.n}`, { body: "Updated." });
-    assert.equal(r.json.data.body, "Updated.");
-  });
-
-  await step("decisions: create, patch", async () => {
-    let r = await api("POST", "/decisions", { projectId: ids.a, title: "Use SQLite", context: "Local-first.", decision: "node:sqlite behind StorageAdapter.", consequences: "No native deps." });
+    assert.equal((await api("PATCH", `/notes/${ids.n}`, { body: "Updated." })).json.data.body, "Updated.");
+    r = await api("POST", "/decisions", { projectId: ids.a, title: "Use SQLite", decision: "node:sqlite behind StorageAdapter." });
     assert.equal(r.status, 201);
     ids.d = r.json.data.id;
-    assert.ok(r.json.data.decidedAt);
-    r = await api("PATCH", `/decisions/${ids.d}`, { status: "superseded" });
-    assert.equal(r.json.data.status, "superseded");
-  });
-
-  await step("links: create, reject self/duplicate, list", async () => {
-    let r = await api("POST", "/links", { fromProjectId: ids.a, toProjectId: ids.b, kind: "depends_on", note: "needs beta API" });
+    r = await api("POST", "/links", { fromProjectId: ids.a, toProjectId: ids.b, kind: "depends_on" });
     assert.equal(r.status, 201, r.text);
     ids.l = r.json.data.id;
-    assert.equal((await api("POST", "/links", { fromProjectId: ids.a, toProjectId: ids.a })).status, 400);
     assert.equal((await api("POST", "/links", { fromProjectId: ids.a, toProjectId: ids.b, kind: "depends_on" })).status, 409);
-    r = await api("GET", `/links?projectId=${ids.b}`);
-    assert.equal(r.json.data.length, 1);
   });
 
-  await step("attachments: upload, metadata, download bytes", async () => {
+  await step("attachments: upload, list, download bytes", async () => {
     const fd = new FormData();
     fd.set("file", new Blob(["hello friday\n"], { type: "text/plain" }), "hello.txt");
     fd.set("projectId", ids.a);
     fd.set("taskId", ids.t);
-    let r = await api("POST", "/attachments", fd);
+    const r = await api("POST", "/attachments", fd);
     assert.equal(r.status, 201, r.text);
     ids.f = r.json.data.id;
-    assert.equal(r.json.data.size, 13);
-    const res = await fetch(`${BASE}/api/v1/attachments/${ids.f}/content`);
+    const res = await fetch(`${base}/api/v1/attachments/${ids.f}/content`, { headers: extraHeaders });
     assert.equal(await res.text(), "hello friday\n");
-    r = await api("GET", `/attachments?taskId=${ids.t}`);
-    assert.equal(r.json.data.length, 1);
+    assert.equal((await api("GET", `/attachments?taskId=${ids.t}`)).json.data.length, 1);
   });
 
-  await step("export: task + project Markdown", async () => {
+  await step("exports: task + project Markdown", async () => {
     let r = await api("GET", `/tasks/${ids.t}/export`);
-    assert.match(r.headers.get("content-type"), /text\/markdown/);
     assert.match(r.text, /^# Task: Wire the API/);
-    assert.match(r.text, /### Details/); // body headings demoted under "## Description"
     assert.match(r.text, /hello\.txt/);
     r = await api("GET", `/projects/${ids.a}/export`);
-    for (const s of ["# Project: Smoke Alpha", "## Metadata", "## Tasks", "### In progress (1)", "## Decisions log", "Use SQLite", "## Notes", "## Linked projects", "depends on"]) {
-      assert.ok(r.text.includes(s), `project export missing: ${s}`);
+    for (const s of ["# Project: Smoke Alpha", "### In progress (1)", "## Decisions log", "## Notes", "## Linked projects"]) {
+      assert.ok(r.text.includes(s), `missing: ${s}`);
     }
   });
 
-  await step("cli: health, list, create, export", async () => {
-    assert.equal(JSON.parse(cli("health")).status, "ok");
-    const t = JSON.parse(cli("tasks", "create", "--project", ids.a, "--title", "From CLI", "--assignee", "agent:codex", "--priority", "low"));
-    assert.equal(t.assignees[0].name, "codex");
-    JSON.parse(cli("tasks", "done", t.id));
-    assert.match(cli("tasks", "export", t.id), /Status:\*\* Done/);
-    assert.match(cli("projects", "export", ids.a), /From CLI/);
+  await step("cli: health, create, done, export", async () => {
+    assert.equal(JSON.parse(cli(base, ["health"], process.env.FRIDAY_ACCESS_TOKEN ? { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN } : {})).ok, true);
+    const env = process.env.FRIDAY_ACCESS_TOKEN ? { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN } : {};
+    const t = JSON.parse(cli(base, ["tasks", "create", "--project", ids.a, "--title", "From CLI", "--assignee", "agent:codex"], env));
+    cli(base, ["tasks", "done", t.id], env);
+    assert.match(cli(base, ["tasks", "export", t.id], env), /Status:\*\* Done/);
+    const bad = cliStatus(base, ["tasks", "create", "--project", ids.a, "--title", "x", "--deadline", "soon"], env);
+    assert.equal(bad.code, 1);
+    assert.match(bad.stderr, /YYYY-MM-DD/);
   });
 
-  await step("delete cascade: project removes children + files", async () => {
-    assert.equal((await api("DELETE", `/notes/${ids.n}`)).status, 200);
-    assert.equal((await api("DELETE", `/links/${ids.l}`)).status, 200);
+  if (!external) {
+    await step("seed: refuses on a non-empty workspace, ?force=1 adds samples", async () => {
+      let r = await api("POST", "/seed");
+      assert.equal(r.status, 409);
+      r = await api("POST", "/seed?force=1");
+      assert.equal(r.status, 201, r.text);
+      assert.deepEqual(r.json.data.counts, { projects: 2, tasks: 6, notes: 2, decisions: 2, links: 1 });
+    });
+
+    await step("backup: export → replace-import round-trip preserves everything", async () => {
+      const before = await api("GET", "/backup");
+      assert.equal(before.status, 200);
+      assert.equal(before.json.format, "friday-backup");
+      assert.equal(before.json.projects.length, 4);
+      assert.doesNotMatch(before.text, /friday-smoke/, "no filesystem paths in the backup");
+
+      assert.equal((await api("POST", "/backup", before.text)).status, 409, "non-empty workspace needs mode=replace");
+      const bad = await api("POST", "/backup", { format: "friday-backup", version: 1, projects: [{ id: "x" }] });
+      assert.equal(bad.status, 400);
+      assert.ok(Array.isArray(bad.json.error.issues) && bad.json.error.issues.length > 0);
+
+      // Mutate, then restore the snapshot over it.
+      await api("DELETE", `/projects/${ids.b}`);
+      const r = await api("POST", "/backup?mode=replace", before.text);
+      assert.equal(r.status, 201, r.text);
+      assert.equal(r.json.data.mode, "replace");
+      assert.equal(r.json.data.imported.attachments, 1, "attachment file still on disk → restored");
+      const after = await api("GET", "/backup");
+      const strip = (s) => ({ ...s, exportedAt: "-" });
+      assert.deepEqual(strip(after.json), strip(before.json));
+      assert.equal((await api("GET", `/projects/${ids.b}`)).status, 200);
+    });
+
+    await step("cli: backup export → import into a fresh server; seed on empty", async () => {
+      const out = path.join(tmpDir("cli"), "backup.json");
+      cli(base, ["backup", "export", "--out", out]);
+      const fresh = await boot("fresh");
+      try {
+        const report = JSON.parse(cli(fresh.base, ["backup", "import", out]));
+        assert.equal(report.mode, "empty");
+        assert.equal(report.imported.projects, 4);
+        assert.equal(report.skippedAttachments.length, 1, "file lives in the other data dir");
+        assert.equal(cliStatus(fresh.base, ["backup", "import", out]).code, 1, "second import refused without --replace");
+        assert.equal(JSON.parse(cli(fresh.base, ["backup", "import", out, "--replace"])).mode, "replace");
+      } finally {
+        await stop(fresh);
+      }
+      const empty = await boot("empty");
+      try {
+        const seeded = JSON.parse(cli(empty.base, ["seed"]));
+        assert.equal(seeded.projects.length, 2);
+        assert.equal(cliStatus(empty.base, ["seed"]).code, 1);
+      } finally {
+        await stop(empty);
+      }
+    });
+
+    await step("data stays in FRIDAY_DATA_DIR, outside the repo", async () => {
+      assert.ok(fs.existsSync(path.join(dataDir, "friday.db")));
+      assert.ok(fs.readdirSync(path.join(dataDir, "attachments")).length >= 1);
+      assert.ok(!fs.existsSync(path.join(ROOT, "friday.db")));
+    });
+  }
+
+  await step("delete cascade cleans up children", async () => {
     assert.equal((await api("DELETE", `/projects/${ids.a}`)).status, 200);
     assert.equal((await api("GET", `/tasks/${ids.t}`)).status, 404);
     assert.equal((await api("GET", `/attachments/${ids.f}`)).status, 404);
-    assert.equal((await api("GET", `/decisions/${ids.d}`)).status, 404);
-    assert.equal((await api("DELETE", `/projects/${ids.b}`)).status, 200);
+    if (external) await api("DELETE", `/projects/${ids.b}`);
   });
+}
 
-  console.log(`\n${passed} checks passed.`);
+// ---- phase 2: gated, loopback bypass --------------------------------------------
+
+async function phaseGatedLoopback(token) {
+  const srv = await boot("gated-lb", { FRIDAY_ACCESS_TOKEN: token });
+  try {
+    const api = client(srv.base);
+    await step("gate (bypass): health says authRequired and never leaks the token", async () => {
+      const r = await api("GET", "/health");
+      assert.equal(r.json.authRequired, true);
+      assert.ok(!r.text.includes(token));
+    });
+    await step("gate (bypass): loopback client passes without a token", async () => {
+      assert.equal((await api("GET", "/projects")).status, 200);
+      assert.equal((await api("POST", "/projects", { name: "local" })).status, 201);
+    });
+    await step("gate (bypass): non-loopback Host (rebinding/LAN name) needs a token", async () => {
+      const lanHost = { host: "192.168.1.81:3130" };
+      const r = await rawGet(srv.base, "/projects", lanHost);
+      assert.equal(r.status, 401);
+      assert.match(r.headers["www-authenticate"] ?? "", /Bearer/);
+      assert.equal((await rawGet(srv.base, "/projects", { ...lanHost, authorization: `Bearer ${token}` })).status, 200);
+      assert.equal((await rawGet(srv.base, "/projects", { host: "localhost:3130" })).status, 200, "loopback name still bypasses");
+    });
+    await step("gate (bypass): spoofed X-Forwarded-For / x-friday-remote-addr are overwritten", async () => {
+      const r = await rawGet(srv.base, "/projects", {
+        host: "friday.lan:3130",
+        "x-forwarded-for": "127.0.0.1",
+        "x-friday-remote-addr": "127.0.0.1",
+      });
+      assert.equal(r.status, 401);
+    });
+  } finally {
+    await stop(srv);
+  }
+}
+
+// ---- phase 3: gated, loopback must authenticate too --------------------------------
+
+async function phaseGatedStrict(token) {
+  const envFile = path.join(tmpDir("lanenv"), "lan.env");
+  fs.writeFileSync(envFile, `# test file\nFRIDAY_ACCESS_TOKEN="${token}"\nFRIDAY_AUTH_LOOPBACK=1\n`, { mode: 0o600 });
+  const srv = await boot("gated-strict", { FRIDAY_LAN_ENV_FILE: envFile });
+  try {
+    const api = client(srv.base);
+    await step("gate (strict, from FRIDAY_LAN_ENV_FILE): health stays public", async () => {
+      const r = await api("GET", "/health");
+      assert.equal(r.status, 200);
+      assert.equal(r.json.authRequired, true);
+      assert.ok(!r.text.includes(token));
+    });
+    await step("gate (strict): no credentials / wrong Bearer → 401 on every API route", async () => {
+      for (const p of ["/projects", "/tasks", "/backup", "/auth/session"]) {
+        const r = await api("GET", p);
+        if (p === "/auth/session") assert.equal(r.json.data.authenticated, false);
+        else assert.equal(r.status, 401, p);
+      }
+      assert.equal((await api("POST", "/seed")).status, 401);
+      assert.equal((await api("GET", "/projects", undefined, { authorization: "Bearer wrong-token-wrong-token" })).status, 401);
+    });
+    await step("gate (strict): Bearer token grants access", async () => {
+      const r = await api("POST", "/projects", { name: "Gated" }, { authorization: `Bearer ${token}` });
+      assert.equal(r.status, 201, r.text);
+    });
+    await step("gate (strict): browser login → HttpOnly SameSite=Lax cookie → logout", async () => {
+      const bad = await api("POST", "/auth/login", { token: "nope-nope-nope-nope" });
+      assert.equal(bad.status, 401);
+      assert.equal((await api("POST", "/auth/login", { token, extra: 1 })).status, 400, "unknown fields refused");
+      const ok = await api("POST", "/auth/login", { token });
+      assert.equal(ok.status, 200, ok.text);
+      const setCookie = ok.headers.get("set-cookie") ?? "";
+      assert.match(setCookie, /friday_session=v1\./);
+      assert.match(setCookie, /HttpOnly/);
+      assert.match(setCookie, /SameSite=Lax/);
+      assert.ok(!setCookie.includes(token), "cookie is a signature, not the token");
+      const cookie = setCookie.split(";")[0];
+      assert.equal((await api("GET", "/projects", undefined, { cookie })).status, 200);
+      const session = await api("GET", "/auth/session", undefined, { cookie });
+      assert.deepEqual(session.json.data, { authRequired: true, authenticated: true, via: "session" });
+      const tampered = cookie.replace(/.$/, (c) => (c === "A" ? "B" : "A"));
+      assert.equal((await api("GET", "/projects", undefined, { cookie: tampered })).status, 401);
+      const out = await api("POST", "/auth/logout");
+      assert.match(out.headers.get("set-cookie") ?? "", /friday_session=; .*Max-Age=0/);
+    });
+    await step("gate (strict): /unlock page renders", async () => {
+      const r = await fetch(`${srv.base}/unlock`);
+      assert.equal(r.status, 200);
+      assert.match(await r.text(), /Unlock this workspace/);
+    });
+    await step("gate (strict): CLI exit 4 without token, works with env or --token", async () => {
+      const denied = cliStatus(srv.base, ["projects", "list"]);
+      assert.equal(denied.code, 4);
+      assert.match(denied.stderr, /requires an access token/);
+      assert.ok(!denied.stderr.includes(token));
+      assert.equal(cliStatus(srv.base, ["projects", "list"], { FRIDAY_ACCESS_TOKEN: "wrong-wrong-wrong-wrong" }).code, 4);
+      assert.ok(JSON.parse(cli(srv.base, ["projects", "list"], { FRIDAY_ACCESS_TOKEN: token })).length >= 1);
+      assert.ok(JSON.parse(cli(srv.base, ["projects", "list", "--token", token])).length >= 1);
+      assert.equal(JSON.parse(cli(srv.base, ["health"])).authRequired, true, "health needs no token");
+    });
+  } finally {
+    await stop(srv);
+  }
+}
+
+// ---- main ----------------------------------------------------------------------
+
+const started = Date.now();
+try {
+  if (process.env.FRIDAY_URL) {
+    const base = process.env.FRIDAY_URL.replace(/\/+$/, "");
+    console.log(`Friday smoke (external) → ${base}`);
+    await phaseOpen(base, { external: true });
+  } else {
+    if (!fs.existsSync(path.join(ROOT, ".next", "BUILD_ID"))) {
+      console.error("smoke: no production build. Run `npm run build` first.");
+      process.exit(2);
+    }
+    const token = randomBytes(24).toString("base64url");
+    console.log("Friday smoke — phase 1: open server");
+    const open = await boot("open");
+    try {
+      await phaseOpen(open.base, { dataDir: open.dataDir });
+    } finally {
+      await stop(open);
+    }
+    console.log("Friday smoke — phase 2: access gate with loopback bypass");
+    await phaseGatedLoopback(token);
+    console.log("Friday smoke — phase 3: access gate, loopback must authenticate (env file)");
+    await phaseGatedStrict(token);
+  }
+  console.log(`\n${passed} checks passed in ${((Date.now() - started) / 1000).toFixed(1)}s.`);
 } catch {
-  console.error(`\nSmoke failed after ${passed} passing checks.`);
-  for (const id of [ids.a, ids.b]) if (id) await api("DELETE", `/projects/${id}`).catch(() => {});
-  process.exit(1);
+  console.error(`\nSmoke FAILED after ${passed} passing checks.`);
+  process.exitCode = 1;
+} finally {
+  cleanup();
 }

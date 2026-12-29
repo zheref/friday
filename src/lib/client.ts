@@ -10,46 +10,70 @@ import type {
 } from "./storage/types";
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
+}
+
+/** Send the browser to /unlock when the access gate rejects us, then come back here. */
+export function redirectToUnlock() {
+  if (typeof window === "undefined" || window.location.pathname === "/unlock") return;
+  const next = window.location.pathname + window.location.search;
+  window.location.assign(`/unlock?next=${encodeURIComponent(next)}`);
 }
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api/v1${path}`, {
     ...init,
+    credentials: "same-origin",
     headers: init.body && !(init.body instanceof FormData) ? { "content-type": "application/json", ...init.headers } : init.headers,
   });
   const text = await res.text();
-  const json = text ? JSON.parse(text) : {};
+  let json: { data?: unknown; error?: { message?: string } } = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    /* non-JSON error page */
+  }
+  if (res.status === 401) {
+    redirectToUnlock();
+    throw new ApiError(401, json?.error?.message ?? "Authentication required");
+  }
   if (!res.ok) throw new ApiError(res.status, json?.error?.message ?? `HTTP ${res.status}`);
   return json.data as T;
+}
+
+async function text(path: string, what: string) {
+  const res = await fetch(`/api/v1${path}`, { credentials: "same-origin" });
+  if (res.status === 401) {
+    redirectToUnlock();
+    throw new ApiError(401, "Authentication required");
+  }
+  if (!res.ok) throw new ApiError(res.status, `${what} failed`);
+  return res.text();
 }
 
 const body = (o: unknown) => JSON.stringify(o);
 
 export const api = {
-  health: () => call<{ status: string; version: string }>("/health"),
+  session: () => call<{ authRequired: boolean; authenticated: boolean; via: string | null }>("/auth/session"),
+  login: (token: string) => call<{ authenticated: boolean }>("/auth/login", { method: "POST", body: body({ token }) }),
+  logout: () => call<{ authenticated: boolean }>("/auth/logout", { method: "POST" }),
+  seed: () => call<{ projects: Project[] }>("/seed", { method: "POST" }),
 
   projects: () => call<Project[]>("/projects"),
   project: (id: string) => call<ProjectContext>(`/projects/${id}?include=context`),
   createProject: (input: Partial<Project> & { name: string }) => call<Project>("/projects", { method: "POST", body: body(input) }),
   updateProject: (id: string, input: Partial<Project>) => call<Project>(`/projects/${id}`, { method: "PATCH", body: body(input) }),
   deleteProject: (id: string) => call(`/projects/${id}`, { method: "DELETE" }),
-  exportProject: async (id: string) => {
-    const res = await fetch(`/api/v1/projects/${id}/export`);
-    if (!res.ok) throw new ApiError(res.status, "Export failed");
-    return res.text();
-  },
+  exportProject: (id: string) => text(`/projects/${id}/export`, "Export"),
 
   createTask: (input: Partial<Task> & { projectId: string; title: string }) => call<Task>("/tasks", { method: "POST", body: body(input) }),
   updateTask: (id: string, input: Partial<Task>) => call<Task>(`/tasks/${id}`, { method: "PATCH", body: body(input) }),
   deleteTask: (id: string) => call(`/tasks/${id}`, { method: "DELETE" }),
-  exportTask: async (id: string) => {
-    const res = await fetch(`/api/v1/tasks/${id}/export`);
-    if (!res.ok) throw new ApiError(res.status, "Export failed");
-    return res.text();
-  },
+  exportTask: (id: string) => text(`/tasks/${id}/export`, "Export"),
 
   createNote: (input: { projectId: string; title: string; body?: string }) => call<Note>("/notes", { method: "POST", body: body(input) }),
   updateNote: (id: string, input: Partial<Note>) => call<Note>(`/notes/${id}`, { method: "PATCH", body: body(input) }),

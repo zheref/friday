@@ -9,14 +9,59 @@
     },
     "defaultLane": "nextjs",
     "verbs": {
-      "nextjs": {}
+      "nextjs": {
+        "typecheck": {
+          "exe": "npm",
+          "argv": ["run", "typecheck"],
+          "why": "tsc --noEmit over the whole project (package.json 'typecheck')."
+        },
+        "test": {
+          "exe": "npm",
+          "argv": ["test"],
+          "why": "node:test suite under test/ (storage, markdown, auth gate, backup, validation); zero extra deps, Node >= 24 type stripping."
+        },
+        "build": {
+          "exe": "npm",
+          "argv": ["run", "build"],
+          "why": "next build (production bundle in .next/), telemetry disabled."
+        },
+        "smoke": {
+          "exe": "npm",
+          "argv": ["run", "smoke"],
+          "why": "Boots the production build on a free loopback port with a throwaway FRIDAY_DATA_DIR and exercises health, CRUD, seed, backup and the access gate. Requires a prior build."
+        },
+        "dev": {
+          "exe": "npm",
+          "argv": ["run", "dev"],
+          "why": "next dev on 127.0.0.1 (PORT, default 3000)."
+        },
+        "run": {
+          "exe": "npm",
+          "argv": ["run", "start"],
+          "why": "Production server (scripts/serve.mjs) on 127.0.0.1; REQUIRES a prior build and refuses without one."
+        },
+        "lint": {
+          "unsupported": "No linter is configured in M2; typecheck (tsc --noEmit, strict + erasableSyntaxOnly) is the static gate."
+        },
+        "coverage": {
+          "unsupported": "Not wired yet: node --test --experimental-test-coverage works but no report artifact is declared for nen to parse."
+        },
+        "ui-test": {
+          "unsupported": "No browser E2E suite in M2; scripts/smoke.mjs covers the HTTP surface end to end."
+        },
+        "archive": {
+          "unsupported": "Friday is a self-hosted PWA run from its checkout; there is no distributable artifact."
+        },
+        "release": {
+          "unsupported": "No package or store pipeline: Friday is local-first and runs from source."
+        },
+        "deploy": {
+          "unsupported": "LAN serving is lanctl's job via scripts/lan/friday.conf (local worktree lan/friday), not a nen target."
+        }
+      }
     },
     "hosts": {
-      "*": [
-        "darwin",
-        "linux",
-        "win32"
-      ]
+      "*": ["darwin", "linux", "win32"]
     }
   }
 }

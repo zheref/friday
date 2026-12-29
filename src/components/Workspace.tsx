@@ -38,6 +38,7 @@ function WorkspaceInner() {
   const [showDone, setShowDone] = useState(false);
   const [offline, setOffline] = useState(false);
   const [help, setHelp] = useState(false);
+  const [session, setSession] = useState<{ authRequired: boolean; via: string | null } | null>(null);
 
   const newProjectRef = useRef<HTMLInputElement>(null);
   const newTaskRef = useRef<HTMLInputElement>(null);
@@ -78,6 +79,7 @@ function WorkspaceInner() {
 
   useEffect(() => {
     loadProjects();
+    api.session().then(setSession).catch(() => {});
   }, [loadProjects]);
   useEffect(() => {
     loadCtx();
@@ -181,6 +183,27 @@ function WorkspaceInner() {
     }
   }
 
+  async function loadSample() {
+    try {
+      const r = await api.seed();
+      await loadProjects();
+      if (r.projects[0]) select(r.projects[0].id);
+      toast("Sample workspace loaded");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  }
+
+  async function lock() {
+    try {
+      await api.logout();
+      // Drop cached API reads so nothing remains readable offline after locking.
+      if ("caches" in window) for (const k of await caches.keys()) if (k.includes("runtime")) await caches.delete(k);
+    } finally {
+      window.location.assign("/unlock");
+    }
+  }
+
   async function createTask(title: string) {
     if (!ctx) return;
     try {
@@ -251,9 +274,16 @@ function WorkspaceInner() {
             <span className={`size-1.5 rounded-full ${offline ? "bg-amber" : "bg-ok"}`} />
             {offline ? "offline · cached" : "local · online"}
           </span>
-          <button className="hover:text-ink" onClick={() => setHelp(true)}>
-            <span className="kbd">?</span> keys
-          </button>
+          <span className="flex items-center gap-3">
+            {session?.authRequired && session.via === "session" && (
+              <button className="hover:text-amber" onClick={lock} title="Lock this browser (sign out)">
+                lock
+              </button>
+            )}
+            <button className="hover:text-ink" onClick={() => setHelp(true)}>
+              <span className="kbd">?</span> keys
+            </button>
+          </span>
         </div>
       </nav>
 
@@ -261,10 +291,11 @@ function WorkspaceInner() {
       <main className="flex min-w-0 flex-1 flex-col">
         {!ctx ? (
           <div className="grid flex-1 place-items-center p-10">
-            <Empty>
-              {projects?.length ? "Select a project." : "Create your first project — press "}
-              {!projects?.length && <span className="kbd">p</span>}
-            </Empty>
+            {projects && !projects.length && !offline ? (
+              <Onboarding onCreate={() => newProjectRef.current?.focus()} onSample={loadSample} />
+            ) : (
+              <Empty>{projects === null ? "Loading…" : offline ? "Offline — no cached workspace yet." : "Select a project."}</Empty>
+            )}
           </div>
         ) : (
           <>
@@ -383,6 +414,48 @@ function WorkspaceInner() {
       )}
 
       {help && <HelpOverlay onClose={() => setHelp(false)} />}
+    </div>
+  );
+}
+
+function Onboarding({ onCreate, onSample }: { onCreate: () => void; onSample: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="w-full max-w-lg rounded-2xl border border-line bg-surface/70 p-8 shadow-xl">
+      <div className="flex items-center gap-3">
+        <div className="grid size-9 place-items-center rounded-full border-2 border-cyan/70 shadow-[0_0_20px_rgb(34_211_238/0.3)]">
+          <div className="size-2 rounded-full bg-amber" />
+        </div>
+        <div>
+          <p className="text-[11px] font-semibold tracking-[0.3em] text-muted">F.R.I.D.A.Y.</p>
+          <h2 className="text-lg font-semibold tracking-tight">Welcome. Your workspace is empty.</h2>
+        </div>
+      </div>
+      <p className="mt-4 text-sm leading-relaxed text-ink-2">
+        Friday keeps projects, tasks, notes and decisions on this machine, shared by you and your local agents through the{" "}
+        <code className="font-mono text-cyan/90">friday</code> CLI.
+      </p>
+      <ul className="mt-4 space-y-1.5 text-sm text-muted">
+        <li>· Copy a whole project as clean Markdown with <span className="kbd">c</span></li>
+        <li>· Assign tasks to yourself, an agent, or a teammate</li>
+        <li>· Back up everything as JSON from the API or CLI</li>
+      </ul>
+      <div className="mt-6 flex flex-wrap gap-2">
+        <button className="btn-accent" onClick={onCreate}>
+          Create first project <span className="kbd border-cyan/30 text-cyan/80">p</span>
+        </button>
+        <button
+          className="btn"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            await onSample();
+            setBusy(false);
+          }}
+        >
+          {busy ? "Loading…" : "Load sample workspace"}
+        </button>
+      </div>
     </div>
   );
 }

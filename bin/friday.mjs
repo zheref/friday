@@ -6,13 +6,18 @@ import fs from "node:fs";
 import path from "node:path";
 
 const BASE = (process.env.FRIDAY_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
+let TOKEN = process.env.FRIDAY_ACCESS_TOKEN?.trim() || "";
 
 const HELP = `friday — talk to your local Friday workspace
 
 Usage: friday <resource> <action> [args] [--flags]
 Server: ${BASE}  (set FRIDAY_URL to change)
 
-  health                                       server + storage status
+  health                                       server + storage status (unauthenticated)
+  seed [--force]                               load the sample workspace (refuses if projects exist unless --force)
+
+  backup export [--out friday-backup.json]     full workspace JSON (attachment metadata only)
+  backup import <file.json> [--replace]        validate + restore; --replace overwrites a non-empty workspace
 
   projects list [--status active,paused]
   projects get <id> [--context]
@@ -50,14 +55,17 @@ Server: ${BASE}  (set FRIDAY_URL to change)
   attachments download <id> [--out path]
   attachments delete <id>
 
+Auth:  --token <tok> or FRIDAY_ACCESS_TOKEN=<tok> sends "Authorization: Bearer <tok>" (needed for LAN servers
+       with an access gate; loopback usually doesn't need it). Prefer the env var: flags show up in \`ps\`.
 Flags: --json-body '<json>' sends a raw JSON body for create/update.  --pretty / --compact output.
+Exit:  0 ok · 1 API error · 2 usage · 3 unreachable · 4 authentication required/failed
 Statuses — project: active|paused|completed|archived · task: todo|in_progress|blocked|done|cancelled
 Priority: low|medium|high|urgent · Assignee kinds: self|agent|person`;
 
 // ---- arg parsing ------------------------------------------------------------
 
 const REPEATABLE = new Set(["assignee", "meta"]);
-const BOOLEAN = new Set(["context", "pretty", "compact", "help", "download"]);
+const BOOLEAN = new Set(["context", "pretty", "compact", "help", "download", "force", "replace"]);
 
 function parse(argv) {
   const pos = [];
@@ -88,26 +96,48 @@ function die(msg, code = 2) {
 
 // ---- http -------------------------------------------------------------------
 
-async function request(method, p, { json, form, raw } = {}) {
+async function request(method, p, { json, form, raw, body, envelope = true } = {}) {
   let res;
+  const headers = {};
+  if (json !== undefined || body !== undefined) headers["content-type"] = "application/json";
+  if (TOKEN) headers.authorization = `Bearer ${TOKEN}`;
   try {
     res = await fetch(BASE + "/api/v1" + p, {
       method,
-      headers: json ? { "content-type": "application/json" } : undefined,
-      body: json ? JSON.stringify(json) : form,
+      headers,
+      body: json !== undefined ? JSON.stringify(json) : body ?? form,
     });
   } catch (err) {
     die(`cannot reach Friday at ${BASE} (${err.cause?.code || err.message}). Is it running? Try: npm run start`, 3);
   }
+  if (res.status === 401) {
+    die(
+      TOKEN
+        ? "authentication failed: the access token was rejected (check FRIDAY_ACCESS_TOKEN / --token)"
+        : `this server requires an access token: set FRIDAY_ACCESS_TOKEN or pass --token (server: ${BASE})`,
+      4,
+    );
+  }
   if (raw) {
-    if (!res.ok) die(`HTTP ${res.status}: ${await res.text()}`, 1);
+    if (!res.ok) die(`HTTP ${res.status}: ${errorMessage(await res.text())}`, 1);
     return res;
   }
   const text = await res.text();
-  let body;
-  try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text }; }
-  if (!res.ok) die(`HTTP ${res.status}: ${body?.error?.message ?? text}`, 1);
-  return body.data;
+  let parsed;
+  try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { raw: text }; }
+  if (!res.ok) die(`HTTP ${res.status}: ${errorMessage(text)}`, 1);
+  return envelope ? parsed.data : parsed;
+}
+
+function errorMessage(text) {
+  try {
+    const e = JSON.parse(text)?.error;
+    if (!e) return text;
+    const issues = Array.isArray(e.issues) && e.issues.length ? `\n  - ${e.issues.slice(0, 20).join("\n  - ")}` : "";
+    return `${e.message}${issues}`;
+  } catch {
+    return text;
+  }
 }
 
 let PRETTY = true;
@@ -153,7 +183,27 @@ async function writeOrPrint(text, out) {
 // ---- commands ---------------------------------------------------------------
 
 const commands = {
-  health: async () => print(await request("GET", "/health")),
+  health: async () => {
+    const h = await request("GET", "/health", { envelope: false });
+    print(h);
+    if (!h.ok) process.exit(1);
+  },
+
+  seed: async ({ flags }) => print(await request("POST", `/seed${flags.force ? "?force=1" : ""}`)),
+
+  backup: {
+    export: async ({ flags }) => {
+      const res = await request("GET", "/backup", { raw: true });
+      await writeOrPrint(await res.text(), flags.out);
+    },
+    import: async ({ pos, flags }) => {
+      const file = need(pos[0], "<file.json>");
+      if (!fs.existsSync(file)) die(`no such file: ${file}`);
+      const text = fs.readFileSync(file, "utf8");
+      try { JSON.parse(text); } catch { die(`${file} is not valid JSON`); }
+      print(await request("POST", `/backup${flags.replace ? "?mode=replace" : ""}`, { body: text }));
+    },
+  },
 
   projects: {
     list: async ({ flags }) => print(await request("GET", `/projects${qs({ status: flags.status })}`)),
@@ -281,6 +331,7 @@ const commands = {
 
 const { pos, flags } = parse(process.argv.slice(2));
 if (flags.compact) PRETTY = false;
+if (typeof flags.token === "string") TOKEN = flags.token.trim();
 const [resource, action, ...rest] = pos;
 if (!resource || flags.help || resource === "help") {
   process.stdout.write(HELP + "\n");

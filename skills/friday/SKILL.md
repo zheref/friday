@@ -18,7 +18,8 @@ friday health                 # or: node <repo>/bin/friday.mjs health  /  npm ru
 ```
 
 - Server URL: `FRIDAY_URL` (default `http://127.0.0.1:3000`).
-- Exit codes: `0` ok · `1` API error (message on stderr) · `2` usage error · `3` server unreachable.
+- Exit codes: `0` ok · `1` API error (message on stderr) · `2` usage error · `3` server unreachable · `4` authentication required/failed.
+- **Access token:** a Friday served on the LAN may require one. `friday health` reports `"authRequired": true` (health itself never needs a token). Use `FRIDAY_ACCESS_TOKEN` from your environment (preferred) or `--token`. On exit code `4`, ask the user for the token; never guess it, print it, or write it into tasks or notes.
 - If unreachable, tell the user to run `npm run start` in the Friday repo. Don't start it yourself unless asked.
 - Output is JSON (`--compact` for one line). Exports print Markdown.
 
@@ -67,6 +68,15 @@ friday attachments download <attachmentId> --out ./report.pdf
 Link kinds: `relates_to | depends_on | blocks | duplicates | parent_of`.
 Decision status: `proposed | accepted | superseded | rejected`.
 
+## Workspace: seed and backup
+
+```bash
+friday seed                                  # sample workspace on an EMPTY Friday (refuses otherwise; --force adds alongside)
+friday backup export --out backup.json       # every record as JSON (attachment metadata only)
+friday backup import backup.json             # validates, then restores into an EMPTY workspace
+friday backup import backup.json --replace   # DESTRUCTIVE: replaces the whole workspace, so only on the user's explicit request
+```
+
 ## Etiquette for agents
 
 1. **Read before write.** Export the project or task first; don't duplicate existing tasks.
@@ -78,11 +88,15 @@ Decision status: `proposed | accepted | superseded | rejected`.
 ## REST API (if the CLI isn't available)
 
 Base `http://127.0.0.1:3000/api/v1`. JSON in, `{ "data": … }` out; errors are `{ "error": { "message" } }` with 4xx/5xx.
-Writes need `Content-Type: application/json` (uploads: `multipart/form-data`).
+Writes need `Content-Type: application/json` (uploads: `multipart/form-data`); unknown fields are rejected with a 400 that lists the allowed ones.
+On a gated server send `Authorization: Bearer $FRIDAY_ACCESS_TOKEN`.
 
 | Resource | Endpoints |
 |---|---|
-| health | `GET /health` |
+| health | `GET /health` → `{ ok, version, storage, authRequired }` (no auth) |
+| auth | `POST /auth/login {token}` (sets session cookie) · `POST /auth/logout` · `GET /auth/session` |
+| seed | `POST /seed` (`?force=1`) |
+| backup | `GET /backup` · `POST /backup` (`?mode=replace`) |
 | projects | `GET/POST /projects` · `GET/PATCH/DELETE /projects/:id` (`?include=context`) · `GET /projects/:id/export` (Markdown; `?format=json`) |
 | tasks | `GET /tasks?projectId=&status=a,b&assignee=agent:claude&q=` · `POST /tasks` · `GET/PATCH/DELETE /tasks/:id` · `GET /tasks/:id/export` |
 | notes | `GET /notes?projectId=` · `POST /notes` · `GET/PATCH/DELETE /notes/:id` |

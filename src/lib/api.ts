@@ -2,6 +2,8 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 
+import { authRequired, decideAccess, getAccessConfig } from "./auth";
+import { BackupValidationError } from "./backup";
 import {
   ASSIGNEE_KINDS,
   type Assignee,
@@ -11,15 +13,16 @@ import {
   StorageError,
   TASK_PRIORITIES,
   TASK_STATUSES,
+  UnsupportedStorageAdapterError,
 } from "./storage";
 
 export class HttpError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-    public details?: unknown,
-  ) {
+  readonly status: number;
+  readonly details?: unknown;
+  constructor(status: number, message: string, details?: unknown) {
     super(message);
+    this.status = status;
+    this.details = details;
   }
 }
 
@@ -35,14 +38,14 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  * mutate the local DB (CSRF against 127.0.0.1). Non-browser clients (CLI, agents) send no
  * Origin and pass. Same-origin browser writes pass.
  */
-function assertSameOrigin(req: Request) {
+export function assertSameOrigin(req: Request) {
   if (SAFE_METHODS.has(req.method)) return;
   const origin = req.headers.get("origin");
   if (!origin) {
     if (req.headers.get("sec-fetch-site") === "cross-site") throw new HttpError(403, "Cross-site request refused");
     return;
   }
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+  const host = req.headers.get("host");
   let originHost: string;
   try {
     originHost = new URL(origin).host;
@@ -52,41 +55,112 @@ function assertSameOrigin(req: Request) {
   if (!host || originHost !== host) throw new HttpError(403, "Cross-site request refused");
 }
 
-/** Wrap a route handler: uniform JSON errors, StorageError → 4xx. */
-export function handle<P = Record<string, never>>(fn: (req: Request, params: P) => Promise<Response>) {
+function assertAccess(req: Request) {
+  const decision = decideAccess(req.headers, getAccessConfig());
+  if (!decision.allowed) {
+    throw new HttpError(decision.status, decision.reason, { authRequired: true, unlock: "/unlock" });
+  }
+}
+
+export interface HandleOptions {
+  /** Skip the access gate (health, auth endpoints). The same-origin write guard still applies. */
+  public?: boolean;
+}
+
+/** Wrap a route handler: CSRF guard, access gate, uniform JSON errors, StorageError → 4xx. */
+export function handle<P = Record<string, never>>(fn: (req: Request, params: P) => Promise<Response>, opts: HandleOptions = {}) {
   return async (req: Request, ctx: Ctx<P>) => {
     try {
       assertSameOrigin(req);
+      if (!opts.public) assertAccess(req);
       return await fn(req, (await ctx?.params) ?? ({} as P));
     } catch (err) {
-      if (err instanceof HttpError) {
-        return NextResponse.json({ error: { message: err.message, details: err.details } }, { status: err.status });
-      }
-      if (err instanceof StorageError) {
-        const status = err.code === "not_found" ? 404 : err.code === "conflict" ? 409 : 400;
-        return NextResponse.json({ error: { message: err.message, code: err.code } }, { status });
-      }
-      console.error("[friday] unhandled API error", err);
-      return NextResponse.json({ error: { message: "Internal error" } }, { status: 500 });
+      return errorResponse(err);
     }
   };
 }
 
-export async function readJson(req: Request): Promise<Record<string, unknown>> {
-  const type = req.headers.get("content-type") ?? "";
-  if (!type.includes("application/json")) throw new HttpError(415, "Expected Content-Type: application/json");
-  try {
-    const body = await req.json();
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error();
-    return body as Record<string, unknown>;
-  } catch {
-    throw new HttpError(400, "Body must be a JSON object");
+export function errorResponse(err: unknown): Response {
+  if (err instanceof HttpError) {
+    const res = NextResponse.json({ error: { message: err.message, details: err.details } }, { status: err.status });
+    if (err.status === 401) res.headers.set("www-authenticate", 'Bearer realm="friday"');
+    return res;
   }
+  if (err instanceof StorageError) {
+    const status = err.code === "not_found" ? 404 : err.code === "conflict" ? 409 : 400;
+    return NextResponse.json({ error: { message: err.message, code: err.code } }, { status });
+  }
+  if (err instanceof BackupValidationError) {
+    return NextResponse.json({ error: { message: err.message, issues: err.issues.slice(0, 100) } }, { status: 400 });
+  }
+  if (err instanceof UnsupportedStorageAdapterError) {
+    return NextResponse.json({ error: { message: err.message } }, { status: 500 });
+  }
+  console.error("[friday] unhandled API error", err);
+  return NextResponse.json({ error: { message: "Internal error" } }, { status: 500 });
+}
+
+export { authRequired, getAccessConfig };
+
+// ---- body parsing ------------------------------------------------------------
+
+const MAX_JSON_BYTES = 1024 * 1024;
+
+export async function readJson(req: Request, opts: { allowed?: readonly string[]; maxBytes?: number } = {}): Promise<Record<string, unknown>> {
+  const type = req.headers.get("content-type") ?? "";
+  if (!type.toLowerCase().includes("application/json")) throw new HttpError(415, "Expected Content-Type: application/json");
+  const max = opts.maxBytes ?? MAX_JSON_BYTES;
+  const declared = Number(req.headers.get("content-length") ?? 0);
+  if (declared > max) throw new HttpError(413, `Body exceeds ${Math.round(max / 1024)} KB`);
+  const text = await req.text();
+  if (Buffer.byteLength(text) > max) throw new HttpError(413, `Body exceeds ${Math.round(max / 1024)} KB`);
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new HttpError(400, "Body is not valid JSON");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Body must be a JSON object");
+  if (opts.allowed) {
+    const unknown = Object.keys(body).filter((k) => !opts.allowed!.includes(k));
+    if (unknown.length) {
+      throw new HttpError(400, `Unknown field(s): ${unknown.join(", ")}. Allowed: ${opts.allowed.join(", ")}`);
+    }
+  }
+  return body as Record<string, unknown>;
 }
 
 // ---- tiny validators (no deps) ---------------------------------------------
 
 type Body = Record<string, unknown>;
+
+const ID_RE = /^[a-z]{2,6}_[A-Za-z0-9_-]{4,64}$/;
+
+/** Path/query ids: malformed ids are simply "not found" — never reach SQL or the filesystem. */
+export function idParam(id: string, what: string, prefix: string): string {
+  if (!ID_RE.test(id) || !id.startsWith(`${prefix}_`)) throw notFound(what);
+  return id;
+}
+
+export function optionalId(b: Body, key: string, prefix: string, required = false): string | undefined {
+  const v = b[key];
+  if (v === undefined || v === null || v === "") {
+    if (required) throw new HttpError(400, `"${key}" is required`);
+    return undefined;
+  }
+  if (typeof v !== "string" || !ID_RE.test(v) || !v.startsWith(`${prefix}_`)) {
+    throw new HttpError(400, `"${key}" must be an id like ${prefix}_xxxxxxxx`);
+  }
+  return v;
+}
+export const requiredId = (b: Body, key: string, prefix: string) => optionalId(b, key, prefix, true)!;
+
+export function queryId(url: URL, key: string, prefix: string): string | undefined {
+  const v = url.searchParams.get(key);
+  if (!v) return undefined;
+  if (!ID_RE.test(v) || !v.startsWith(`${prefix}_`)) throw new HttpError(400, `"${key}" must be an id like ${prefix}_xxxxxxxx`);
+  return v;
+}
 
 export function str(b: Body, key: string, opts: { required: true; max?: number }): string;
 export function str(b: Body, key: string, opts?: { required?: false; max?: number }): string | undefined;
@@ -100,8 +174,14 @@ export function str(b: Body, key: string, opts: { required?: boolean; max?: numb
   const max = opts.max ?? 200_000;
   if (v.length > max) throw new HttpError(400, `"${key}" exceeds ${max} characters`);
   if (opts.required && !v.trim()) throw new HttpError(400, `"${key}" must not be empty`);
-  return opts.required ? v.trim() : v;
+  // Strip NULs and other C0 controls except tab/newline/CR.
+  const clean = v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+  return opts.required ? clean.trim() : clean;
 }
+
+/** For PATCH: present → must be valid & non-empty; absent → undefined. */
+export const requiredIfPresent = (b: Body, key: string, max: number) =>
+  b[key] === undefined ? undefined : str(b, key, { required: true, max });
 
 export function oneOf<T extends string>(b: Body, key: string, allowed: readonly T[]): T | undefined {
   const v = b[key];
@@ -112,26 +192,36 @@ export function oneOf<T extends string>(b: Body, key: string, allowed: readonly 
   return v as T;
 }
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+
 export function nullableDate(b: Body, key: string): string | null | undefined {
   const v = b[key];
   if (v === undefined) return undefined;
   if (v === null || v === "") return null;
-  if (typeof v !== "string" || Number.isNaN(Date.parse(v))) throw new HttpError(400, `"${key}" must be an ISO date or null`);
+  if (typeof v !== "string" || !DATE_RE.test(v) || Number.isNaN(Date.parse(v))) {
+    throw new HttpError(400, `"${key}" must be a date (YYYY-MM-DD), an ISO datetime, or null`);
+  }
   return v;
 }
+
+const MAX_METADATA_BYTES = 64 * 1024;
 
 export function metadata(b: Body): Record<string, unknown> | undefined {
   const v = b.metadata;
   if (v === undefined) return undefined;
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new HttpError(400, `"metadata" must be an object`);
+  if (JSON.stringify(v).length > MAX_METADATA_BYTES) throw new HttpError(400, `"metadata" exceeds 64 KB`);
   return v as Record<string, unknown>;
 }
+
+const MAX_ASSIGNEES = 20;
 
 /** Accepts [{kind,name}] or shorthand strings like "agent:claude", "self", "person:Ana". */
 export function assignees(b: Body): Assignee[] | undefined {
   const v = b.assignees;
   if (v === undefined) return undefined;
   if (!Array.isArray(v)) throw new HttpError(400, `"assignees" must be an array`);
+  if (v.length > MAX_ASSIGNEES) throw new HttpError(400, `"assignees" accepts at most ${MAX_ASSIGNEES} entries`);
   return v.map(parseAssignee);
 }
 
@@ -147,10 +237,10 @@ export function parseAssignee(v: unknown): Assignee {
     if (kind === "self" && (name === undefined || name === "")) name = "me";
   }
   if (typeof kind !== "string" || !(ASSIGNEE_KINDS as readonly string[]).includes(kind)) {
-    throw new HttpError(400, `assignee kind must be one of: ${ASSIGNEE_KINDS.join(", ")}`);
+    throw new HttpError(400, `assignee kind must be one of: ${ASSIGNEE_KINDS.join(", ")} (e.g. "agent:claude")`);
   }
   if (typeof name !== "string" || !name.trim() || name.length > 120) {
-    throw new HttpError(400, "assignee name must be a non-empty string (≤120 chars)");
+    throw new HttpError(400, `assignee name must be a non-empty string (≤120 chars), e.g. "${kind}:name"`);
   }
   return { kind: kind as Assignee["kind"], name: name.trim() };
 }
