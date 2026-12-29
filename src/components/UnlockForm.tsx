@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/client";
 import { safeNext } from "@/lib/safe-next";
 
+import { BrandMark } from "./BrandMark";
+
 /** Read at call time (client only), so the page itself prerenders without a Suspense bailout. */
 const nextTarget = () => safeNext(new URLSearchParams(window.location.search).get("next"), window.location.origin);
 
@@ -43,9 +45,7 @@ export function UnlockForm() {
 
   return (
     <form onSubmit={submit} className="w-full max-w-sm rounded-2xl border border-line bg-surface/80 p-8 shadow-2xl backdrop-blur">
-      <div className="mx-auto mb-6 grid size-12 place-items-center rounded-full border-2 border-cyan/70 shadow-[0_0_28px_rgb(34_211_238/0.35)]">
-        <div className="size-2.5 rounded-full bg-amber" />
-      </div>
+      <BrandMark detailed className="mx-auto mb-6 block size-12 drop-shadow-[0_0_16px_rgb(34_211_238/0.35)]" />
       <p className="text-center text-[12px] font-semibold tracking-[0.32em] text-ink">F.R.I.D.A.Y.</p>
       <h1 className="mt-2 text-center text-lg font-semibold tracking-tight">Unlock this workspace</h1>
       <p className="mt-1.5 text-center text-sm text-muted">This Friday is served on your network. Enter its access token to continue.</p>

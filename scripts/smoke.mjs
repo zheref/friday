@@ -625,6 +625,24 @@ async function phaseM5() {
       }
       assert.equal((await fetch(`${srv.base}/icons/apple-touch-icon.png`)).status, 200);
     });
+    await step("icons: every manifest icon, the favicon and the head's icon links resolve, as the right type", async () => {
+      const m = await (await fetch(`${srv.base}/manifest.webmanifest`)).json();
+      const html = await (await fetch(`${srv.base}/`)).text();
+      const linked = [...html.matchAll(/<link rel="(?:icon|apple-touch-icon)" href="([^"?]+)/g)].map((x) => x[1]);
+      assert.ok(linked.includes("/favicon.ico"), "the page links /favicon.ico");
+      const want = new Map([
+        ...m.icons.map((i) => [i.src, i.type]),
+        ...linked.map((src) => [src, src.endsWith(".ico") ? "image/x-icon" : src.endsWith(".svg") ? "image/svg+xml" : "image/png"]),
+        ["/icons/friday-portal.svg", "image/svg+xml"],
+      ]);
+      assert.ok(want.size >= 8, [...want.keys()].join(" "));
+      for (const [src, type] of want) {
+        const r = await fetch(`${srv.base}${src}`);
+        assert.equal(r.status, 200, src);
+        assert.equal(r.headers.get("content-type")?.split(";")[0], type, src);
+        assert.ok((await r.arrayBuffer()).byteLength > 200, `${src} has content`);
+      }
+    });
     await step("pwa: home page links the manifest, apple-touch-icon and theme-color", async () => {
       const html = await (await fetch(`${srv.base}/`)).text();
       assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest"/);

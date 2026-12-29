@@ -9,7 +9,9 @@ export const metadata: Metadata = {
   description: "Local-first projects, tasks, notes and decisions for you and your AI agents.",
   applicationName: "Friday",
   appleWebApp: { capable: true, title: "Friday", statusBarStyle: "black-translucent" },
-  // The tab icon comes from app/icon.png (file convention); the manifest lists the PWA icons.
+  // Tab icons come from the file convention: app/favicon.ico (16/32/48, the optical small variant)
+  // and app/icon.png (192). The manifest lists the PWA icons; all are rendered from
+  // public/icons/friday.svg by scripts/gen-icons.mjs.
   icons: { apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }] },
 };
 

@@ -31,6 +31,12 @@ describe("M5 · installable PWA metadata", () => {
     const has = (sizes: string, purpose: string) => icons.some((i) => i.sizes === sizes && (i.purpose ?? "any") === purpose);
     assert.ok(has("192x192", "any") && has("512x512", "any") && has("512x512", "maskable"), JSON.stringify(icons));
     for (const i of icons) {
+      if (i.type === "image/svg+xml") {
+        // The scalable master (icons rework): sizes "any", and the file is a real SVG.
+        assert.equal(i.sizes, "any");
+        assert.match(read(path.join("public", i.src)), /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 512 512"/);
+        continue;
+      }
       assert.equal(i.type, "image/png");
       assert.equal(pngSize(path.join("public", i.src)), i.sizes, `${i.src} is really ${i.sizes}`);
     }
@@ -115,7 +121,7 @@ const offline = () => Promise.reject(new TypeError("Failed to fetch"));
 describe("M5 · service worker never caches private responses", () => {
   test("the source states the rules: /api and /unlock network-only; private, no-store, redirected and gated answers never stored", () => {
     const sw = read("public/sw.js");
-    assert.match(sw, /const VERSION = "friday-v8"/);
+    assert.match(sw, /const VERSION = "friday-v9"/);
     assert.ok(sw.includes('pathname === "/unlock" || pathname.startsWith("/unlock/")'));
     assert.ok(sw.includes("!res.redirected"));
     assert.ok(sw.includes("/no-store|private/i"));
@@ -127,7 +133,7 @@ describe("M5 · service worker never caches private responses", () => {
     const h = await worker((u) => (u === `${ORIGIN}/` ? mk(200, {}, "<home>", { redirected: true }) : mk(200, {}, u)));
     await h.install();
     const got = h.cached().sort();
-    for (const p of ["/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/maskable-512.png", "/icons/apple-touch-icon.png"]) {
+    for (const p of ["/offline", "/manifest.webmanifest", "/favicon.ico", "/icons/friday.svg", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/maskable-192.png", "/icons/maskable-512.png", "/icons/apple-touch-icon.png"]) {
       assert.ok(got.includes(p), `${p} precached`);
     }
     assert.ok(!got.includes("/"), "a redirected / (e.g. to /unlock) is not cached");

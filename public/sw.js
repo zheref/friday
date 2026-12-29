@@ -10,11 +10,14 @@
  * Only the public app shell (pages hold no workspace data — it comes from /api), the offline
  * page, the manifest, icons and hashed /_next/static assets are cached.
  */
-const VERSION = "friday-v8";
+const VERSION = "friday-v9";
 const SHELL = `${VERSION}-shell`;
 /** Pages and static assets: never workspace data. */
 const STATIC = `${VERSION}-static`;
-const PRECACHE = ["/", "/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/maskable-512.png", "/icons/apple-touch-icon.png"];
+const PRECACHE = [
+  "/", "/offline", "/manifest.webmanifest", "/favicon.ico", "/icons/friday.svg",
+  "/icons/icon-192.png", "/icons/icon-512.png", "/icons/maskable-192.png", "/icons/maskable-512.png", "/icons/apple-touch-icon.png",
+];
 
 /** Paths that are network-only whatever the response says. */
 const isApiPath = (pathname) => pathname === "/api" || pathname.startsWith("/api/");

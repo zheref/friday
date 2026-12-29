@@ -44,6 +44,7 @@ import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from
 
 import { BackupDialog } from "./BackupDialog";
 import { Board } from "./Board";
+import { BrandMark } from "./BrandMark";
 import { BundleDialog } from "./BundleDialog";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
 import { FilterBar } from "./FilterBar";
@@ -759,9 +760,7 @@ function WorkspaceInner() {
       {/* ---- sidebar ---- */}
       <nav className="flex w-64 shrink-0 flex-col border-r border-line bg-surface/70" aria-label="Workspace">
         <div className="flex items-center gap-2.5 px-4 pb-3 pt-4">
-          <div className="grid size-6 place-items-center rounded-full border-[1.5px] border-cyan/80 shadow-[0_0_14px_rgb(34_211_238/0.35)]">
-            <div className="size-1.5 rounded-full bg-amber" />
-          </div>
+          <BrandMark className="size-6 drop-shadow-[0_0_8px_rgb(34_211_238/0.35)]" />
           <span className="text-[13px] font-semibold tracking-[0.28em] text-ink">F.R.I.D.A.Y.</span>
           <button
             className="btn-ghost ml-auto px-1.5 py-0.5 text-[11px]"
@@ -1183,9 +1182,7 @@ function Onboarding({ onCreate, onSample }: { onCreate: () => void; onSample: ()
   return (
     <div className="w-full max-w-lg rounded-2xl border border-line bg-surface/70 p-8 shadow-xl">
       <div className="flex items-center gap-3">
-        <div className="grid size-9 place-items-center rounded-full border-2 border-cyan/70 shadow-[0_0_20px_rgb(34_211_238/0.3)]">
-          <div className="size-2 rounded-full bg-amber" />
-        </div>
+        <BrandMark detailed className="size-9 drop-shadow-[0_0_12px_rgb(34_211_238/0.3)]" />
         <div>
           <p className="text-[11px] font-semibold tracking-[0.3em] text-muted">F.R.I.D.A.Y.</p>
           <h2 className="text-lg font-semibold tracking-tight">Welcome. Your workspace is empty.</h2>

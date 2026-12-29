@@ -130,6 +130,8 @@ src/lib/query-params.ts     validation for GET /tasks ?priority ?due ?today ?ass
 src/lib/api.ts              route helpers: validation, uniform errors, cross-origin write guard
 src/app/api/v1/**           REST API
 src/components/**           workspace UI (calls the same REST API the CLI uses)
+public/icons/friday.svg     master icon (briefcase with an AI-core clasp); `npm run icons` renders every
+                            PNG / favicon.ico / maskable / Apple / portal variant from it (scripts/gen-icons.mjs)
 public/sw.js                service worker: offline app shell + static assets; /api/* and /unlock network-only
 src/lib/focus-trap.ts       keyboard containment for every modal (Tab cycles, Escape never leaks)
 bin/friday.mjs              zero-dependency CLI
