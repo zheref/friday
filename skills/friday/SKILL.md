@@ -22,7 +22,8 @@ friday health                 # or: node <repo>/bin/friday.mjs health  /  npm ru
 - Exit codes: `0` ok · `1` API error (message on stderr) · `2` usage error · `3` server unreachable · `4` authentication required/failed.
 - **Access token:** a Friday served on the LAN may require one. `friday health` reports `"authRequired": true` (health itself never needs a token). Use `FRIDAY_ACCESS_TOKEN` from your environment (preferred) or `--token`. On exit code `4`, ask the user for the token; never guess it, print it, or write it into tasks or notes.
 - If unreachable, tell the user to run `npm run start` in the Friday repo. Don't start it yourself unless asked.
-- Output is JSON (`--compact` for one line). Exports print Markdown; add `--json` to get `{ markdown, … }` instead.
+- Output is JSON (`--compact` for one line). Exports print Markdown; add `--json` to get `{ markdown, … }` instead. `--out <file>` writes either form to a file instead of stdout (`--json --out ctx.json` writes the JSON envelope).
+- The CLI is stateless: it sends `FRIDAY_ACCESS_TOKEN` as a Bearer token on every call and keeps no session. `friday auth logout` can't revoke that token: to stop authenticating, unset the variable.
 - Full reference (every endpoint, shape, error and limit): `docs/API.md` in the Friday repo.
 
 ## Start of work: load context

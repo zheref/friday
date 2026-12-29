@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ImportReport } from "@/lib/backup";
 import { type BackupPreview, type Counts, countsOf, describeCounts, isEmptyWorkspace, readBackupFile } from "@/lib/backup-preview";
 import { api, ApiError, workspaceEpoch } from "@/lib/client";
+import { useFocusTrap } from "@/lib/focus-trap";
 import { restoreGate, WORKSPACE_CHANGED_MESSAGE } from "@/lib/restore-guard";
 
 import { useToast } from "./ui";
@@ -179,6 +180,10 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
   }
 
   const busy = step.t === "reading" || step.t === "restoring";
+  const dialog = useRef<HTMLDivElement>(null);
+  // Tab stays in the dialog; focus that slips out is pulled back; Escape then closes the dialog
+  // (unless a read or restore is running), never anything behind it.
+  useFocusTrap(dialog, () => !busy && onClose());
   const gate = restoreGate({ replacing, understood, countedEpoch, currentEpoch: workspaceEpoch.current, counting, counted: current !== null });
 
   return (
@@ -187,6 +192,8 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
         role="dialog"
         aria-modal="true"
         aria-labelledby="backup-title"
+        ref={dialog}
+        tabIndex={-1}
         className="flex max-h-[84vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line-strong bg-surface shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {

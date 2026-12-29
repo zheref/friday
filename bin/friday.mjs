@@ -17,7 +17,7 @@ export const HELP_SECTIONS = {
   health: `  health                                       server + storage status (unauthenticated)`,
   auth: `  auth status                                  is this client authenticated? (GET /auth/session)
   auth login [--token <t>]                     check a token against the server (POST /auth/login; no cookie kept)
-  auth logout                                  end a browser-style session (POST /auth/logout)`,
+  auth logout                                  explains that the CLI is stateless (only a browser's cookie is cleared)`,
   seed: `  seed [--force]                               load the sample workspace (refuses if projects exist unless --force)`,
   backup: `  backup export [--out friday-backup.json]     full workspace JSON (attachment metadata only)
   backup import <file.json> [--replace]        validate + restore; --replace overwrites a non-empty workspace
@@ -27,7 +27,7 @@ export const HELP_SECTIONS = {
   projects create --name <s> [--description <md>] [--status <s>] [--meta key=value ...]
   projects update <id> [--name] [--description] [--status] [--meta key=value ...]
   projects delete <id>
-  projects export <id> [--out file.md] [--json]  full project context as Markdown (--json: {markdown, context})`,
+  projects export <id> [--out file] [--json]   full project context as Markdown (--json: {markdown, context}; --out writes either)`,
   tasks: `  tasks list [--project <id>] [--status todo,in_progress] [--priority high,urgent]
              [--assignee agent | agent:claude | none] [--unassigned] [--due overdue|today|week|none]
              [--today YYYY-MM-DD] [--tz Area/City] [--q text]
@@ -37,7 +37,7 @@ export const HELP_SECTIONS = {
   tasks update <id> [same flags as create; --assignee replaces the list; --deadline none clears]
   tasks done <id>  |  tasks start <id>  |  tasks block <id>
   tasks delete <id>
-  tasks export <id> [--out file.md] [--json]    one task as Markdown`,
+  tasks export <id> [--out file] [--json]      one task as Markdown (--json: {markdown, …}; --out writes either)`,
   notes: `  notes list [--project <id>]
   notes get <id>
   notes create --project <id> --title <s> [--body <md> | --body-file f.md]
@@ -59,7 +59,7 @@ export const HELP_SECTIONS = {
   attachments download <id> [--out path]       the file's bytes (never written outside --out / the cwd)
   attachments preview <id>                     first 256 KB of a text-like file, to stdout
   attachments delete <id>`,
-  bundle: `  bundle [--projects <id,id,...>] [--out file.md] [--json]
+  bundle: `  bundle [--projects <id,id,...>] [--out file] [--json]
                                                several projects (all when --projects is omitted) as ONE Markdown doc`,
   search: `  search <words...> [--types task,note,decision,project,link] [--project <id>] [--limit 50]
                                                one ranked list across the workspace (the command palette's ranking)`,
@@ -277,9 +277,16 @@ async function writeOrPrint(text, out) {
   } else process.stdout.write(text);
 }
 
-/** A Markdown export: printed (or --out), or with --json the server's {markdown, …} envelope. */
+/** JSON to stdout, or to `out` (--out) — the same layout either way (--pretty / --compact). */
+async function printOrWrite(data, out) {
+  if (!out) return print(data);
+  fs.writeFileSync(out, JSON.stringify(data, null, PRETTY ? 2 : 0) + "\n");
+  process.stderr.write(`wrote ${out}\n`);
+}
+
+/** A Markdown export: printed (or --out), or with --json the server's {markdown, …} envelope (also honours --out). */
 async function exportMarkdown(p, flags) {
-  if (JSON_OUT) return print(await request("GET", `${p}?format=json`));
+  if (JSON_OUT) return printOrWrite(await request("GET", `${p}?format=json`), flags.out);
   const res = await request("GET", p, { raw: true });
   await writeOrPrint(await res.text(), flags.out);
 }
@@ -352,14 +359,25 @@ const commands = {
       if (!TOKEN) die("auth login needs a token: set FRIDAY_ACCESS_TOKEN or pass --token");
       print(await request("POST", "/auth/login", { json: { token: TOKEN } }));
     },
-    logout: async () => print(await request("POST", "/auth/logout")),
+    // The CLI has no session to end: it sends the Bearer token on every call. The endpoint only
+    // clears a browser's session cookie, so say what did (and didn't) change.
+    logout: async () => {
+      await request("POST", "/auth/logout");
+      print({
+        cliSession: false,
+        tokenConfigured: Boolean(TOKEN),
+        message: TOKEN
+          ? "Nothing to log out: the CLI is stateless and sends your token (FRIDAY_ACCESS_TOKEN / --token) as a Bearer token on every call; logout can't revoke it. To stop authenticating, unset FRIDAY_ACCESS_TOKEN (or stop passing --token)."
+          : "Nothing to log out: the CLI is stateless and keeps no session (logout only clears a browser's session cookie).",
+      });
+    },
   },
 
   bundle: async ({ flags }) => {
     const ids = typeof flags.projects === "string" ? flags.projects.split(",").map((x) => x.trim()).filter(Boolean) : null;
     if (ids && !ids.length) die("--projects needs at least one project id (omit it for every project)");
     const query = qs({ projectIds: ids?.join(","), format: JSON_OUT ? "json" : undefined });
-    if (JSON_OUT) return print(await request("GET", `/export${query}`));
+    if (JSON_OUT) return printOrWrite(await request("GET", `/export${query}`), flags.out);
     const res = await request("GET", `/export${query}`, { raw: true });
     await writeOrPrint(await res.text(), flags.out);
   },

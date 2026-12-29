@@ -1,5 +1,53 @@
 # Backlog
 
+## v1 Delivery Backlog Summary
+
+State at the M6 delivery (`opus-5-5/killua/m6-polish-delivery`). Every item below remains logged
+in its pass section, with its file and line reference. Resolved items are ticked `[x]` and say
+where they were fixed. The M5 Convergence list re-states three open items from M5 passes 1–3:
+they're marked "counted once" and appear once in these numbers.
+
+**Resolved in M6 (10 backlog items):**
+
+| Area | Item | Where |
+|---|---|---|
+| Accessibility | Lightbox focus trap and Escape containment, the M4 P1 (its `test.todo` is now a passing test) | `src/lib/focus-trap.ts`, `Attachments.tsx` |
+| Accessibility | Focus trap in the bundle picker (M4 Pass 1) and the Backup & restore dialog (M5 Pass 2 / Convergence) | `BundleDialog.tsx`, `BackupDialog.tsx` |
+| Offline | Loopback writes not blocked by `navigator.onLine` | `client-store.ts` `serverMaybeReachable` |
+| Offline | `/offline` retry is a real `<a href="/">`, enhanced when hydrated | `src/app/offline/RetryButton.tsx` |
+| Offline | A failed service-worker upgrade keeps the previous worker and its caches | `public/sw.js` (`REQUIRED`) |
+| CLI | `--json --out` writes the JSON envelope (project/task exports, bundle) | `bin/friday.mjs` |
+| CLI | `auth logout` explains the stateless CLI instead of claiming a logout | `bin/friday.mjs` |
+| Tests | Backup-limits test isolated from the developer's workspace and gate env | `test/m5-pwa.test.ts` |
+| Tests | CLI integration suite isolated from inherited gate env | `test/m5-cli.test.ts` |
+| Tests | Default upload-limit test no longer reads an inherited `FRIDAY_MAX_UPLOAD_MB` | `test/m4-attachments.test.ts` |
+
+M6 also went beyond the backlog:
+- the help overlay's Escape no longer closes the task panel behind it;
+- a skip-to-content link;
+- `aria-pressed` on the status chips;
+- a heading for the project view;
+- forced-colors focus rings;
+- reduced-motion scroll;
+- best-of-5 for a flaky M3 timing test;
+- all M4 attachment route tests moved onto the shared `isolateWorkspace()`;
+- `test/register.mjs` now starts every test process with no inherited `FRIDAY_*` gate, limit or URL variables and a temp `FRIDAY_DATA_DIR`. With a token, loopback auth, limits and a URL all exported, the full suite still passes.
+
+**Still open, by milestone:**
+
+| Milestone | P1 | P2 | P3 | Total |
+|---|---:|---:|---:|---:|
+| M3 | 1 | 6 | 3 | 10 |
+| M4 | 0 | 11 | 5 | 16 |
+| M5 | 0 | 5 | 0 | 5 |
+| M6 | 0 | 0 | 0 | 0 |
+| **Total** | **1** | **22** | **8** | **31** |
+
+The one open P1 is the M3 convergence edge case: an older data directory copied over a newer one
+on disk, while a tab is open. It needs manual file surgery to trigger, and it stays tracked by its
+`test.todo` in `test/m3-review-15.test.ts`. No open P1 is reachable through the app, the CLI or
+the API.
+
 ## M3 Polish Backlog (Codex Pass 15)
 
 Non-blocking findings from the fifteenth Codex review of the M3 UX polish branch (line numbers as of `c8e240f`), deferred so M3 can converge for merge.
@@ -24,18 +72,18 @@ Codex pass 16 confirmed both pass-15 P1s fixed and reached the two-pass converge
 
 Non-blocking findings from the first Codex review of the M4 attachments & bundles branch (line numbers as of `e74f625`); the two P1s were fixed on the branch.
 
-- [ ] **[P2]** `src/components/Attachments.tsx:200-208` — Suspend background paste upload targets while a modal overlay (palette, bundle picker, help) is open.
+- [x] **[P2]** `src/components/Attachments.tsx:200-208` — Suspend background paste upload targets while a modal overlay (palette, bundle picker, help) is open. **Resolved in M4 pass 2 (`72cb567`).**
 - [ ] **[P2]** `src/components/Sections.tsx:306,439` — Keep the ListTools filter controls visible while a filter is active, even if the total count drops to 1 after a deletion.
 - [ ] **[P2]** `src/app/api/v1/export/route.ts:24-25` — Load the project lookup map once per multi-project bundle export instead of calling `listProjects()` per project.
 - [ ] **[P2]** `src/components/BundleDialog.tsx:39-47` — Cancel or invalidate a pending bundle copy when the dialog closes, and guard against concurrent copies.
 - [ ] **[P2]** `src/components/BundleDialog.tsx:118-121` — Check the response before starting the bundle download, so 413/400 errors show in the dialog instead of reporting success.
 - [ ] **[P2]** `src/components/Attachments.tsx:354-360` — Preserve exact JSON values in the attachment preview (lossless formatting, or a raw source toggle).
-- [ ] **[P2]** `src/components/BundleDialog.tsx:64-70` — Trap keyboard focus inside the BundleDialog and the image lightbox modal.
+- [x] **[P2]** `src/components/BundleDialog.tsx:64-70` — Trap keyboard focus inside the BundleDialog and the image lightbox modal. **Resolved in M6 (`src/lib/focus-trap.ts`, every modal).**
 - [ ] **[P3]** `src/components/Attachments.tsx:74-76` — Apply the `pastedFileName` heuristic only to clipboard pastes, keeping real filenames from the file picker and drag-and-drop.
 - [ ] **[P3]** `src/lib/markdown.ts:55-59` — Include incoming/outgoing link `createdAt` timestamps in the export snapshot's "as of" date.
 - [ ] **[P3]** `src/lib/files.ts:65` — Use `Object.hasOwn` or a prototype-free map for `EXT_MIME`, so extensions like `.constructor` don't resolve to inherited Object properties.
 - [ ] **[P3]** `src/lib/markdown.ts:133-141` — Avoid `String.replace` replacement-pattern interpretation (`$$`, `$'`) when inserting project names into standalone Markdown copies.
-- [ ] **[P3]** `src/app/api/v1/export/route.ts:30-34` — Don't reject bundles on whitespace the early size estimate counts but the output discards.
+- [x] **[P3]** `src/app/api/v1/export/route.ts:30-34` — Don't reject bundles on whitespace the early size estimate counts but the output discards. **Resolved in superseded by the M4 Pass 3 incremental-cap item (still open there).**
 - [ ] **[P3]** `scripts/smoke.mjs:448-452` — Scope external (`FRIDAY_URL`) smoke exports to the test fixture ids rather than the whole workspace.
 
 ## M4 Polish Backlog (Codex Pass 2)
@@ -46,7 +94,7 @@ Non-blocking findings from the second Codex review of M4 (line numbers as of `9e
 - [ ] **[P2]** `src/components/Attachments.tsx:393-399` — Disclose MarkdownView's 200k-character `MAX_SOURCE` truncation limit in the attachment preview notice.
 - [ ] **[P2]** `src/components/TaskPanel.tsx:57-60` — Show an explicit error and a Retry state when the task attachment fetch fails, instead of treating it as empty.
 - [ ] **[P2]** `src/components/Attachments.tsx:255-258` — Track the lightbox selection by attachment id instead of array index, so a refresh doesn't shift the image being viewed.
-- [ ] **[P3]** `test/m4-attachments.test.ts:241-244` — Unset/restore `FRIDAY_MAX_UPLOAD_MB` in the default upload-limit test, so it doesn't depend on the local environment.
+- [x] **[P3]** `test/m4-attachments.test.ts:241-244` — Unset/restore `FRIDAY_MAX_UPLOAD_MB` in the default upload-limit test, so it doesn't depend on the local environment. **Resolved in M6.**
 
 ## M4 Polish Backlog (Codex Pass 3)
 
@@ -61,49 +109,49 @@ Re-flagged in Pass 3, already tracked in Pass 1: the bundle download pre-check (
 
 Codex pass 4 on `9ffebfa` confirmed the pass-3 P1 (file drops behind the lightbox) fixed. Per the VP Engineering convergence cap, the remaining narrow edge case is deferred to the M6 accessibility pass.
 
-- [ ] **[P1 — narrow edge case, deferred to M6 accessibility]** `src/components/Attachments.tsx:435-439` — Keep keyboard focus inside the attachment lightbox. Tabbing past the close button, or clicking the non-focusable image, can move focus outside the dialog; Escape then reaches `Workspace.onKey` and closes an underlying task panel that may have unsaved edits. Trap focus in the dialog and contain Escape. (Tracked by a `test.todo` in `test/m4-review-3.test.ts`.)
+- [x] **[P1 — narrow edge case, deferred to M6 accessibility]** `src/components/Attachments.tsx:435-439` — Keep keyboard focus inside the attachment lightbox. Tabbing past the close button, or clicking the non-focusable image, can move focus outside the dialog; Escape then reaches `Workspace.onKey` and closes an underlying task panel that may have unsaved edits. Trap focus in the dialog and contain Escape. (Tracked by a `test.todo` in `test/m4-review-3.test.ts`.) **Resolved in M6 (focus trap; the `test.todo` is now a passing test).**
 
 ## M5 Polish Backlog (Codex Pass 1)
 
 Non-blocking findings from the first Codex review of M5 (line numbers as of `3b237d2`). Its two P1s (the replace confirmation now warns that attachment files are permanently deleted, and malformed backup metadata or a failed read can no longer trap the restore dialog) were fixed on the branch.
 
-- [ ] **[P2]** `src/lib/client.ts:36-41` — Keep local writes available when the loopback server is reachable even if `navigator.onLine` is false (a laptop with no network still reaches `127.0.0.1`): treat `onLine === false` as a hint and refuse only after a failed request, or probe `/api/v1/health` first.
-- [ ] **[P2]** `src/app/offline/RetryButton.tsx:4-8` — Make the offline retry control work without JS hydration, e.g. a plain `<a href="/">` fallback that the button enhances.
+- [x] **[P2]** `src/lib/client.ts:36-41` — Keep local writes available when the loopback server is reachable even if `navigator.onLine` is false (a laptop with no network still reaches `127.0.0.1`): treat `onLine === false` as a hint and refuse only after a failed request, or probe `/api/v1/health` first. **Resolved in M6 (`serverMaybeReachable`).**
+- [x] **[P2]** `src/app/offline/RetryButton.tsx:4-8` — Make the offline retry control work without JS hydration, e.g. a plain `<a href="/">` fallback that the button enhances. **Resolved in M6.**
 - [ ] **[P2]** `src/components/BackupDialog.tsx:38-40` — Recover from failed workspace counts before restoring: show an error with Retry instead of leaving the counts pending (restore disabled) or silently defaulting.
 - [ ] **[P2]** `src/components/BackupDialog.tsx:69-75` — Wait for `/api/v1/backup/limits` before checking a chosen file's size, so a file picked before the initial fetch resolves isn't checked against the 100 MB fallback.
-- [ ] **[P2]** `src/components/BackupDialog.tsx:87-89` — Refresh the replacement counts after a successful restore, so a dialog that stays open (or is reopened) doesn't describe the pre-restore workspace.
-- [ ] **[P2]** `bin/friday.mjs:279-282` — Honor `--out` when exporting Markdown with `--json` (`projects export`, `tasks export`, `bundle`): write the JSON envelope to the file instead of stdout.
-- [ ] **[P2]** `test/m5-pwa.test.ts:281-287` — Isolate the backup-limits route test from the user's database and env: point `globalThis.__fridayStorage` at a temp store and clear the inherited access-gate variables.
-- [ ] **[P2]** `test/m5-cli.test.ts:129-134` — Isolate the new in-process route tests from inherited access-gate env (`FRIDAY_ACCESS_TOKEN`, `FRIDAY_LAN_ENV_FILE`, `FRIDAY_AUTH_LOOPBACK`) and reset the cached access config around them.
+- [x] **[P2]** `src/components/BackupDialog.tsx:87-89` — Refresh the replacement counts after a successful restore, so a dialog that stays open (or is reopened) doesn't describe the pre-restore workspace. **Resolved in M5 pass 2 (`b923f8b`: every epoch change, the dialog’s own restore included, re-counts).**
+- [x] **[P2]** `bin/friday.mjs:279-282` — Honor `--out` when exporting Markdown with `--json` (`projects export`, `tasks export`, `bundle`): write the JSON envelope to the file instead of stdout. **Resolved in M6.**
+- [x] **[P2]** `test/m5-pwa.test.ts:281-287` — Isolate the backup-limits route test from the user's database and env: point `globalThis.__fridayStorage` at a temp store and clear the inherited access-gate variables. **Resolved in M6 (`isolateWorkspace()`).**
+- [x] **[P2]** `test/m5-cli.test.ts:129-134` — Isolate the new in-process route tests from inherited access-gate env (`FRIDAY_ACCESS_TOKEN`, `FRIDAY_LAN_ENV_FILE`, `FRIDAY_AUTH_LOOPBACK`) and reset the cached access config around them. **Resolved in M6 (`isolateWorkspace()`).**
 
 ## M5 Polish Backlog (Codex Pass 2)
 
 Non-blocking findings from the second Codex review of M5 (line numbers as of `a336f14`). It confirmed both pass-1 P1s fixed. Its two new P1s were fixed on the branch: the CLI now rejects a server URL with a query string or fragment, and the restore dialog voids its confirmation whenever the workspace epoch changes.
 
-- [ ] **[P2]** `bin/friday.mjs:353` — `friday auth logout` reports success even though nothing about the CLI's session changes: the CLI is stateless (it sends a Bearer token on every call), and logout only clears the browser's session cookie. Say so instead of implying a sign-out, e.g. print that Bearer tokens can't be logged out and that the env var / `--token` should be unset.
-- [ ] **[P2 — deferred to M6 accessibility, with the other modal dialogs]** `src/components/BackupDialog.tsx:105-114` — Keep keyboard focus trapped inside the Backup & restore dialog: Tab can move focus out to the page behind it. Same fix as the lightbox and bundle dialogs (M4 Pass 1 and Pass 4).
+- [x] **[P2]** `bin/friday.mjs:353` — `friday auth logout` reports success even though nothing about the CLI's session changes: the CLI is stateless (it sends a Bearer token on every call), and logout only clears the browser's session cookie. Say so instead of implying a sign-out, e.g. print that Bearer tokens can't be logged out and that the env var / `--token` should be unset. **Resolved in M6.**
+- [x] **[P2 — deferred to M6 accessibility, with the other modal dialogs]** `src/components/BackupDialog.tsx:105-114` — Keep keyboard focus trapped inside the Backup & restore dialog: Tab can move focus out to the page behind it. Same fix as the lightbox and bundle dialogs (M4 Pass 1 and Pass 4). **Resolved in M6.**
 
 ## M5 Polish Backlog (Codex Pass 3)
 
 Non-blocking findings from the third Codex review of M5 (line numbers as of `b923f8b`). It confirmed both pass-2 P1s fixed. Its one remaining P1 was fixed on the branch: a recount now clears the old counts and the confirmation, and disables the checkbox until fresh counts arrive.
 
 - [ ] **[P2]** `src/lib/restore-guard.ts:25-27` — Require a non-null counted epoch before authorizing a destructive replace. Today two `null`s compare equal. If a proxy strips `x-friday-epoch`, a replace is authorized with no epoch to bind it to, and the server-side stale check never runs.
-- [ ] **[P2]** `public/sw.js:33-40` — When precaching fails during a service-worker upgrade, keep the previous worker's navigation caches. Today it calls `skipWaiting()` unconditionally: a partly-precached new worker takes over, and activate then drops the old caches, which can leave no offline shell.
+- [x] **[P2]** `public/sw.js:33-40` — When precaching fails during a service-worker upgrade, keep the previous worker's navigation caches. Today it calls `skipWaiting()` unconditionally: a partly-precached new worker takes over, and activate then drops the old caches, which can leave no offline shell. **Resolved in M6 (install fails unless `/offline` is stored).**
 
 ## M5 Convergence Backlog (Codex Pass 4)
 
 Codex Pass 4 on `2eab86e` (`gpt-6.3-astra`, high) found **0 P1**, **13 P2**, **0 P3**. Logged for M6/post-v1 polish:
 
-- **[P2] Keep local writes available when loopback is reachable** (`src/lib/client.ts:36-41`) — Use actual server reachability rather than `navigator.onLine` as authoritative so loopback writes work without Wi-Fi.
-- **[P2] Require a known epoch before authorizing a destructive restore** (`src/lib/restore-guard.ts:25-28`) — Require a non-null `countedEpoch` for replacement and expose a recoverable error if `x-friday-epoch` is stripped.
+- [x] **[P2] Keep local writes available when loopback is reachable** (`src/lib/client.ts:36-41`) — Use actual server reachability rather than `navigator.onLine` as authoritative so loopback writes work without Wi-Fi. **Resolved in M6.**
+- **[P2] Require a known epoch before authorizing a destructive restore** (`src/lib/restore-guard.ts:25-28`) — Require a non-null `countedEpoch` for replacement and expose a recoverable error if `x-friday-epoch` is stripped. _(Same item as M5 Pass 3 `restore-guard.ts:25-27`; counted once.)_
 - **[P2] Invalidate replacement counts when ordinary writes occur** (`src/components/BackupDialog.tsx:64-68`) — Bind replacement confirmation to a mutation revision checked transactionally during restore, or refresh/reconfirm on workspace changes.
 - **[P2] Report the committed epoch after a successful restore** (`src/components/BackupDialog.tsx:162-165`) — Return or fetch the post-import committed epoch after `POST /backup` so old client state invalidates immediately even if `loadProjects()` fails.
-- **[P2] Provide recovery when workspace counting fails** (`src/components/BackupDialog.tsx:71-75`) — Expose a failed state and Retry button running `recount()` after 3 failed count attempts.
-- **[P2] Wait for the server's backup limit before validating files** (`src/components/BackupDialog.tsx:129-132`) — Wait for `backupLimits()` before validating file size and make failed limit lookup retryable.
-- **[P2] Preserve an offline fallback across service-worker upgrades** (`public/sw.js:33-41`) — Require a usable offline fallback before activating/calling `skipWaiting()` so stale caches aren't deleted without a replacement.
-- **[P2] Make offline retry work without JavaScript hydration** (`src/app/offline/RetryButton.tsx:4-8`) — Use a native `<a href="/">` fallback enhanced with JS when hydrated.
-- **[P2] Honor `--out` when requesting JSON exports** (`bin/friday.mjs:280-284`) — Route `--json --out <file>` for project/task exports and bundles through file-output handling.
-- **[P2] Avoid reporting a successful logout for a stateless CLI** (`bin/friday.mjs:355`) — Clarify that `auth logout` cannot revoke a Bearer token and direct the user to clear their configured token.
-- **[P2] Isolate the backup-limits test from the user's workspace** (`test/m5-pwa.test.ts:285-291`) — Install a temporary storage adapter and isolate access-gate config around the backup-limits test.
-- **[P2] Isolate CLI integration tests from inherited access-gate settings** (`test/m5-cli.test.ts:129-134`) — Clear/restore gate env vars and reset cached access config around CLI integration tests.
-- **[P2] Keep keyboard focus inside the restore dialog** (`src/components/BackupDialog.tsx:187-195`) — Trap keyboard focus inside `BackupDialog` (or make underlying workspace inert) while mounted (target for M6 accessibility pass).
+- **[P2] Provide recovery when workspace counting fails** (`src/components/BackupDialog.tsx:71-75`) — Expose a failed state and Retry button running `recount()` after 3 failed count attempts. _(Same item as M5 Pass 1 `BackupDialog.tsx:38-40`; counted once.)_
+- **[P2] Wait for the server's backup limit before validating files** (`src/components/BackupDialog.tsx:129-132`) — Wait for `backupLimits()` before validating file size and make failed limit lookup retryable. _(Same item as M5 Pass 1 `BackupDialog.tsx:69-75`; counted once.)_
+- [x] **[P2] Preserve an offline fallback across service-worker upgrades** (`public/sw.js:33-41`) — Require a usable offline fallback before activating/calling `skipWaiting()` so stale caches aren't deleted without a replacement. **Resolved in M6.**
+- [x] **[P2] Make offline retry work without JavaScript hydration** (`src/app/offline/RetryButton.tsx:4-8`) — Use a native `<a href="/">` fallback enhanced with JS when hydrated. **Resolved in M6.**
+- [x] **[P2] Honor `--out` when requesting JSON exports** (`bin/friday.mjs:280-284`) — Route `--json --out <file>` for project/task exports and bundles through file-output handling. **Resolved in M6.**
+- [x] **[P2] Avoid reporting a successful logout for a stateless CLI** (`bin/friday.mjs:355`) — Clarify that `auth logout` cannot revoke a Bearer token and direct the user to clear their configured token. **Resolved in M6.**
+- [x] **[P2] Isolate the backup-limits test from the user's workspace** (`test/m5-pwa.test.ts:285-291`) — Install a temporary storage adapter and isolate access-gate config around the backup-limits test. **Resolved in M6.**
+- [x] **[P2] Isolate CLI integration tests from inherited access-gate settings** (`test/m5-cli.test.ts:129-134`) — Clear/restore gate env vars and reset cached access config around CLI integration tests. **Resolved in M6.**
+- [x] **[P2] Keep keyboard focus inside the restore dialog** (`src/components/BackupDialog.tsx:187-195`) — Trap keyboard focus inside `BackupDialog` (or make underlying workspace inert) while mounted (target for M6 accessibility pass). **Resolved in M6.**

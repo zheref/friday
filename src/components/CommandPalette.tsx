@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { indexHint, type IndexSummary } from "@/lib/client-store";
 import { FocusReturn } from "@/lib/focus-return";
+import { useFocusTrap } from "@/lib/focus-trap";
 import { isComposing, paletteTabTarget } from "@/lib/keys";
 import { fold, highlightRuns, matchToken, type SearchDoc, searchDocs, type SearchHit, tokenize } from "@/lib/search";
 
@@ -84,6 +85,9 @@ interface Props {
 /** ⌘K: jump to anything, or run an action. Arrows/Enter/Esc; mouse works too. */
 export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick, onSeeAll }: Props) {
   const hint = indexHint(index);
+  const dialog = useRef<HTMLDivElement>(null);
+  // Containment only: the palette cycles Tab itself (paletteTabTarget).
+  useFocusTrap(dialog, onClose, { tab: false });
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLUListElement>(null);
@@ -175,6 +179,8 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
+        ref={dialog}
+        tabIndex={-1}
         className="w-full max-w-xl overflow-hidden rounded-xl border border-line-strong bg-surface shadow-[0_24px_80px_rgb(0_0_0/0.6),0_0_0_1px_rgb(34_211_238/0.06)]"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={onKey}

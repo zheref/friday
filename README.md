@@ -3,23 +3,83 @@
 Local-first workspace for projects, tasks, notes, decisions and attachments, shared by you and your local AI agents.
 Next.js App Router + TypeScript + Tailwind, installable PWA, SQLite through Node's built-in `node:sqlite`. No native dependencies and no telemetry.
 
-## Run
+## Quickstart
+
+**Requires** Node 24 for development and tests. The app, server and CLI run on Node 22.13 or later.
 
 ```bash
-npm install
-npm run dev              # http://127.0.0.1:3000 (dev, no service worker)
-npm run build && npm run start          # production (scripts/serve.mjs), bound to 127.0.0.1 (PORT, default 3000)
-FRIDAY_PORT=4000 npm run start:intranet # production, bound to 0.0.0.0. See "Security" below
-npm run cli -- help      # or link it: npm link && friday help
-
-npm run typecheck        # tsc --noEmit
-npm test                 # node:test suite (storage, markdown, auth gate, backup, seed); no extra deps
-npm run smoke            # boots the build on free loopback ports with throwaway data dirs and
-                         # exercises health, CRUD, validation, seed, backup and the access gate
+npm ci
+npm run dev                         # http://127.0.0.1:3000, hot reload, no service worker
 ```
 
-Node 24 is required for `npm test`, which uses the built-in TypeScript type stripping. The app itself runs on Node 22.13 or later: the production server, `scripts/serve.mjs` and the `friday` CLI are plain JavaScript, and when a Node 22.13–22.17 is installed under `~/.nvm`, the smoke test proves both on it. Every script sets `NEXT_TELEMETRY_DISABLED=1`.
-The same verbs are declared in `nen/contract.json`, so `nen shu typecheck|test|build|run` work too.
+**Production on this machine** (loopback only, installable PWA, offline shell):
+
+```bash
+npm run build
+npm run start                       # http://127.0.0.1:3000 (PORT=4000 npm run start for another port)
+```
+
+Open it, then pick **Create first project** or **Load sample workspace**. Press `?` for keys and
+`⌘K` for everything else. Data goes to `~/.friday-data/` (`FRIDAY_DATA_DIR` to change it).
+
+**The `friday` CLI** covers every REST endpoint (exit codes: 0 ok · 1 API error · 2 usage ·
+3 unreachable · 4 auth):
+
+```bash
+npm link                            # once; or: npm run cli -- <args>
+friday help                         # everything; friday help tasks for one resource
+friday projects list
+friday projects export <prj_id>     # full context as Markdown, made to paste into a model
+friday tasks list --assignee agent:claude --due overdue
+friday search "flaky deploy" --types task,note
+friday bundle --projects prj_a,prj_b --out context.md
+friday --url http://192.168.1.81:3130 health   # another server (or FRIDAY_URL)
+```
+
+**Local AI agents:** point them at [`skills/friday/SKILL.md`](skills/friday/SKILL.md). It teaches
+the CLI, the REST API and agent etiquette: read before write, claim work, log decisions, never
+delete unasked. The full reference is [`docs/API.md`](docs/API.md): every endpoint, its shapes,
+errors, limits and CLI equivalent.
+
+**Backup and restore:** in the app, ⌘K → *Backup & restore…* (or *backup* in the sidebar
+footer). From the CLI:
+
+```bash
+friday backup export --out friday-backup.json
+friday backup import friday-backup.json            # into an empty workspace
+friday backup import friday-backup.json --replace  # replaces EVERYTHING, incl. deleting attachment files
+```
+
+A JSON backup holds attachment metadata, not file contents. For a complete copy, stop the server
+and copy the whole data dir.
+
+**Environment:**
+
+| Variable | Default | What |
+|---|---|---|
+| `FRIDAY_DATA_DIR` | `~/.friday-data` | SQLite DB + `attachments/` (refused inside the checkout) |
+| `PORT` / `FRIDAY_PORT` | `3000` | port for `start` / `start:intranet` |
+| `FRIDAY_ACCESS_TOKEN` | unset (open) | access gate token (≥ 16 chars); the CLI sends it as a Bearer token |
+| `FRIDAY_LAN_ENV_FILE` | unset | owner-only dotenv holding the gate config (e.g. `~/.config/friday/lan.env`) |
+| `FRIDAY_AUTH_LOOPBACK` | unset | `1`: require the token from 127.0.0.1 too |
+| `FRIDAY_MAX_UPLOAD_MB` / `FRIDAY_MAX_BUNDLE_MB` / `FRIDAY_MAX_BACKUP_MB` | 50 / 8 / 100 | size limits |
+| `FRIDAY_URL` | `http://127.0.0.1:3000` | CLI only: which server to talk to |
+
+**Intranet:** `FRIDAY_PORT=4000 npm run start:intranet` binds `0.0.0.0` (set a token first). The
+persistent LAN deployment (lanctl, launchd, AnteikuNET) is described in
+[`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+
+**Checks:**
+
+```bash
+npm run typecheck                   # tsc --noEmit
+npm test                            # node:test suite; no extra deps
+npm run build && npm run smoke      # boots the build on free loopback ports with throwaway data dirs
+```
+
+Every script sets `NEXT_TELEMETRY_DISABLED=1`. When a Node 22.13–22.17 is installed under
+`~/.nvm`, the smoke test also proves the server and CLI on it. The same verbs are declared in
+`nen/contract.json`, so `nen shu typecheck|test|build|run` work too.
 
 ## First run, seed, backup
 
@@ -64,7 +124,8 @@ src/lib/query-params.ts     validation for GET /tasks ?priority ?due ?today ?ass
 src/lib/api.ts              route helpers: validation, uniform errors, cross-origin write guard
 src/app/api/v1/**           REST API
 src/components/**           workspace UI (calls the same REST API the CLI uses)
-public/sw.js                service worker: offline app shell + static assets; /api/* network-only
+public/sw.js                service worker: offline app shell + static assets; /api/* and /unlock network-only
+src/lib/focus-trap.ts       keyboard containment for every modal (Tab cycles, Escape never leaks)
 bin/friday.mjs              zero-dependency CLI
 skills/friday/SKILL.md      teaches local agents to use Friday
 ```
@@ -107,4 +168,4 @@ API additions: `GET /api/v1/search?q=…[&types=task,note,…][&projectId=][&lim
 - Pages send security headers: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and `Permissions-Policy`.
 - Attachments are served with `nosniff` and a sandboxing CSP. Only images, plain text and PDF render inline; everything else downloads.
 
-**Persistent LAN deployment:** `scripts/lan/friday.conf` is a lanctl config following the `watchman.conf` pattern. It builds with `npm ci && npm run build` and runs `exec node scripts/serve.mjs --hostname 0.0.0.0 --port 3130`, with `FRIDAY_LAN_ENV_FILE` and `FRIDAY_DATA_DIR` passed through its env file.
+**Persistent LAN deployment:** `scripts/lan/friday.conf` is a lanctl config following the `watchman.conf` pattern. It builds with `npm ci && npm run build` and runs `exec node scripts/serve.mjs --hostname 0.0.0.0 --port 3130`, with `FRIDAY_LAN_ENV_FILE` and `FRIDAY_DATA_DIR` passed through its env file. Operations, updates, data and the AnteikuNET dashboard are covered in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import { assignmentsDisplay, ownerLabel } from "@/lib/assignments";
 import { type BoardColumn, KeyedSerialQueue, type TaskPatch } from "@/lib/board";
-import { announceLocked, api, browserOnline, clearLocalApiCaches, copyText, onLockedElsewhere, workspaceEpoch } from "@/lib/client";
+import { announceLocked, api, serverMaybeReachable, clearLocalApiCaches, copyText, onLockedElsewhere, workspaceEpoch } from "@/lib/client";
 import {
   EMPTY_INDEX_STATE,
   type IndexPart,
@@ -33,6 +33,7 @@ import {
   OFFLINE_WRITE_MESSAGE,
 } from "@/lib/client-store";
 import { deadlineBucket } from "@/lib/dates";
+import { useFocusTrap } from "@/lib/focus-trap";
 import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, filtersToParams, isFinished, type TaskFilters } from "@/lib/filters";
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
@@ -365,7 +366,9 @@ function WorkspaceInner() {
   }, [projects, selectedId, nav]);
   useEffect(() => {
     const on = () => (setOffline(false), setIndexRev((r) => r + 1));
-    const off = () => setOffline(true);
+    // The browser lost its network: only "offline" if the server isn't this machine (a loopback
+    // workspace keeps working — real request failures still flag it).
+    const off = () => !serverMaybeReachable() && setOffline(true);
     window.addEventListener("online", on);
     window.addEventListener("offline", off);
     return () => {
@@ -389,7 +392,7 @@ function WorkspaceInner() {
       }
       // Offline: refuse before begin() too — an optimistic change that can't be sent would show
       // as saved, then snap back.
-      if (!browserOnline()) {
+      if (!serverMaybeReachable()) {
         toast(OFFLINE_WRITE_MESSAGE, "error");
         return Promise.resolve(false);
       }
@@ -589,7 +592,7 @@ function WorkspaceInner() {
         setPalette((p) => !p);
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey || palette || bundle || backup) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || palette || bundle || backup || help) return;
       if (e.key === "Escape") {
         setHelp(false);
         if (openTaskId) closeTask();
@@ -670,7 +673,7 @@ function WorkspaceInner() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle, backup]);
+  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle, backup, help]);
 
   // ---- actions --------------------------------------------------------------------
   async function createProject(name: string) {
@@ -749,6 +752,10 @@ function WorkspaceInner() {
 
   return (
     <div className="flex h-dvh overflow-hidden">
+      {/* First stop for keyboard users: past the sidebar, straight to the content. */}
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
       {/* ---- sidebar ---- */}
       <nav className="flex w-64 shrink-0 flex-col border-r border-line bg-surface/70" aria-label="Workspace">
         <div className="flex items-center gap-2.5 px-4 pb-3 pt-4">
@@ -861,7 +868,7 @@ function WorkspaceInner() {
       </nav>
 
       {/* ---- main ---- */}
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main id="main" tabIndex={-1} aria-label="Content" className="flex min-w-0 flex-1 flex-col outline-none">
         {offline && <OfflineBanner onRetry={() => void loadProjects()} />}
         {staleData && (
           <div className="px-8 pt-4">
@@ -938,6 +945,8 @@ function WorkspaceInner() {
               )}
               <div className="flex items-start gap-4">
                 <div className="min-w-0 flex-1">
+                  {/* The visible name is an editable field: screen readers still get a heading. */}
+                  <h1 className="sr-only">{ctx.project.name}</h1>
                   <input
                     key={`name-${ctx.project.id}-${ctx.project.updatedAt}`}
                     defaultValue={ctx.project.name}
@@ -1385,6 +1394,14 @@ function ProjectDescription({
 }
 
 function HelpOverlay({ onClose }: { onClose: () => void }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  const closeBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const back = document.activeElement as HTMLElement | null;
+    closeBtn.current?.focus();
+    return () => back?.focus?.();
+  }, []);
+  useFocusTrap(dialog, onClose);
   const rows: [string, string][] = [
     ["⌘K", "Command palette"],
     ["p", "New project"],
@@ -1407,8 +1424,27 @@ function HelpOverlay({ onClose }: { onClose: () => void }) {
   ];
   return (
     <div className="fixed inset-0 z-40 grid place-items-center bg-obsidian/70 backdrop-blur-sm" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" className="w-96 rounded-xl border border-line bg-surface p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <h2 className="label mb-3">Keyboard</h2>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard shortcuts"
+        ref={dialog}
+        tabIndex={-1}
+        className="w-96 rounded-xl border border-line bg-surface p-5 shadow-2xl outline-none"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation(); // never reaches the workspace (which would also close the task panel)
+          if (e.key === "Escape") onClose();
+        }}
+      >
+        <div className="mb-3 flex items-center">
+          <h2 id="help-title" className="label">
+            Keyboard
+          </h2>
+          <button ref={closeBtn} className="btn-ghost ml-auto text-xs" onClick={onClose} aria-label="Close keyboard shortcuts (Esc)">
+            ✕
+          </button>
+        </div>
         <dl className="space-y-2 text-sm">
           {rows.map(([k, v]) => (
             <div key={k} className="flex justify-between gap-4">

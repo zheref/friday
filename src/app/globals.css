@@ -229,9 +229,39 @@ body {
   opacity: 0.35;
 }
 
+/* ---- accessibility ---- */
+/* Hidden until focused: the first Tab stop on the workspace. */
+.skip-link {
+  position: fixed;
+  left: 12px;
+  top: 12px;
+  z-index: 60;
+  transform: translateY(-200%);
+  border-radius: 6px;
+  border: 1px solid var(--color-cyan);
+  background: var(--color-surface);
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--color-ink);
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: none;
+}
+
+/* Windows High Contrast / forced colors: keep a visible focus ring where we draw our own. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid CanvasText;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
     animation: none !important;
+    scroll-behavior: auto !important;
   }
 }

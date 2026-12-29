@@ -10,7 +10,7 @@ import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { tempStore, type TempStore } from "./helpers.ts";
+import { isolateWorkspace } from "./helpers.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const API_DIR = path.join(ROOT, "src/app/api/v1");
@@ -116,13 +116,11 @@ describe("M5 · docs/API.md documents every endpoint", () => {
 // ---- end to end: the real CLI against the real route handlers ---------------------------------
 
 type Handler = (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
-const g = globalThis as { __fridayStorage?: unknown };
 
 describe("M5 · the CLI against the real API", () => {
   let server: http.Server;
   let base = "";
-  let t: TempStore;
-  let saved: unknown;
+  let iso: Awaited<ReturnType<typeof isolateWorkspace>>;
   let cwd = "";
   const routes: { re: RegExp; keys: string[]; mod: Record<string, Handler> }[] = [];
 
@@ -154,15 +152,14 @@ describe("M5 · the CLI against the real API", () => {
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
   after(() => new Promise<void>((r) => server.close(() => r())));
-  beforeEach(() => {
-    t = tempStore();
-    saved = g.__fridayStorage;
-    g.__fridayStorage = t.store;
+  // The handlers run in THIS process: a temp workspace and the access gate off, whatever the
+  // developer's shell exports (the CLI children get a minimal env of their own).
+  beforeEach(async () => {
+    iso = await isolateWorkspace();
     cwd = fs.mkdtempSync(path.join(os.tmpdir(), "friday-cli-"));
   });
-  afterEach(() => {
-    g.__fridayStorage = saved;
-    t.cleanup();
+  afterEach(async () => {
+    await iso.restore();
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 

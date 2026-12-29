@@ -214,7 +214,9 @@ describe("pass 14 · 7: grouping by assignee is linear", () => {
   test("tasks on one person: 4× the tasks cost ~4×, not 16× (bucket.includes made it quadratic)", () => {
     const small = Array.from({ length: 15_000 }, (_, k) => task(k, ["Ana"]));
     const big = Array.from({ length: 60_000 }, (_, k) => task(k, ["Ana"]));
-    const t = pairBest(() => groupByAssignee(small), () => groupByAssignee(big), 3);
+    // Best of 5 like the other timing tests (3 flaked under full-suite load, ~32ms vs a 30ms
+    // ceiling); the quadratic regression this guards costs seconds here, far above either bound.
+    const t = pairBest(() => groupByAssignee(small), () => groupByAssignee(big), 5);
     assert.ok(t.big < 150 * SLACK, `${t.big.toFixed(0)}ms`);
     assert.ok(t.big < linearCeiling(t.small), `${t.small.toFixed(1)} → ${t.big.toFixed(1)}ms`);
     const ana = groupByAssignee(big).find((x) => x.key === "person")!.buckets[0];

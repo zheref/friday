@@ -28,5 +28,50 @@ describe("M4 pass 3 · P1: no drop uploads behind the lightbox (or any modal)", 
   });
 });
 
-// Deferred to the M6 accessibility pass (docs/BACKLOG.md, "M4 Convergence Backlog (Codex Pass 4)").
-test.todo("attachment lightbox traps keyboard focus and contains Escape, so it never closes an underlying unsaved task panel");
+// Resolved in M6 (was a test.todo from "M4 Convergence Backlog (Codex Pass 4)").
+test("attachment lightbox traps keyboard focus and contains Escape, so it never closes an underlying unsaved task panel", async () => {
+  const { createFocusTrap } = await import("../src/lib/focus-trap.ts");
+  // A tiny fake page: the task panel (with an unsaved editor) behind the lightbox.
+  const doc = { activeElement: null as unknown };
+  const el = (name: string) => ({ name, focus: () => void (doc.activeElement = el_[name]), getClientRects: () => ({ length: 1 }) });
+  const el_: Record<string, ReturnType<typeof el>> = {};
+  for (const n of ["prev", "next", "download", "close", "image", "body", "taskEditor"]) el_[n] = el(n);
+  const lightbox = {
+    focus: () => void (doc.activeElement = lightbox),
+    isConnected: true,
+    contains: (n: unknown) => n === lightbox || [el_.prev, el_.next, el_.download, el_.close, el_.image].includes(n as never),
+    querySelectorAll: () => [el_.prev, el_.next, el_.download, el_.close],
+  };
+  let closedLightbox = 0;
+  let closedTaskPanel = 0;
+  const trap = createFocusTrap(lightbox, doc, { isTop: () => true, onEscape: () => closedLightbox++ });
+  /** Capture at document (the trap), then — unless stopped — the workspace's window listener. */
+  const press = (key: string, shiftKey = false) => {
+    let stopped = false;
+    trap.keydown({ key, shiftKey, preventDefault() {}, stopPropagation: () => void (stopped = true) });
+    if (!stopped && key === "Escape" && !lightbox.contains(doc.activeElement)) closedTaskPanel++; // Workspace.onKey
+  };
+
+  el_.close.focus();
+  press("Tab"); // past the last control…
+  assert.equal(doc.activeElement, el_.prev, "…wraps to the first, never out to the task panel");
+  press("Tab", true);
+  assert.equal(doc.activeElement, el_.close, "Shift+Tab wraps back");
+
+  // A click on the non-focusable image (or a control removed from the DOM) drops focus to <body>.
+  doc.activeElement = el_.body;
+  press("Escape");
+  assert.equal(closedLightbox, 1, "Escape closes the lightbox");
+  assert.equal(closedTaskPanel, 0, "and never reaches the task panel's Escape handler");
+
+  doc.activeElement = el_.body;
+  press("x"); // a workspace shortcut (toggle done) must not fire behind the modal
+  assert.equal(doc.activeElement, el_.prev, "swallowed, and focus is back in the lightbox");
+
+  trap.focusin({ target: el_.taskEditor });
+  assert.equal(doc.activeElement, el_.prev, "focus moving to the panel behind is pulled back");
+
+  const lb = att.slice(att.indexOf("function Lightbox("));
+  assert.ok(lb.includes("useFocusTrap(dialog, onClose);"));
+  assert.match(lb.slice(lb.indexOf("<div"), lb.indexOf("onKeyDown=")), /ref=\{dialog\}\s*tabIndex=\{-1\}/, "the image click keeps focus on the dialog");
+});

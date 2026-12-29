@@ -547,6 +547,23 @@ export function indexHint(summary: IndexSummary): { text: string; retry: boolean
 
 // ---- writes while offline / restoring ---------------------------------------------------
 
+/**
+ * A page served from this machine (localhost, 127.0.0.0/8, ::1, *.localhost) reaches its server
+ * without any network, so navigator.onLine === false says nothing about it.
+ */
+export function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+/**
+ * Might the server answer? `navigator.onLine === false` is authoritative only for a server
+ * elsewhere on the network: a loopback page goes ahead and lets the request itself decide.
+ */
+export function serverMaybeReachable(online: boolean | undefined, hostname: string | undefined): boolean {
+  return online !== false || (hostname !== undefined && isLoopbackHostname(hostname));
+}
+
 export const OFFLINE_WRITE_MESSAGE = "You’re offline — changes can’t be saved until this device reaches the Friday server again";
 export const STALE_WRITE_CLIENT_MESSAGE = "The workspace was just restored from a backup — wait for it to load, then try again";
 

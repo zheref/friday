@@ -6,9 +6,11 @@
 // What may render inline is decided by lib/files.ts — the same rule the server serves by.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { useFocusTrap } from "@/lib/focus-trap";
 import { createPortal } from "react-dom";
 
-import { api, ApiError, browserOnline, type TextPreview, type UploadLimits, uploadWithProgress, workspaceEpoch } from "@/lib/client";
+import { api, ApiError, serverMaybeReachable, type TextPreview, type UploadLimits, uploadWithProgress, workspaceEpoch } from "@/lib/client";
 import { OFFLINE_WRITE_MESSAGE } from "@/lib/client-store";
 import { DEFAULT_MAX_UPLOAD_MB, humanSize, isJsonFile, isMarkdownFile, modalOpen, pastedFileName, pasteTarget, previewKind, uploadProblem } from "@/lib/files";
 import type { Attachment } from "@/lib/storage/types";
@@ -75,7 +77,7 @@ export function useUploader(target: { projectId: string; taskId?: string }, onUp
         toast("The workspace was just restored from a backup — wait for it to load, then try again", "error");
         return;
       }
-      if (!browserOnline()) {
+      if (!serverMaybeReachable()) {
         toast(OFFLINE_WRITE_MESSAGE, "error"); // nothing queued: offline uploads would only fail one by one
         return;
       }
@@ -437,18 +439,24 @@ const swallowDrag = (e: React.DragEvent) => {
 function Lightbox({ images, index, onIndex, onClose }: { images: Attachment[]; index: number; onIndex: (i: number) => void; onClose: () => void }) {
   const a = images[index];
   const close = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;
     close.current?.focus();
     return () => back?.focus?.();
   }, []);
+  // Tab stays in the lightbox; focus that slips out (a click on the image) comes back, and an
+  // Escape pressed meanwhile closes the LIGHTBOX — never the task panel underneath.
+  useFocusTrap(dialog, onClose);
   const step = (d: number) => onIndex((index + d + images.length) % images.length);
   return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`Image: ${a.filename}`}
-      className="fixed inset-0 z-50 flex flex-col bg-obsidian/90 backdrop-blur-sm"
+      ref={dialog}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex flex-col bg-obsidian/90 outline-none backdrop-blur-sm"
       onMouseDown={onClose}
       // Portal events bubble through the React tree: a file dropped on the lightbox must not
       // reach the task panel's or Files tab's drop handlers (and upload, unseen, behind it).

@@ -133,7 +133,9 @@ CLI: `friday auth login` (token from `FRIDAY_ACCESS_TOKEN` or `--token`)
 
 Clears the session cookie. Returns `{ data: { authenticated: false } }`.
 
-CLI: `friday auth logout`
+CLI: `friday auth logout`. The CLI is stateless: it sends the Bearer token on every call, so
+logout can't revoke anything for it. The command says so, and to unset `FRIDAY_ACCESS_TOKEN`
+(or stop passing `--token`) to stop authenticating.
 
 ### POST /api/v1/seed
 
@@ -186,7 +188,7 @@ Returns the full project context as `text/markdown`. Options:
 - `?download` adds `Content-Disposition: attachment`.
 - `?format=json` returns `{ data: { markdown, context } }`.
 
-CLI: `friday projects export <id> [--out file.md] [--json]`
+CLI: `friday projects export <id> [--out file] [--json]` (`--json --out` writes the JSON envelope)
 
 ## Tasks
 
@@ -242,7 +244,7 @@ CLI: `friday tasks delete <id>`
 
 Returns one task as `text/markdown`. Accepts `?download` and `?format=json` (`{ markdown, … }`).
 
-CLI: `friday tasks export <id> [--out] [--json]`
+CLI: `friday tasks export <id> [--out file] [--json]`
 
 ## Notes
 

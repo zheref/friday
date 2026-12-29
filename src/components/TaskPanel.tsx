@@ -194,6 +194,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
             <button
               key={s}
               onClick={() => quickStatus(s)}
+              aria-pressed={shownStatus === s}
               className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
                 shownStatus === s ? "border-cyan/50 bg-cyan/10 text-cyan" : "border-line text-muted hover:text-ink"
               }`}

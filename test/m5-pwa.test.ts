@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import vm from "node:vm";
 
-import { tempStore } from "./helpers.ts";
+import { isolateWorkspace, tempStore } from "./helpers.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const read = (p: string) => fs.readFileSync(path.join(ROOT, p), "utf8");
@@ -115,7 +115,7 @@ const offline = () => Promise.reject(new TypeError("Failed to fetch"));
 describe("M5 · service worker never caches private responses", () => {
   test("the source states the rules: /api and /unlock network-only; private, no-store, redirected and gated answers never stored", () => {
     const sw = read("public/sw.js");
-    assert.match(sw, /const VERSION = "friday-v7"/);
+    assert.match(sw, /const VERSION = "friday-v8"/);
     assert.ok(sw.includes('pathname === "/unlock" || pathname.startsWith("/unlock/")'));
     assert.ok(sw.includes("!res.redirected"));
     assert.ok(sw.includes("/no-store|private/i"));
@@ -197,7 +197,7 @@ describe("M5 · offline in the app: banner + writes refused before sending", () 
 
   test("client: every non-GET call and every upload checks writeRefusal() before fetch / XHR", () => {
     const src = read("src/lib/client.ts");
-    assert.ok(src.includes('export const browserOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;'));
+    assert.ok(src.includes("export const serverMaybeReachable = () =>"), "M6: loopback pages aren't blocked by navigator.onLine");
     const call = src.slice(src.indexOf("async function call<T>("));
     assert.ok(call.indexOf("writeRefusal(path)") < call.indexOf("await fetch("));
     const up = src.slice(src.indexOf("export function uploadWithProgress"));
@@ -208,10 +208,10 @@ describe("M5 · offline in the app: banner + writes refused before sending", () 
     const src = read("src/components/Workspace.tsx");
     assert.ok(src.includes("{offline && <OfflineBanner onRetry={() => void loadProjects()} />}"));
     assert.match(src, /function OfflineBanner[\s\S]*role="status"[\s\S]*Changes are paused/);
-    const patch = src.slice(src.indexOf("if (!browserOnline()) {"));
+    const patch = src.slice(src.indexOf("if (!serverMaybeReachable()) {"));
     assert.ok(patch.indexOf("toast(OFFLINE_WRITE_MESSAGE") < patch.indexOf("store.begin(task, patch)"));
     const att = read("src/components/Attachments.tsx");
-    const guard = att.indexOf("if (!browserOnline()) {");
+    const guard = att.indexOf("if (!serverMaybeReachable()) {");
     assert.ok(guard > 0 && guard < att.indexOf("const { target: to, limits: lim } = latest.current;"), "nothing queued offline");
   });
 });
@@ -279,11 +279,13 @@ describe("M5 · restore dialog checks a file before anything is sent", () => {
     const ws = read("src/components/Workspace.tsx");
     assert.ok(ws.includes('{ id: "backup-restore", label: "Backup & restore…"'));
     assert.ok(ws.includes("{backup && <BackupDialog onClose={() => setBackup(false)} onRestored={() => void loadProjects()} />}"));
-    assert.ok(ws.includes("palette || bundle || backup) return;"), "workspace shortcuts pause while it's open");
+    assert.ok(ws.includes("palette || bundle || backup || help) return;"), "workspace shortcuts pause while it's open");
   });
 
   test("GET /api/v1/backup/limits reports the restore cap and format", async () => {
     const { GET } = await import("../src/app/api/v1/backup/limits/route.ts");
+    // A temp workspace and no access gate: never the developer's ~/.friday-data or their env.
+    const iso = await isolateWorkspace();
     const prev = process.env.FRIDAY_MAX_BACKUP_MB;
     process.env.FRIDAY_MAX_BACKUP_MB = "3";
     try {
@@ -293,6 +295,7 @@ describe("M5 · restore dialog checks a file before anything is sent", () => {
     } finally {
       if (prev === undefined) delete process.env.FRIDAY_MAX_BACKUP_MB;
       else process.env.FRIDAY_MAX_BACKUP_MB = prev;
+      await iso.restore();
     }
   });
 });

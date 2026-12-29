@@ -9,7 +9,7 @@ import type {
   Task,
 } from "./storage/types";
 
-import { OFFLINE_WRITE_MESSAGE, WorkspaceEpoch, writeBlocked } from "./client-store";
+import { OFFLINE_WRITE_MESSAGE, serverMaybeReachable as reachable, WorkspaceEpoch, writeBlocked } from "./client-store";
 import type { ImportReport } from "./backup";
 
 /** The workspace epoch every response reports: subscribe to learn of a replaced workspace. */
@@ -33,12 +33,16 @@ export function redirectToUnlock() {
 /** Writes still allowed while the restored workspace's data loads: restore again, sign out. */
 const ALLOWED_WHILE_STALE = /^\/(backup|auth)(\/|\?|$)/;
 
-/** navigator.onLine, or true where there is no navigator (SSR, tests). */
-export const browserOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
+/**
+ * False only when the browser says it has no network AND the server isn't on this machine
+ * (a loopback page keeps working without Wi-Fi). True where there is no navigator (SSR, tests).
+ */
+export const serverMaybeReachable = () =>
+  typeof navigator === "undefined" || reachable(navigator.onLine, typeof location === "undefined" ? undefined : location.hostname);
 
 /** Why a write can't be sent right now (offline, or a restore still loading), or null. */
 export function writeRefusal(path = ""): string | null {
-  return writeBlocked({ online: browserOnline(), stale: workspaceEpoch.stale && !ALLOWED_WHILE_STALE.test(path) });
+  return writeBlocked({ online: serverMaybeReachable(), stale: workspaceEpoch.stale && !ALLOWED_WHILE_STALE.test(path) });
 }
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {

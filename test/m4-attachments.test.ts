@@ -17,7 +17,7 @@ import {
   uploadProblem,
   utf8Prefix,
 } from "../src/lib/files.ts";
-import { tempStore, type TempStore } from "./helpers.ts";
+import { isolateWorkspace, type TempStore } from "./helpers.ts";
 
 type Handler = (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
 const call = (h: unknown, url: string, init?: RequestInit, params: Record<string, string> = {}) =>
@@ -123,17 +123,13 @@ describe("M4 · attachment kinds and serving policy (pure)", () => {
 
 describe("M4 · attachment routes (real handlers, temp store)", () => {
   let t: TempStore;
-  let saved: unknown;
-  const g = globalThis as { __fridayStorage?: unknown };
-  beforeEach(() => {
-    t = tempStore();
-    saved = g.__fridayStorage;
-    g.__fridayStorage = t.store;
+  let iso: Awaited<ReturnType<typeof isolateWorkspace>>;
+  // M6: a temp workspace AND the access gate off, whatever the developer's shell exports.
+  beforeEach(async () => {
+    iso = await isolateWorkspace();
+    t = iso.t;
   });
-  afterEach(() => {
-    g.__fridayStorage = saved;
-    t.cleanup();
-  });
+  afterEach(() => iso.restore());
 
   async function upload(projectId: string, name: string, type: string, body: string | Uint8Array) {
     const fd = new FormData();
@@ -239,7 +235,15 @@ describe("M4 · attachment routes (real handlers, temp store)", () => {
   });
 
   test("GET /attachments/limits tells the UI the cap and what previews inline (never SVG)", async () => {
-    const r = await call(limitsRoute.GET, "/api/v1/attachments/limits");
+    // The default cap, whatever the developer's shell exports (M6: was read from the inherited env).
+    const prev = process.env.FRIDAY_MAX_UPLOAD_MB;
+    delete process.env.FRIDAY_MAX_UPLOAD_MB;
+    let r: Response;
+    try {
+      r = await call(limitsRoute.GET, "/api/v1/attachments/limits");
+    } finally {
+      if (prev !== undefined) process.env.FRIDAY_MAX_UPLOAD_MB = prev;
+    }
     const { data } = (await r.json()) as { data: { maxBytes: number; textPreviewBytes: number; inlineImageTypes: string[] } };
     assert.equal(data.maxBytes, 50 * 1024 * 1024);
     assert.equal(data.textPreviewBytes, TEXT_PREVIEW_BYTES);

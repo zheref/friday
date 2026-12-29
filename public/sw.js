@@ -10,7 +10,7 @@
  * Only the public app shell (pages hold no workspace data — it comes from /api), the offline
  * page, the manifest, icons and hashed /_next/static assets are cached.
  */
-const VERSION = "friday-v7";
+const VERSION = "friday-v8";
 const SHELL = `${VERSION}-shell`;
 /** Pages and static assets: never workspace data. */
 const STATIC = `${VERSION}-static`;
@@ -23,25 +23,39 @@ const isNeverCachedPath = (pathname) => isApiPath(pathname) || pathname === "/un
 /** Caches earlier versions used for API reads (friday-v1…v3-runtime, friday-v4/v5-api-runtime, -gate). */
 const isLegacyApiCache = (name) => /^friday-/.test(name) && /(?:-api-|-runtime$|-gate$)/.test(name);
 
+/** Without these the new worker can't serve offline: it must not replace one that can. */
+const REQUIRED = ["/offline"];
+
 self.addEventListener("install", (event) => {
   // Each precached URL passes the same storable() rule as runtime caching: a redirect (to
-  // /unlock, say) or a private/no-store answer is simply not cached. A failure caches nothing
-  // for that URL and never blocks the install.
+  // /unlock, say) or a private/no-store answer is simply not cached, and an optional asset that
+  // fails doesn't block the install. But if the offline fallback itself couldn't be stored, the
+  // install FAILS: no skipWaiting(), so the previous worker stays in charge with its caches
+  // (activate, which purges them, never runs), and the browser retries the update later.
   event.waitUntil(
     (async () => {
       const cache = await caches.open(SHELL);
+      const stored = new Set();
       await Promise.all(
         PRECACHE.map((url) =>
           quietly(async () => {
             const res = await fetch(new Request(new URL(url, self.location.origin).href, { cache: "reload", credentials: "same-origin" }));
-            if (storable(res, new URL(url, self.location.origin).pathname)) await cache.put(url, res);
+            if (storable(res, new URL(url, self.location.origin).pathname)) {
+              await cache.put(url, res);
+              stored.add(url);
+            }
           }),
         ),
       );
-    })().then(() => self.skipWaiting()),
+      const missing = REQUIRED.filter((url) => !stored.has(url));
+      if (missing.length) {
+        await quietly(() => caches.delete(SHELL)); // don't leave a half-filled cache behind
+        throw new Error(`Friday service worker: precache incomplete (${missing.join(", ")}); keeping the current worker`);
+      }
+      await self.skipWaiting();
+    })(),
   );
 });
-
 /**
  * Delete a cache completely. If dropping it whole fails, delete its entries one by one, then try
  * the whole cache again. Returns how many entries could NOT be removed (0 = gone or empty).

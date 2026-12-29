@@ -3,6 +3,8 @@
 // Pick projects and copy (or download) them as ONE Markdown bundle — GET /api/v1/export.
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useFocusTrap } from "@/lib/focus-trap";
+
 import { api, copyText } from "@/lib/client";
 import { bundleQuery, toggleAll } from "@/lib/bundle-select";
 import { matchesQuery } from "@/lib/records";
@@ -27,6 +29,8 @@ export function BundleDialog({ projects, initial, onClose }: { projects: Project
     filter.current?.focus();
     return () => back?.focus?.();
   }, []);
+  const dialog = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialog, onClose);
 
   const toggle = (id: string) =>
     setPicked((s) => {
@@ -59,6 +63,8 @@ export function BundleDialog({ projects, initial, onClose }: { projects: Project
         role="dialog"
         aria-modal="true"
         aria-labelledby="bundle-title"
+        ref={dialog}
+        tabIndex={-1}
         className="flex max-h-[75vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line-strong bg-surface shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
