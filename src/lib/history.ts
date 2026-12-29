@@ -27,11 +27,17 @@ interface Tracked {
   assignees: { kind: string; name: string }[];
 }
 
-const people = (t: Tracked) => t.assignees.map((a) => `${a.name} (${a.kind})`).join(", ") || "unassigned";
+type Redact = (name: string) => string;
+const asIs: Redact = (name) => name;
+
+const people = (t: Tracked, redact = asIs) => t.assignees.map((a) => `${redact(a.name)} (${a.kind})`).join(", ") || "unassigned";
 const words = (s: string) => s.replace(/_/g, " ");
 
-/** One line per tracked field that changed. `project`: the codenames, when the task moved. */
-export function describeTaskChanges(before: Tracked, after: Tracked, project?: { from: string; to: string }): string[] {
+/**
+ * One line per tracked field that changed. `project`: the codenames, when the task moved.
+ * `redact` replaces protected names; what changed is decided on the real values.
+ */
+export function describeTaskChanges(before: Tracked, after: Tracked, project?: { from: string; to: string }, redact = asIs): string[] {
   const out: string[] = [];
   const line = (what: string, a: string, b: string) => {
     if (a !== b) out.push(`${what} changed from ${a} to ${b}`);
@@ -39,9 +45,9 @@ export function describeTaskChanges(before: Tracked, after: Tracked, project?: {
   line("Status", words(before.status), words(after.status));
   line("Priority", before.priority, after.priority);
   line("Deadline", before.deadline ?? "none", after.deadline ?? "none");
-  line("Assignees", people(before), people(after));
-  if (project) line("Project", project.from, project.to);
+  if (people(before) !== people(after)) out.push(`Assignees changed from ${people(before, redact)} to ${people(after, redact)}`);
+  if (project) out.push(`Project changed from ${redact(project.from)} to ${redact(project.to)}`);
   return out;
 }
 
-export const ticketEvent = (action: "linked" | "unlinked", t: { provider: string; key: string }) => `Ticket ${action}: ${t.key} (${t.provider})`;
+export const ticketEvent = (action: "linked" | "unlinked", t: { provider: string; key: string }, redact = asIs) => `Ticket ${action}: ${redact(t.key)} (${t.provider})`;

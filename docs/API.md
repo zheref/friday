@@ -63,8 +63,9 @@ get 403. Clients that send no `Origin`, such as the CLI and curl, pass.
 here (employers, clients, people) can be listed in a file on the server:
 `~/.config/friday/denylist.txt`, or the path in `FRIDAY_DENYLIST_FILE`. One term per line; blank
 lines and lines starting with `#` are ignored. Every write is then checked, ignoring case: all text
-in JSON bodies (including restored backups) and attachment filenames, but not file contents. A
-match is refused with 422 and nothing is stored:
+in JSON bodies (including restored backups), attachment filenames, and what Friday derives from them
+(a codename made from a name, say), but not file contents. A match is refused with 422 and nothing is
+stored:
 
 ```json
 { "error": { "message": "Request blocked by privacy denylist: use project codenames instead of protected names." } }
@@ -73,6 +74,11 @@ match is refused with 422 and nothing is stored:
 The answer never says which term matched. Terms match anywhere in a text, so a very short one also
 blocks words that contain it. Edits to the file apply at the next write, without a restart. With no
 file there is no check; a file that exists but can't be read refuses writes with 503.
+
+A name can be listed after it was stored. You can still edit or delete those records, and the events
+Friday records meanwhile say `[protected name]` instead. `GET /backup` answers 422 until they are
+gone, with `issues` naming each record and field (never the text). Deleting a history entry that holds
+such a name erases its text for good; this also works on events and on entries already deleted.
 
 **Limits.**
 
@@ -348,7 +354,8 @@ CLI: `friday tasks history edit <taskId> <entryId> ["text"] [--kind]`
 ### DELETE /api/v1/tasks/{id}/history/{id}
 
 Soft delete: sets `deletedAt`. The text stays in the database, in `?includeDeleted=1` and in
-backups. Returns `{ data: { id, deleted: true } }`. An `event` gets 400.
+backups. Returns `{ data: { id, deleted: true } }`. An `event` gets 400. An entry that holds a name on
+the [privacy denylist](#privacy-denylist) is different: its text is erased, whatever its kind.
 
 CLI: `friday tasks history delete <taskId> <entryId>`
 
@@ -555,7 +562,8 @@ already in this server's attachments folder with the same SHA-256. Every other r
 Returns the full workspace as backup JSON (`no-store`). With `?download` it is sent as
 `friday-backup-YYYY-MM-DD.json`. The server validates the snapshot first with the same rules a
 restore uses. It answers 422 with `issues` if the workspace holds records a restore would reject,
-or if the backup is over `FRIDAY_MAX_BACKUP_MB`, so a downloaded backup can always be restored.
+if names on the [privacy denylist](#privacy-denylist) are stored in it (`issues` says where), or if the
+backup is over `FRIDAY_MAX_BACKUP_MB`, so a downloaded backup can always be restored.
 
 CLI: `friday backup export [--out file.json]`
 
@@ -600,7 +608,8 @@ CLI: `friday backup import <file.json> [--replace]`
 ### GET /api/v1/backup/limits
 
 Returns what a restore accepts: `{ data: { maxBytes, format: "friday-backup", version: 1 } }`.
-The restore dialog checks a chosen file against these values before uploading it.
+The restore dialog checks a chosen file against these values before uploading it. With `?counts` the
+answer also has `counts: { tickets, history }`: every one stored, deleted entries included.
 
 CLI: `friday backup limits`
 

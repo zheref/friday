@@ -253,6 +253,8 @@ export interface StorageAdapter {
   /** True when the workspace holds no projects (and therefore nothing else). */
   isEmpty(): Promise<boolean>;
   /** Full, consistent snapshot of every record (attachment metadata only). */
+  /** Every stored ticket and history entry, deleted ones included (as a backup holds them). */
+  countTicketsAndHistory(): Promise<{ tickets: number; history: number }>;
   exportWorkspace(appVersion: string): Promise<WorkspaceSnapshot>;
   /**
    * Restore a VALIDATED snapshot atomically, preserving ids and timestamps. Refuses (conflict)

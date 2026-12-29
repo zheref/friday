@@ -2,6 +2,7 @@ import { HttpError, handle, ok, queryId, queryProject, readFormLimited, resolveP
 import { maxUploadBytes } from "@/lib/attachments-config";
 import { assertAllowedByDenylist } from "@/lib/denylist";
 import { humanSize, normalizeMime } from "@/lib/files";
+import { toSafeFilename } from "@/lib/limits";
 import { getStorage } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -28,7 +29,9 @@ export const POST = handle(async (req) => {
   const projectId = form.get("projectId");
   const taskId = form.get("taskId");
   if (!(file instanceof File)) throw new HttpError(400, '"file" is required');
-  assertAllowedByDenylist(file.name);
+  // As sent, and as storage will keep it ("ac\tme.txt" is stored as "acme.txt").
+  const mimeType = normalizeMime(file.type, file.name);
+  assertAllowedByDenylist([file.name, toSafeFilename(file.name), mimeType]);
   const project = await resolveProjectRef("projectId", typeof projectId === "string" ? projectId : "");
   if (taskId !== null && taskId !== "" && (typeof taskId !== "string" || !ID_RE.test(taskId) || !taskId.startsWith("tsk_"))) {
     throw new HttpError(400, '"taskId" must be an id like tsk_xxxxxxxx');
@@ -41,7 +44,7 @@ export const POST = handle(async (req) => {
     filename: file.name,
     // No type from the browser (or a generic one): the extension decides. Never trusted for
     // rendering either way — the content route decides how a type may be served.
-    mimeType: normalizeMime(file.type, file.name),
+    mimeType,
     data: new Uint8Array(await file.arrayBuffer()),
   });
   return ok(att, 201);

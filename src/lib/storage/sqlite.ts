@@ -6,7 +6,8 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
-import { CODENAME_RULE, deriveCodename, isCodename } from "../codename";
+import { CODENAME_RULE, deriveCodename, isCodename, slugifyCodename } from "../codename";
+import { assertAllowedByDenylist, eventPrivacy, holdsProtectedName, PROTECTED_NAME } from "../denylist";
 import { describeTaskChanges, ticketEvent } from "../history";
 import { isSafeFilename, toSafeFilename } from "../limits";
 import { SYMMETRIC_LINK_KINDS } from "../links";
@@ -158,9 +159,11 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
     if (!columns.some((c) => c.name === "codename")) db.exec("ALTER TABLE projects ADD COLUMN codename TEXT");
     // Oldest project first, so the same database always gets the same codenames.
     const taken = new Set((db.prepare("SELECT codename FROM projects WHERE codename IS NOT NULL").all() as { codename: string }[]).map((r) => r.codename));
+    // A name on the privacy denylist gives a neutral codename: startup can't refuse one.
+    const { redact } = eventPrivacy();
     const set = db.prepare("UPDATE projects SET codename = $codename WHERE id = $id");
     for (const p of db.prepare("SELECT id, name FROM projects WHERE codename IS NULL ORDER BY created_at, id").all() as { id: string; name: string }[]) {
-      const codename = deriveCodename(p.name, (c) => taken.has(c));
+      const codename = deriveCodename(redact(slugifyCodename(p.name)) === PROTECTED_NAME ? "project" : p.name, (c) => taken.has(c));
       taken.add(codename);
       set.run({ id: p.id, codename });
     }
@@ -171,7 +174,7 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
         provider TEXT NOT NULL CHECK (provider IN ('jira','github')),
-        key TEXT NOT NULL,
+        key TEXT NOT NULL COLLATE NOCASE,
         url TEXT,
         title TEXT,
         created_at TEXT NOT NULL,
@@ -349,10 +352,20 @@ export class SqliteStorageAdapter implements StorageAdapter {
   /** The codename to store: the one asked for, if valid and free, else one derived from the name. */
   private codenameFor(asked: string | undefined, name: string, ownId = ""): string {
     const taken = (codename: string) => !!this.get("SELECT 1 AS x FROM projects WHERE codename = $codename AND id <> $ownId", { codename, ownId });
-    if (asked === undefined) return deriveCodename(name, taken);
+    if (asked === undefined) return this.derivedCodename(name, taken);
     if (!isCodename(asked)) throw new StorageError(`"codename" must be ${CODENAME_RULE}`, "invalid");
     if (taken(asked)) throw new StorageError(`Another project already uses the codename "${asked}"`, "conflict");
     return asked;
+  }
+
+  /**
+   * A codename made from a name is a new text: "Acmé" passes the request's own check and becomes
+   * "acme". So the result is checked too (422).
+   */
+  private derivedCodename(name: string, taken: (codename: string) => boolean): string {
+    const codename = deriveCodename(name, taken);
+    assertAllowedByDenylist(codename);
+    return codename;
   }
 
   private readProject(id: string): Project | null {
@@ -606,7 +619,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
         this.touchProject(next.projectId);
         const after = this.readTask(id)!;
         const moved = after.projectId !== cur.projectId ? { from: this.codenameOf(cur.projectId), to: this.codenameOf(after.projectId) } : undefined;
-        for (const line of describeTaskChanges(cur, after, moved)) this.writeHistory(id, "event", line);
+        const privacy = eventPrivacy();
+        for (const line of describeTaskChanges(cur, after, moved, privacy.redact)) this.writeEvent(id, privacy.line(line));
         return after;
       }),
     );
@@ -643,7 +657,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       this.tx(() => {
         if (!this.taskExists(taskId)) return null;
         const { provider, key } = input;
-        if (this.get("SELECT 1 AS x FROM task_tickets WHERE task_id = $taskId AND provider = $provider AND key = $key", { taskId, provider, key })) {
+        if (this.get("SELECT 1 AS x FROM task_tickets WHERE task_id = $taskId AND provider = $provider AND key = $key COLLATE NOCASE", { taskId, provider, key })) {
           throw new StorageError(`${key} is already linked to this task`, "conflict");
         }
         // Later than the task's other tickets, so "oldest link first" never ties.
@@ -652,7 +666,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
           "INSERT INTO task_tickets (id, task_id, provider, key, url, title, created_at) VALUES ($id, $taskId, $provider, $key, $url, $title, $ts)",
           { id, taskId, provider, key, url: input.url ?? null, title: input.title || null, ts: laterThan(typeof last === "string" ? last : null) },
         );
-        this.writeHistory(taskId, "event", ticketEvent("linked", input));
+        this.writeTicketEvent(taskId, "linked", input);
         this.touchTask(taskId);
         return this.toTicket(this.get("SELECT * FROM task_tickets WHERE id = $id", { id })!);
       }),
@@ -664,7 +678,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       const r = this.get("SELECT * FROM task_tickets WHERE id = $ticketId AND task_id = $taskId", { ticketId, taskId });
       if (!r) return false;
       this.run("DELETE FROM task_tickets WHERE id = $ticketId", { ticketId });
-      this.writeHistory(taskId, "event", ticketEvent("unlinked", this.toTicket(r)));
+      this.writeTicketEvent(taskId, "unlinked", this.toTicket(r));
       this.touchTask(taskId);
       return true;
     });
@@ -696,6 +710,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
       ts: laterThan(typeof last === "string" ? last : null),
     });
     return id;
+  }
+
+  /** Record an event; null: even its generic wording is protected, so nothing is recorded. */
+  private writeEvent(taskId: string, line: string | null) {
+    if (line !== null) this.writeHistory(taskId, "event", line);
+  }
+
+  private writeTicketEvent(taskId: string, action: "linked" | "unlinked", t: { provider: string; key: string }) {
+    const privacy = eventPrivacy();
+    this.writeEvent(taskId, privacy.line(ticketEvent(action, t, privacy.redact)));
   }
 
   private readHistory(taskId: string, id: string): TaskHistoryEntry | null {
@@ -745,6 +769,19 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   async deleteHistory(taskId: string, entryId: string): Promise<boolean> {
     return this.tx(() => {
+      // An entry that holds a name now on the denylist loses its text for good, even an event or an
+      // already deleted entry: otherwise nothing could remove the name.
+      const stored = this.readHistory(taskId, entryId);
+      if (stored && holdsProtectedName(stored.body)) {
+        const ts = laterThan(stored.updatedAt);
+        this.run("UPDATE task_history SET body = $body, deleted_at = $deleted, updated_at = $ts WHERE id = $id", {
+          id: entryId,
+          body: holdsProtectedName(PROTECTED_NAME) ? "-" : PROTECTED_NAME,
+          deleted: stored.kind === "event" ? stored.deletedAt : (stored.deletedAt ?? ts),
+          ts,
+        });
+        return true;
+      }
       const cur = this.editableHistory(taskId, entryId);
       if (!cur) return false;
       const ts = laterThan(cur.updatedAt);
@@ -1089,6 +1126,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   // ---- backup / restore -----------------------------------------------------
 
+  async countTicketsAndHistory(): Promise<{ tickets: number; history: number }> {
+    const r = this.get("SELECT (SELECT COUNT(*) FROM task_tickets) AS tickets, (SELECT COUNT(*) FROM task_history) AS history")!;
+    return { tickets: Number(r.tickets), history: Number(r.history) };
+  }
+
   async isEmpty(): Promise<boolean> {
     return !this.get("SELECT 1 AS x FROM projects LIMIT 1");
   }
@@ -1172,7 +1214,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         // Backups from before codenames: derive one, never one that the backup itself assigns.
         const codenames = new Set(snap.projects.map((p) => p.codename).filter((c) => c !== undefined));
         for (const p of snap.projects) {
-          const codename = p.codename ?? deriveCodename(p.name, (c) => codenames.has(c));
+          const codename = p.codename ?? this.derivedCodename(p.name, (c) => codenames.has(c));
           codenames.add(codename);
           this.run(
             `INSERT INTO projects (id, codename, name, description, status, metadata, created_at, updated_at)

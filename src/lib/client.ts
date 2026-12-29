@@ -167,6 +167,8 @@ export const api = {
   seed: () => call<{ projects: Project[] }>("/seed", { method: "POST" }),
 
   /** The restore size limit and backup format this server accepts. */
+  /** Tickets and history entries (events and deleted ones too): what a restore would replace. */
+  backupCounts: () => call<{ counts: { tickets: number; history: number } }>("/backup/limits?counts").then((r) => r.counts),
   backupLimits: () => call<{ maxBytes: number; format: string; version: number }>("/backup/limits"),
   /** The whole workspace as backup JSON (text), checked before any download starts. */
   backupText: () => text("/backup", "Backup"),

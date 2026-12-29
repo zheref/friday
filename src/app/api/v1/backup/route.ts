@@ -1,6 +1,6 @@
 import { HttpError, handle, ok, readTextLimited } from "@/lib/api";
 import { BackupValidationError, serializeBackup, validateBackup } from "@/lib/backup";
-import { assertAllowedByDenylist } from "@/lib/denylist";
+import { assertAllowedByDenylist, protectedInBackup } from "@/lib/denylist";
 import { APP_VERSION } from "@/lib/config";
 import { maxBackupBytes } from "@/lib/limits";
 import { getStorage } from "@/lib/storage";
@@ -24,6 +24,11 @@ export const GET = handle(async (req) => {
   } catch (err) {
     if (!(err instanceof BackupValidationError)) throw err;
     return refuse("This workspace has records a backup could not restore; fix them, then export again", err.issues);
+  }
+  // The same goes for names listed on the privacy denylist after they were stored.
+  const named = protectedInBackup(snap);
+  if (named) {
+    return refuse("This workspace holds names on the privacy denylist, so its backup could not be restored; edit or delete the records listed, then export again", named);
   }
   // …and never produce a document larger than POST /backup will accept (compact JSON; a
   // V8 string-length RangeError is "too large" too, never a 500).

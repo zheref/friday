@@ -42,7 +42,8 @@ M6 also went beyond the backlog:
 | M5 | 0 | 5 | 0 | 5 |
 | M6 | 0 | 3 | 0 | 3 |
 | Post-v1: app icon | 0 | 1 | 0 | 1 |
-| **Total** | **1** | **26** | **8** | **35** |
+| M7 | 0 | 6 | 1 | 7 |
+| **Total** | **1** | **32** | **9** | **42** |
 
 The one open P1 is the M3 convergence edge case: an older data directory copied over a newer one
 on disk, while a tab is open. It needs manual file surgery to trigger, and it stays tracked by its
@@ -170,3 +171,15 @@ Codex Pass 2 on `262b81d` (`gpt-6.3-astra`, high) confirmed **0 P1**, **3 P2**, 
 Codex review of the new app icon (`81ad1c7`) found **0 P1** and **1 P2**. Logged per the convergence rule:
 
 - [ ] **[P2] Serve the new favicon from the offline service worker cache** (`public/sw.js:17-20,234-236`) — `/favicon.ico` is listed in `PRECACHE`, but the service worker's fetch handler only serves cached responses for `/_next/static/` and `/icons/`. Include `/favicon.ico` in that handler so the new favicon is available offline, and add a test for it.
+
+## M7 Backlog (Codex Pass 1)
+
+Codex Pass 1 on `08b47c3` found **4 P1**, **9 P2** and **1 P3**. All four P1s and three P2s (canonical Jira URL length, case-insensitive GitHub references, tickets and history in the restore dialog) are fixed, with regression tests in `test/m7-review-1.test.ts`. Still open (line numbers as of `08b47c3`):
+
+- [ ] **[P2] Preserve concurrent edits to untouched history fields** (`src/components/TaskHistory.tsx:200-208`) — Track which of kind and body the user actually edited, and rebase the untouched one when a newer entry arrives, so changing only the kind can't overwrite an agent's new body.
+- [ ] **[P2] Resolve codename deep links to canonical ids** (`src/components/Workspace.tsx:205`) — `/?p=atlas` loads the context, but it is accepted only when its id equals the parameter, so the view stays on "Loading…". Replace the parameter with the `prj_…` id after the lookup.
+- [ ] **[P2] Guard project creation against overlapping submissions** (`src/components/Workspace.tsx:848-852`) — Ignore a second submit while one is in flight, and clear only the values that were submitted.
+- [ ] **[P2] Keep codename drafts across unrelated project refreshes** (`src/components/Workspace.tsx:1000-1002`) — The input is keyed by `updatedAt`, so any project change discards a draft and focus. Keep it mounted and reconcile incoming codenames.
+- [ ] **[P2] Bound history reads for task Markdown exports** (`src/app/api/v1/tasks/[id]/export/route.ts:13-14`) — Query only the latest entries and latest blockers instead of the whole history.
+- [ ] **[P2] Avoid quadratic codename allocation during bulk backfills** (`src/lib/codename.ts:30-35`) — Keep a next-suffix cursor per base name during migration and legacy restores.
+- [ ] **[P3] Reject unusable TLS certificates before reporting readiness** (`scripts/serve.mjs:115-119`) — Check for empty PEM files and the certificate's validity period before starting the HTTPS listener.

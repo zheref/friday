@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ImportReport } from "@/lib/backup";
-import { type BackupPreview, type Counts, countsOf, describeCounts, isEmptyWorkspace, readBackupFile } from "@/lib/backup-preview";
+import { type BackupPreview, type Counts, countsOf, describeCounts, isEmptyWorkspace, lostWithoutReplacement, readBackupFile } from "@/lib/backup-preview";
 import { api, ApiError, workspaceEpoch } from "@/lib/client";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { restoreGate, WORKSPACE_CHANGED_MESSAGE } from "@/lib/restore-guard";
@@ -60,18 +60,19 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
     for (let attempt = 0; attempt < 3; attempt++) {
       const gen = workspaceEpoch.generation;
       try {
-        const [projects, tasks, notes, decisions, links, attachments] = await Promise.all([
+        const [projects, tasks, notes, decisions, links, attachments, more] = await Promise.all([
           api.projects(),
           api.tasks(),
           api.notes(),
           api.decisions(),
           api.links(),
           api.attachments({}),
+          api.backupCounts(),
         ]);
         if (round !== countRound.current) return;
         if (workspaceEpoch.generation !== gen) continue; // the workspace moved while counting
         setUnderstood(false); // a tick given while counting confirmed nothing: confirm the new counts
-        setCurrent(countsOf({ projects, tasks, notes, decisions, links, attachments }));
+        setCurrent(countsOf({ projects, tasks, notes, decisions, links, attachments }, more));
         setCountedEpoch(workspaceEpoch.current);
         setCounting(false);
         return;
@@ -217,7 +218,7 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
               Download a backup
             </h3>
             <p className="text-xs text-muted">
-              One JSON file with every project, task, note, decision and link, plus each attachment’s <em>metadata</em>. The attachment
+              One JSON file with every project, task (with its tickets and history), note, decision and link, plus each attachment’s <em>metadata</em>. The attachment
               files themselves aren’t inside it: they stay in <code className="font-mono">$FRIDAY_DATA_DIR/attachments</code> — copy that
               folder too if you’re moving to another machine.
             </p>
@@ -280,6 +281,11 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
                       Everything in Friday now — {describeCounts(current!)} — is deleted and replaced by the backup’s contents. Download a
                       backup first if you might want it back.
                     </p>
+                    {lostWithoutReplacement(current!, step.preview.counts) && (
+                      <p className="mt-1.5 font-medium text-danger">
+                        This backup has nothing to replace {lostWithoutReplacement(current!, step.preview.counts)}: they are lost.
+                      </p>
+                    )}
                     <p className="mt-1.5 font-medium text-danger">
                       Attachment files are permanently deleted from disk.
                     </p>

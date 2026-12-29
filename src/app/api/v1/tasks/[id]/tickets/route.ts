@@ -1,4 +1,5 @@
 import { ENUMS, HttpError, handle, idParam, notFound, ok, oneOf, readJson, str } from "@/lib/api";
+import { assertAllowedByDenylist } from "@/lib/denylist";
 import { getStorage } from "@/lib/storage";
 import { isTicketUrl, MAX_TICKET_TITLE, MAX_TICKET_URL, parseTicketReference, TICKET_HINT } from "@/lib/tickets";
 
@@ -30,6 +31,8 @@ export const POST = handle<P>(async (req, { id }) => {
   if (provider && ref.provider !== provider) throw new HttpError(400, `"key" is not a ${provider} ticket`);
   const url = str(b, "url", { max: MAX_TICKET_URL })?.trim();
   if (url && !isTicketUrl(url)) throw new HttpError(400, '"url" must be an http(s) URL without credentials');
+
+  assertAllowedByDenylist(ref); // parsing decodes: "ac%6De.test" in the input is "acme.test" here
 
   const ticket = await getStorage().addTicket(id, {
     provider: ref.provider,

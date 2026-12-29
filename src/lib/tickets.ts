@@ -62,5 +62,7 @@ function parseUrl(s: string): TicketReference | null {
   const m = /^(.*\/browse)\/([^/]+)\/?$/.exec(u.pathname);
   const key = m?.[2].toUpperCase();
   if (!m || !key || !JIRA_KEY.test(key)) return null;
-  return { provider: "jira", key, url: `${u.origin}${m[1]}/${key}` };
+  // Checked again as it will be stored: parsing percent-encodes, which can triple the length or more.
+  const url = `${u.origin}${m[1]}/${key}`;
+  return isTicketUrl(url) ? { provider: "jira", key, url } : null;
 }

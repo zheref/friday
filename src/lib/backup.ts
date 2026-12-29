@@ -219,7 +219,7 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   snap.tickets?.forEach((t, i) => {
     if (!taskProject.has(t.taskId)) add(`tickets[${i}] references unknown task ${t.taskId}`);
     if (!isTicketKey(t.provider, t.key)) add(`tickets[${i}].key is not a ${t.provider} ticket key`);
-    const key = `${t.taskId}|${t.provider}|${t.key}`;
+    const key = `${t.taskId}|${t.provider}|${t.key.toLowerCase()}`; // GitHub names ignore case
     if (ticketKeys.has(key)) add(`tickets[${i}] duplicates another ticket of its task`);
     ticketKeys.add(key);
   });

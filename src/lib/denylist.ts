@@ -56,12 +56,24 @@ function loadTerms(): string[] {
   }
 }
 
-/** Every text in a JSON value: string values, plus the keys inside `metadata` (free text too). */
-function matches(value: unknown, terms: string[]): boolean {
-  const hit = (s: string) => {
-    const n = normalize(s);
+/** Whether one text holds a protected name, by the list as it is now. Throws 503 when it can't be read. */
+function denylistTest(): (text: string) => boolean {
+  const terms = loadTerms();
+  return (s) => {
+    const n = terms.length ? normalize(s) : "";
     return terms.some((t) => n.includes(t));
   };
+}
+
+/**
+ * Generated ids and checksums are random characters, not names: a short term would match some of
+ * them by chance, and nobody could fix that record. Only their exact generated shape is exempt.
+ */
+const MACHINE_FIELD = /^(?:id|projectId|taskId|fromProjectId|toProjectId|sha256)$/;
+const MACHINE_VALUE = /^(?:[a-z]{2,6}_[A-Za-z0-9_-]{12}|[a-f0-9]{64})$/;
+
+/** Every text in a JSON value: string values, plus the keys inside `metadata` (free text too). */
+function matches(value: unknown, hit: (text: string) => boolean): boolean {
   const stack: { v: unknown; keys: boolean }[] = [{ v: value, keys: false }]; // iterative: safe on deep input
   while (stack.length) {
     const { v, keys } = stack.pop()!;
@@ -72,6 +84,7 @@ function matches(value: unknown, terms: string[]): boolean {
     } else if (v && typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
         if (keys && hit(k)) return true;
+        if (!keys && typeof x === "string" && MACHINE_FIELD.test(k) && MACHINE_VALUE.test(x)) continue;
         stack.push({ v: x, keys: keys || k === "metadata" });
       }
     }
@@ -81,6 +94,59 @@ function matches(value: unknown, terms: string[]): boolean {
 
 /** Throws 422 when any text in `payload` contains a protected name (case-insensitive). */
 export function assertAllowedByDenylist(payload: unknown): void {
-  const terms = loadTerms();
-  if (terms.length && matches(payload, terms)) throw new HttpError(422, DENYLIST_MESSAGE);
+  if (matches(payload, denylistTest())) throw new HttpError(422, DENYLIST_MESSAGE);
+}
+
+/**
+ * Where a backup holds protected names: "tasks[0] (tsk_…).title", never the text. Null when it
+ * holds none, i.e. exactly when assertAllowedByDenylist() would accept it back.
+ */
+export function protectedInBackup(snap: object, max = 200): string[] | null {
+  const hit = denylistTest();
+  if (!matches(snap, hit)) return null;
+  const found: string[] = [];
+  for (const [collection, rows] of Object.entries(snap)) {
+    if (!Array.isArray(rows)) continue;
+    for (const [i, row] of rows.entries()) {
+      for (const [field, value] of Object.entries(row as object)) {
+        if (!matches({ [field]: value }, hit)) continue;
+        const id = String((row as { id?: unknown }).id);
+        found.push(`${collection}[${i}]${MACHINE_VALUE.test(id) ? ` (${id})` : ""}.${field} holds a protected name`);
+        if (found.length >= max) return found;
+      }
+    }
+  }
+  return found;
+}
+
+export const PROTECTED_NAME = "[protected name]";
+
+/** Whether a stored text holds a protected name; false when the list can't be read. */
+export function holdsProtectedName(text: string): boolean {
+  try {
+    return denylistTest()(text);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * For the texts Friday writes itself (history events). These describe data stored before a name
+ * was listed, often while it is being removed, so they are redacted instead of refused.
+ */
+export function eventPrivacy(): { redact: (name: string) => string; line: (text: string) => string | null } {
+  let hit: ((text: string) => boolean) | null = null;
+  try {
+    hit = denylistTest();
+  } catch {
+    /* unreadable: nothing can be vouched for, so only the generic wording is recorded */
+  }
+  return {
+    redact: (name) => (hit && !hit(name) ? name : PROTECTED_NAME),
+    line: (text) => {
+      if (hit && !hit(text)) return text;
+      const generic = /^(?:\w+ changed|Ticket (?:un)?linked)/.exec(text)?.[0];
+      return generic && !hit?.(generic) ? generic : null;
+    },
+  };
 }
