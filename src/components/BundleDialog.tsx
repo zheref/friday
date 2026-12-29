@@ -20,7 +20,7 @@ export function BundleDialog({ projects, initial, onClose }: { projects: Project
   const shown = useMemo(() => projects.filter((p) => matchesQuery(query, p.name)), [projects, query]);
   // Kept in sidebar order, whatever order they were ticked in.
   const ids = projects.filter((p) => picked.has(p.id)).map((p) => p.id);
-  const q = bundleQuery(ids, projects.length);
+  const q = bundleQuery(ids);
 
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;
@@ -41,7 +41,7 @@ export function BundleDialog({ projects, initial, onClose }: { projects: Project
     setBusy(true);
     setError(null);
     try {
-      const md = await api.exportBundle(q.all ? null : ids);
+      const md = await api.exportBundle(ids);
       if (await copyText(md)) {
         toast(`Copied ${ids.length} project${ids.length === 1 ? "" : "s"} · ${md.length.toLocaleString()} chars`);
         onClose();
@@ -116,7 +116,7 @@ export function BundleDialog({ projects, initial, onClose }: { projects: Project
             Cancel
           </button>
           {ids.length ? (
-            <a className="btn" href={`/api/v1/export?${q.search}${q.search ? "&" : ""}download`} download onClick={() => toast("Bundle download started")}>
+            <a className="btn" href={`/api/v1/export?${q.search}&download`} download onClick={() => toast("Bundle download started")}>
               Download .md
             </a>
           ) : (

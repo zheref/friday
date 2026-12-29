@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { api, ApiError, type TextPreview, type UploadLimits, uploadWithProgress } from "@/lib/client";
+import { api, ApiError, type TextPreview, type UploadLimits, uploadWithProgress, workspaceEpoch } from "@/lib/client";
 import { DEFAULT_MAX_UPLOAD_MB, humanSize, isJsonFile, isMarkdownFile, pastedFileName, pasteTarget, previewKind, uploadProblem } from "@/lib/files";
 import type { Attachment } from "@/lib/storage/types";
 
@@ -51,6 +51,8 @@ export interface UploadItem {
 
 let uploadSeq = 0;
 
+export const QUEUED_ACROSS_RESTORE = "Not uploaded — the workspace was restored from a backup after this file was queued";
+
 /** Queue files for upload one at a time, with progress; `onUploaded` runs once per batch. */
 export function useUploader(target: { projectId: string; taskId?: string }, onUploaded: () => void) {
   const toast = useToast();
@@ -69,6 +71,9 @@ export function useUploader(target: { projectId: string; taskId?: string }, onUp
       const { target: to, limits: lim } = latest.current;
       const max = lim?.maxBytes ?? DEFAULT_MAX_UPLOAD_MB * 1024 * 1024;
       const now = new Date();
+      // The workspace these files were dropped into: a restore before one is sent must not land
+      // it in the restored workspace (mirrors Workspace.patchTask).
+      const gen = workspaceEpoch.generation;
       let ok = 0;
       let failed = 0;
       for (const raw of files) {
@@ -82,6 +87,11 @@ export function useUploader(target: { projectId: string; taskId?: string }, onUp
           continue;
         }
         chain.current = chain.current.then(async () => {
+          if (!workspaceEpoch.stillCurrent(gen)) {
+            failed++;
+            update(key, { state: "error", error: QUEUED_ACROSS_RESTORE });
+            return;
+          }
           update(key, { state: "uploading" });
           try {
             await uploadWithProgress({ projectId: to.projectId, taskId: to.taskId, file }, (progress) => update(key, { progress }));

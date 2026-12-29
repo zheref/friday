@@ -134,9 +134,8 @@ describe("M4 · deterministic, complete Markdown", () => {
     assert.match(bundleToMarkdown([]), /_No projects\._/);
   });
 
-  test("selection helpers: all → no ids (short URL); toggle all over the visible rows", () => {
-    assert.deepEqual(bundleQuery(["prj_a", "prj_b"], 2), { all: true, search: "" });
-    assert.deepEqual(bundleQuery(["prj_b"], 2), { all: false, search: "projectIds=prj_b" });
+  test("selection helpers: the exact ids picked; toggle all over the visible rows", () => {
+    assert.deepEqual(bundleQuery(["prj_b"]), { search: "projectIds=prj_b" });
     assert.deepEqual([...toggleAll(new Set(["x"]), ["a", "b"])].sort(), ["a", "b", "x"]);
     assert.deepEqual([...toggleAll(new Set(["a", "b", "x"]), ["a", "b"])], ["x"]);
   });

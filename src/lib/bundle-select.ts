@@ -1,12 +1,12 @@
 // The multi-project bundle picker's selection rules. Pure and client-safe.
 
 /**
- * The export query for a selection: every project selected → no ids at all (the server bundles
- * all of them, and the URL stays short however many there are); otherwise the ids, in order.
+ * The export query for a selection: always the exact ids picked, in order — even when every
+ * project in the sidebar is ticked. "All" on the server would also bundle a project created
+ * since the sidebar loaded (an agent's CLI, another tab) that the user never saw or chose.
  */
-export function bundleQuery(ids: string[], total: number): { all: boolean; search: string } {
-  const all = ids.length > 0 && ids.length === total;
-  return { all, search: all ? "" : `projectIds=${ids.map(encodeURIComponent).join(",")}` };
+export function bundleQuery(ids: string[]): { search: string } {
+  return { search: `projectIds=${ids.map(encodeURIComponent).join(",")}` };
 }
 
 /** "Select all" over the visible rows, or "select none" when they're all already selected. */

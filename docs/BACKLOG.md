@@ -19,3 +19,21 @@ Codex pass 16 confirmed both pass-15 P1s fixed and reached the two-pass converge
 - [ ] **[P2]** `src/lib/api.ts:98-103` — Refresh the workspace epoch header on transaction-level 409 restore conflicts, so the first rejection triggers recovery immediately.
 - [ ] **[P2]** `src/components/Workspace.tsx:849-853` — Distinguish an incomplete search index load from a definitive "No matches" in SearchView.
 - [ ] **[P3]** `src/lib/md-format.ts:30-35` — Keep surrounding whitespace outside the emphasis delimiters when wrapping a selection with leading or trailing space.
+
+## M4 Polish Backlog (Codex Pass 1)
+
+Non-blocking findings from the first Codex review of the M4 attachments & bundles branch (line numbers as of `e74f625`); the two P1s were fixed on the branch.
+
+- [ ] **[P2]** `src/components/Attachments.tsx:200-208` — Suspend background paste upload targets while a modal overlay (palette, bundle picker, help) is open.
+- [ ] **[P2]** `src/components/Sections.tsx:306,439` — Keep the ListTools filter controls visible while a filter is active, even if the total count drops to 1 after a deletion.
+- [ ] **[P2]** `src/app/api/v1/export/route.ts:24-25` — Load the project lookup map once per multi-project bundle export instead of calling `listProjects()` per project.
+- [ ] **[P2]** `src/components/BundleDialog.tsx:39-47` — Cancel or invalidate a pending bundle copy when the dialog closes, and guard against concurrent copies.
+- [ ] **[P2]** `src/components/BundleDialog.tsx:118-121` — Check the response before starting the bundle download, so 413/400 errors show in the dialog instead of reporting success.
+- [ ] **[P2]** `src/components/Attachments.tsx:354-360` — Preserve exact JSON values in the attachment preview (lossless formatting, or a raw source toggle).
+- [ ] **[P2]** `src/components/BundleDialog.tsx:64-70` — Trap keyboard focus inside the BundleDialog and the image lightbox modal.
+- [ ] **[P3]** `src/components/Attachments.tsx:74-76` — Apply the `pastedFileName` heuristic only to clipboard pastes, keeping real filenames from the file picker and drag-and-drop.
+- [ ] **[P3]** `src/lib/markdown.ts:55-59` — Include incoming/outgoing link `createdAt` timestamps in the export snapshot's "as of" date.
+- [ ] **[P3]** `src/lib/files.ts:65` — Use `Object.hasOwn` or a prototype-free map for `EXT_MIME`, so extensions like `.constructor` don't resolve to inherited Object properties.
+- [ ] **[P3]** `src/lib/markdown.ts:133-141` — Avoid `String.replace` replacement-pattern interpretation (`$$`, `$'`) when inserting project names into standalone Markdown copies.
+- [ ] **[P3]** `src/app/api/v1/export/route.ts:30-34` — Don't reject bundles on whitespace the early size estimate counts but the output discards.
+- [ ] **[P3]** `scripts/smoke.mjs:448-452` — Scope external (`FRIDAY_URL`) smoke exports to the test fixture ids rather than the whole workspace.

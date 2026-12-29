@@ -51,6 +51,11 @@ export class WorkspaceEpoch extends Emitter {
     if (gen === this.generation) this.stale = false;
   }
 
+  /** Work queued under generation `gen` may still be sent: no replacement since, none loading. */
+  stillCurrent(gen: number): boolean {
+    return gen === this.generation && !this.stale;
+  }
+
   /** The highest epoch seen (what writes are sent for), or null before any response. */
   get current(): string | null {
     return this.highest === null ? null : String(this.highest);

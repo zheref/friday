@@ -16,4 +16,3 @@ export function parseProjectIds(raw: string | null): string[] | null {
   if (bad) throw new HttpError(400, `"projectIds": ${JSON.stringify(bad.slice(0, 80))} is not a project id like prj_xxxxxxxx`);
   return ids;
 }
-
