@@ -590,6 +590,9 @@ Backups made before codenames, tickets and history existed still restore: `ticke
 may be absent, a project without a `codename` gets one derived from its name, and
 [older task statuses](#task-statuses) are translated.
 
+A backup holds up to 100,000 rows per collection, and up to 200,000 in `history`: translating older
+statuses adds at most one entry per task, so a workspace that was at the limit can still be backed up.
+
 **Attachments in backups.** A backup holds attachment *metadata* only. The file bytes stay in
 `$FRIDAY_DATA_DIR/attachments`. On restore, an attachment row comes back only when its file is
 already in this server's attachments folder with the same SHA-256. Every other row is listed in

@@ -79,7 +79,7 @@ export function SkillDialog({ onClose }: { onClose: () => void }) {
             role="region"
             aria-label="SKILL.md"
             aria-busy={text === null}
-            className="min-h-40 min-w-0 flex-1 overflow-auto whitespace-pre-wrap bg-obsidian px-5 py-4 font-mono text-[12px] leading-relaxed text-ink-2 [overflow-wrap:anywhere] focus-visible:-outline-offset-2!"
+            className="min-h-0 min-w-0 flex-1 overflow-auto whitespace-pre-wrap bg-obsidian px-5 py-4 font-mono text-[12px] leading-relaxed text-ink-2 [overflow-wrap:anywhere] focus-visible:-outline-offset-2!"
           >
             {text ?? "Loading…"}
           </pre>

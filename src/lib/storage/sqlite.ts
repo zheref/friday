@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { laterThan } from "./clock";
+import { laterThan, MAX_TIMESTAMP_MS } from "./clock";
 import { expectedEpoch, STALE_WRITE_MESSAGE } from "./write-context";
 import fs from "node:fs";
 import path from "node:path";
@@ -227,16 +227,18 @@ function readableDenylist(): ((text: string) => boolean) | null {
 }
 
 /** Append a history entry (inside the caller's transaction), stamped later than the task's last one. */
-function insertHistory(db: DatabaseSync, taskId: string, kind: HistoryKind, body: string): string {
+function insertHistory(db: DatabaseSync, taskId: string, kind: HistoryKind, body: string, stamp: (last: string | null) => string = laterThan): string {
   const id = newId("hst");
   const { at } = db.prepare("SELECT MAX(created_at) AS at FROM task_history WHERE task_id = $taskId").get({ taskId }) as { at: string | null };
-  db.prepare("INSERT INTO task_history (id, task_id, kind, body, created_at, updated_at) VALUES ($id, $taskId, $kind, $body, $ts, $ts)").run({ id, taskId, kind, body, ts: laterThan(at) });
+  db.prepare("INSERT INTO task_history (id, task_id, kind, body, created_at, updated_at) VALUES ($id, $taskId, $kind, $body, $ts, $ts)").run({ id, taskId, kind, body, ts: stamp(at) });
   return id;
 }
 
 /**
  * Keep in history what an old status said and the new one can't. A task that already has a live
  * blocker entry needs no other; nor does one whose latest event already says this (a retry).
+ * A migration or restore can't be refused over one task, so when the last entry holds the very last
+ * timestamp the note shares it (such entries sort by id, so "latest" means any of them).
  */
 function noteFormerStatus(db: DatabaseSync, taskId: string, former: FormerStatus, denied: ((text: string) => boolean) | null) {
   const note = formerStatusNote(former, denied);
@@ -244,8 +246,13 @@ function noteFormerStatus(db: DatabaseSync, taskId: string, former: FormerStatus
   const known =
     former === "blocked"
       ? db.prepare("SELECT 1 AS x FROM task_history WHERE task_id = $taskId AND kind = 'blocker' AND deleted_at IS NULL").get({ taskId })
-      : (db.prepare("SELECT body FROM task_history WHERE task_id = $taskId AND kind = 'event' ORDER BY created_at DESC LIMIT 1").get({ taskId }) as { body: string } | undefined)?.body === note.body;
-  if (!known) insertHistory(db, taskId, note.kind, note.body);
+      : db
+          .prepare(
+            `SELECT 1 AS x FROM task_history WHERE task_id = $taskId AND kind = 'event' AND body = $body
+               AND created_at = (SELECT MAX(created_at) FROM task_history WHERE task_id = $taskId AND kind = 'event')`,
+          )
+          .get({ taskId, body: note.body });
+  if (!known) insertHistory(db, taskId, note.kind, note.body, (last) => (last !== null && Date.parse(last) >= MAX_TIMESTAMP_MS ? last : laterThan(last)));
 }
 
 /** SQLite's bound-parameter ceiling is 32,766 here; stay far below it. */

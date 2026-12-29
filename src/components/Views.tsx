@@ -296,7 +296,7 @@ export function AssignmentsView({
                     )}
                     {canToggle && (
                       <button className="mt-1 px-1 text-[11px] text-muted hover:text-ink" onClick={() => setShowDone((s) => ({ ...s, [k]: !done }))}>
-                        {done ? `hide $completed` : `show ${b.done.length} $completed`}
+                        {done ? "hide completed" : `show ${b.done.length} completed`}
                       </button>
                     )}
                   </div>

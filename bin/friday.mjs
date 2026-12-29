@@ -486,7 +486,12 @@ const commands = {
   },
 
   skill: async ({ flags }) => {
-    const markdown = await (await request("GET", "/skill", { raw: true })).text();
+    const res = await request("GET", "/skill", { raw: true });
+    // As for exports: a 200 that isn't the skill never replaces an existing file.
+    if ((res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() !== "text/markdown") {
+      die("skill: the server did not return Markdown; is --url a Friday server? Nothing was written.", 1);
+    }
+    const markdown = await res.text();
     if (JSON_OUT) await printOrWrite({ markdown }, flags.out);
     else await writeOrPrint(markdown, flags.out);
   },
