@@ -43,8 +43,8 @@ M6 also went beyond the backlog:
 | M6 | 0 | 3 | 0 | 3 |
 | Post-v1: app icon | 0 | 1 | 0 | 1 |
 | M7 | 0 | 14 | 2 | 16 |
-| M8 | 0 | 1 | 0 | 1 |
-| **Total** | **1** | **41** | **10** | **52** |
+| M8 | 0 | 1 | 1 | 2 |
+| **Total** | **1** | **41** | **11** | **53** |
 
 The one open P1 is the M3 convergence edge case: an older data directory copied over a newer one
 on disk, while a tab is open. It needs manual file surgery to trigger, and it stays tracked by its
@@ -217,3 +217,4 @@ Codex Pass 6 on c6f3c2e found **0 P1**, plus one new P2. Its other findings were
 ## M8 Backlog (agent skill in the UI, six statuses)
 
 - [ ] **[P2] Per-project extra statuses beyond the six** (`src/lib/task-status.mjs`) — Every board has the same six fixed statuses. Let a project add columns of its own, next to the six and never instead of them. Storage, the API, the CLI, exports, filters and backups all validate against the fixed list today.
+- [ ] **[P3] Check the content type of plain Markdown exports in the CLI** (`bin/friday.mjs`, `exportMarkdown` and `bundle`) — `friday tasks export`, `projects export` and `bundle` without `--json` print or save any 200 response, so an HTML page from a proxy can overwrite an existing `--out` file. Check for `text/markdown` first, as `friday skill` does.

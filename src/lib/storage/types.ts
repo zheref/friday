@@ -273,17 +273,18 @@ export interface StorageAdapter {
   exportWorkspace(appVersion: string): Promise<WorkspaceSnapshot>;
   /**
    * Restore a VALIDATED snapshot atomically, preserving ids and timestamps. Refuses (conflict)
-   * when the workspace is not empty unless `replace` is set, which wipes existing records first.
+   * when the workspace is not empty unless `replace` is set, which wipes existing records first. Also refuses (too_large) a workspace whose own backup
+   * would then be over `maxBytes`.
    */
-  importWorkspace(snapshot: WorkspaceSnapshot, opts?: { replace?: boolean }): Promise<ImportReport>;
+  importWorkspace(snapshot: WorkspaceSnapshot, opts?: { replace?: boolean; maxBytes?: number }): Promise<ImportReport>;
   /** Release resources (tests, shutdown). */
   close(): void;
 }
 
 /** Thrown for caller mistakes (bad references, constraint violations). Routes map it to 4xx. */
 export class StorageError extends Error {
-  readonly code: "not_found" | "conflict" | "invalid";
-  constructor(message: string, code: "not_found" | "conflict" | "invalid" = "invalid") {
+  readonly code: "not_found" | "conflict" | "invalid" | "too_large";
+  constructor(message: string, code: "not_found" | "conflict" | "invalid" | "too_large" = "invalid") {
     super(message);
     this.name = "StorageError";
     this.code = code;

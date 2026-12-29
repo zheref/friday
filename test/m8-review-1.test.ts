@@ -93,11 +93,10 @@ describe("2: history at the backup limit", () => {
     }
   });
 
-  test("there is room for a note on every task, and no backup is accepted that would outgrow it", () => {
+  test("there is room for a note on every task", () => {
     assert.ok(MAX_HISTORY_ROWS >= MAX_ROWS * 2);
     const rows = Array.from({ length: MAX_HISTORY_ROWS }, (_, i) => entry(i, "tsk_aaaa0000"));
     assert.equal(validateBackup(legacy(["pending"], rows)).history!.length, MAX_HISTORY_ROWS);
-    assert.throws(() => validateBackup(legacy(["cancelled"], rows)), /older task statuses adds up to 1 \(limit 200000\)/);
     assert.throws(() => validateBackup(legacy(["pending"], [...rows, entry(MAX_HISTORY_ROWS, "tsk_aaaa0000")])), /history has 200001 rows \(limit 200000\)/);
   });
 });

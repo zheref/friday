@@ -5,8 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
+import { BACKUP_FORMAT, BACKUP_VERSION, BackupValidationError, type ImportReport, MAX_HISTORY_ROWS, serializeBackup, type WorkspaceSnapshot } from "../backup";
 import { CODENAME_RULE, deriveAllowedCodename, deriveCodename, isCodename } from "../codename";
+import { APP_VERSION } from "../config";
 import { assertAllowedByDenylist, denylistTest, eventPrivacy, holdsProtectedName, PROTECTED_NAME } from "../denylist";
 import { describeTaskChanges, formerStatusNote, ticketEvent } from "../history";
 import { isSafeFilename, toSafeFilename } from "../limits";
@@ -236,7 +237,7 @@ function insertHistory(db: DatabaseSync, taskId: string, kind: HistoryKind, body
 
 /**
  * Keep in history what an old status said and the new one can't. A task that already has a live
- * blocker entry needs no other; nor does one whose latest event already says this (a retry).
+ * blocker entry needs no other; nor does one whose latest live event already says this (a retry).
  * A migration or restore can't be refused over one task, so when the last entry holds the very last
  * timestamp the note shares it (such entries sort by id, so "latest" means any of them).
  */
@@ -249,7 +250,8 @@ function noteFormerStatus(db: DatabaseSync, taskId: string, former: FormerStatus
       : db
           .prepare(
             `SELECT 1 AS x FROM task_history WHERE task_id = $taskId AND kind = 'event' AND body = $body
-               AND created_at = (SELECT MAX(created_at) FROM task_history WHERE task_id = $taskId AND kind = 'event')`,
+               AND deleted_at IS NULL
+               AND created_at = (SELECT MAX(created_at) FROM task_history WHERE task_id = $taskId AND kind = 'event' AND deleted_at IS NULL)`,
           )
           .get({ taskId, body: note.body });
   if (!known) insertHistory(db, taskId, note.kind, note.body, (last) => (last !== null && Date.parse(last) >= MAX_TIMESTAMP_MS ? last : laterThan(last)));
@@ -1215,26 +1217,30 @@ export class SqliteStorageAdapter implements StorageAdapter {
     // One read transaction so the snapshot is internally consistent.
     this.db.exec("BEGIN");
     try {
-      const { user_version } = this.get("PRAGMA user_version") as { user_version: number };
-      const snap: WorkspaceSnapshot = {
-        format: BACKUP_FORMAT,
-        version: BACKUP_VERSION,
-        exportedAt: now(),
-        app: { name: "friday", version: appVersion, schemaVersion: Number(user_version) },
-        projects: this.all("SELECT * FROM projects ORDER BY created_at, id").map((r) => this.toProject(r)),
-        // Tickets have their own collection: a task row stays the shape older backups have.
-        tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")).map(({ tickets: _, ...t }) => t),
-        notes: this.all("SELECT * FROM notes ORDER BY created_at, id").map((r) => this.toNote(r)),
-        decisions: this.all("SELECT * FROM decisions ORDER BY created_at, id").map((r) => this.toDecision(r)),
-        links: this.all("SELECT * FROM project_links ORDER BY created_at, id").map((r) => this.toLink(r)),
-        attachments: this.all("SELECT * FROM attachments ORDER BY created_at, id").map((r) => this.toAttachment(r)),
-        tickets: this.all("SELECT * FROM task_tickets ORDER BY created_at, id").map((r) => this.toTicket(r)),
-        history: this.all("SELECT * FROM task_history ORDER BY created_at, id").map((r) => this.toHistory(r)),
-      };
-      return snap;
+      return this.snapshot(appVersion);
     } finally {
       this.db.exec("COMMIT");
     }
+  }
+
+  /** Every record, as a backup holds it (inside the caller's transaction). */
+  private snapshot(appVersion: string): WorkspaceSnapshot {
+    const { user_version } = this.get("PRAGMA user_version") as { user_version: number };
+    return {
+      format: BACKUP_FORMAT,
+      version: BACKUP_VERSION,
+      exportedAt: now(),
+      app: { name: "friday", version: appVersion, schemaVersion: Number(user_version) },
+      projects: this.all("SELECT * FROM projects ORDER BY created_at, id").map((r) => this.toProject(r)),
+      // Tickets have their own collection: a task row stays the shape older backups have.
+      tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")).map(({ tickets: _, ...t }) => t),
+      notes: this.all("SELECT * FROM notes ORDER BY created_at, id").map((r) => this.toNote(r)),
+      decisions: this.all("SELECT * FROM decisions ORDER BY created_at, id").map((r) => this.toDecision(r)),
+      links: this.all("SELECT * FROM project_links ORDER BY created_at, id").map((r) => this.toLink(r)),
+      attachments: this.all("SELECT * FROM attachments ORDER BY created_at, id").map((r) => this.toAttachment(r)),
+      tickets: this.all("SELECT * FROM task_tickets ORDER BY created_at, id").map((r) => this.toTicket(r)),
+      history: this.all("SELECT * FROM task_history ORDER BY created_at, id").map((r) => this.toHistory(r)),
+    };
   }
 
   /** "dev:ino" of an attachment's file, or null when it doesn't exist. */
@@ -1245,6 +1251,26 @@ export class SqliteStorageAdapter implements StorageAdapter {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * The end of a restore, before it commits. The workspace can hold more than the backup did (a
+   * note per older status, derived codenames), and one that can't be backed up again is refused.
+   */
+  private requireExportable(maxBytes?: number) {
+    const { n } = this.get("SELECT COUNT(*) AS n FROM task_history") as { n: number };
+    if (n > MAX_HISTORY_ROWS) {
+      throw new BackupValidationError([`history would have ${n} rows once older task statuses are translated (limit ${MAX_HISTORY_ROWS})`]);
+    }
+    if (maxBytes === undefined) return;
+    const out = serializeBackup(this.snapshot(APP_VERSION), maxBytes);
+    if (out.ok) return;
+    const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    throw new StorageError(
+      `Restored, this workspace would need a backup of ${out.bytes === null ? "more than can be serialized" : mb(out.bytes)}, over this server's limit of ${mb(maxBytes)}, ` +
+        `so nothing was restored. Raise FRIDAY_MAX_BACKUP_MB, then restore again.`,
+      "too_large",
+    );
   }
 
   private blobMatches(id: string, sha256: string, size: number): string | null {
@@ -1259,7 +1285,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return null;
   }
 
-  async importWorkspace(snap: WorkspaceSnapshot, opts: { replace?: boolean } = {}): Promise<ImportReport> {
+  async importWorkspace(snap: WorkspaceSnapshot, opts: { replace?: boolean; maxBytes?: number } = {}): Promise<ImportReport> {
     // Filesystem checks first (no DB state involved)…
     const skippedAttachments: ImportReport["skippedAttachments"] = [];
     const keepAttachments = snap.attachments.filter((a) => {
@@ -1353,6 +1379,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
             { id: a.id, p: a.projectId, t: a.taskId, filename: a.filename, mime: a.mimeType, size: a.size, sha: a.sha256, c: a.createdAt },
           );
         }
+        this.requireExportable(opts.maxBytes);
       }),
     );
 

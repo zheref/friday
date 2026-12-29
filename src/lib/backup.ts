@@ -148,6 +148,7 @@ export const MAX_ROWS = 100_000;
 /**
  * Translating old statuses (migration v6, or restoring an older backup) adds at most one history
  * entry per task. A workspace that was at the limit before must still be able to back itself up.
+ * (importWorkspace refuses a restore whose notes would go past it.)
  */
 export const MAX_HISTORY_ROWS = MAX_ROWS * 2;
 const rowLimit = (collection: string) => (collection === "history" ? MAX_HISTORY_ROWS : MAX_ROWS);
@@ -232,12 +233,6 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
     if (ticketKeys.has(key)) add(`tickets[${i}] duplicates another ticket of its task`);
     ticketKeys.add(key);
   });
-  // Never restore what couldn't be exported again: count the entries the restore itself will add.
-  const historyRows = snap.history?.length ?? 0;
-  if (historyRows > MAX_ROWS) {
-    const notes = snap.tasks.filter((t) => parseTaskStatus(t.status)?.former).length;
-    if (historyRows + notes > MAX_HISTORY_ROWS) add(`history has ${historyRows} rows, and translating older task statuses adds up to ${notes} (limit ${MAX_HISTORY_ROWS})`);
-  }
   snap.history?.forEach((h, i) => {
     if (!taskProject.has(h.taskId)) add(`history[${i}] references unknown task ${h.taskId}`);
   });

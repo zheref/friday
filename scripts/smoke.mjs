@@ -1095,6 +1095,22 @@ async function phaseLimits(token) {
       assert.match(r.json.error.message, /over this server's restore limit.*FRIDAY_MAX_BACKUP_MB/);
       assert.equal(cliStatus(small.base, ["backup", "export"]).code, 1);
     });
+    await step("limits: a restore whose translated history would outgrow the limit is refused (413), changing nothing", async () => {
+      const api = client(small.base);
+      const ts = "2026-01-01T00:00:00.000Z";
+      const base = { createdAt: ts, updatedAt: ts };
+      const snap = {
+        format: "friday-backup", version: 1, exportedAt: ts, app: { name: "friday", version: "0.1.0", schemaVersion: 5 },
+        projects: [{ id: "prj_aaaa1111", name: "Old", description: "", status: "active", metadata: {}, ...base }],
+        tasks: [0, 1, 2, 3].map((i) => ({ id: `tsk_aaaa000${i}`, projectId: "prj_aaaa1111", title: "x", body: "", status: "blocked", priority: "low", deadline: null, assignees: [], ...base })),
+        notes: [], decisions: [], links: [], attachments: [],
+      };
+      const before = (await api("GET", "/tasks")).text;
+      const r = await api("POST", "/backup?mode=replace", snap);
+      assert.equal(r.status, 413, r.text);
+      assert.match(r.json.error.message, /nothing was restored\. Raise FRIDAY_MAX_BACKUP_MB/);
+      assert.equal((await api("GET", "/tasks")).text, before);
+    });
   } finally {
     await stop(small);
   }

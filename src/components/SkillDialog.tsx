@@ -4,7 +4,7 @@ import { Bot, Check, Copy, Download, X } from "lucide-react";
 // The corporate agent skill: read it, copy it, or download it as SKILL.md — GET /api/v1/skill.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api, copyText } from "@/lib/client";
+import { api, copyText, saveText } from "@/lib/client";
 import { useFocusTrap } from "@/lib/focus-trap";
 
 import { Glyph } from "./icons";
@@ -89,9 +89,10 @@ export function SkillDialog({ onClose }: { onClose: () => void }) {
             {copied === "ok" && "Copied to the clipboard"}
             {copied === "failed" && "Couldn’t copy: the clipboard isn’t available here. Download the file instead."}
           </span>
-          <a className="btn" href="/api/v1/skill?download=1" download="SKILL.md">
+          {/* Saves the text shown, not a second response nobody checked. */}
+          <button className="btn" disabled={text === null} onClick={() => text !== null && saveText(text, "SKILL.md", "text/markdown;charset=utf-8")}>
             <Glyph icon={Download} /> Download
-          </a>
+          </button>
           <button className="btn-accent" disabled={text === null} onClick={() => void copy()} title="Copy the full Markdown">
             <Glyph icon={copied === "ok" ? Check : Copy} /> {copied === "ok" ? "Copied" : "Copy"}
           </button>

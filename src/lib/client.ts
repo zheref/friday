@@ -83,13 +83,17 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return json.data as T;
 }
 
-async function text(path: string, what: string) {
+async function text(path: string, what: string, type?: string) {
   const res = await fetch(`/api/v1${path}`, { credentials: "same-origin" });
   if (res.status === 401) {
     redirectToUnlock();
     throw new ApiError(401, "Authentication required");
   }
   if (!res.ok) throw new ApiError(res.status, (await errorMessage(res)) ?? `${what} failed`);
+  // A 200 from something else (a proxy's or captive portal's HTML page) isn't the document asked for.
+  if (type && (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() !== type) {
+    throw new ApiError(res.status, `${what}: the server sent something else. Check the connection, then retry`);
+  }
   return res.text();
 }
 
@@ -193,7 +197,7 @@ export const api = {
   exportBundle: (projectIds: string[] | null) => text(`/export${projectIds ? `?projectIds=${projectIds.map(encodeURIComponent).join(",")}` : ""}`, "Bundle"),
 
   /** The corporate agent skill, as Markdown. */
-  skill: () => text("/skill", "Agent skill"),
+  skill: () => text("/skill", "Agent skill", "text/markdown"),
 
   /** Every task in the workspace (Deadlines / Assignments views, palette index). */
   tasks: () => call<Task[]>("/tasks"),
@@ -292,6 +296,18 @@ export async function clearLocalApiCaches() {
       if (/^friday-/.test(k) && /(?:-api-|-runtime$|-gate$)/.test(k)) await caches.delete(k);
     }
   }
+}
+
+/** Save text the page already holds as a file. */
+export function saveText(text: string, filename: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export async function copyText(text: string) {

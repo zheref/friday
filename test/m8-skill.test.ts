@@ -109,7 +109,8 @@ describe("the UI", () => {
     const html = renderToStaticMarkup(createElement(SkillDialog, { onClose: () => {} }));
     assert.match(html, /role="dialog" aria-modal="true" aria-labelledby="skill-title"/);
     assert.match(html, /<pre[^>]*class="[^"]*overflow-auto[^"]*whitespace-pre-wrap[^"]*font-mono/);
-    assert.match(html, /href="\/api\/v1\/skill\?download=1" download="SKILL.md"/);
+    assert.match(html, /<button class="btn" disabled="">[\s\S]*?Download<\/button>/, "nothing to save until it has loaded");
+    assert.ok(!html.includes("<a "), "no link that saves a response nobody checked");
   });
 
   test("the board: six columns with a minimum width, scrolling sideways", async () => {

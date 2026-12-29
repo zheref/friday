@@ -71,6 +71,6 @@ export const POST = handle(async (req) => {
   if (mode && mode !== "replace") throw new HttpError(400, 'mode must be "replace" when given');
   assertAllowedByDenylist(json); // a restore writes too: it must not bring protected names back
   const snapshot = validateBackup(json);
-  const report = await getStorage().importWorkspace(snapshot, { replace: mode === "replace" });
+  const report = await getStorage().importWorkspace(snapshot, { replace: mode === "replace", maxBytes: MAX_BACKUP_BYTES });
   return ok(report, 201);
 });

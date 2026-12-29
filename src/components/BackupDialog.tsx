@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ImportReport } from "@/lib/backup";
 import { type BackupPreview, type Counts, countsOf, describeCounts, isEmptyWorkspace, lostWithoutReplacement, readBackupFile } from "@/lib/backup-preview";
-import { api, ApiError, workspaceEpoch } from "@/lib/client";
+import { api, ApiError, saveText, workspaceEpoch } from "@/lib/client";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { restoreGate, WORKSPACE_CHANGED_MESSAGE } from "@/lib/restore-guard";
 
@@ -112,14 +112,7 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
       // Fetched first so a refusal (422: records a restore would reject, or over the size limit)
       // shows here instead of a "download started" that never arrives.
       const json = await api.backupText();
-      const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `friday-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      saveText(json, `friday-backup-${new Date().toISOString().slice(0, 10)}.json`, "application/json");
       toast("Backup downloaded");
     } catch (e) {
       toast((e as Error).message, "error");

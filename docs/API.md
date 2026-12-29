@@ -592,6 +592,7 @@ may be absent, a project without a `codename` gets one derived from its name, an
 
 A backup holds up to 100,000 rows per collection, and up to 200,000 in `history`: translating older
 statuses adds at most one entry per task, so a workspace that was at the limit can still be backed up.
+A restore that would leave a workspace too large to back up again is refused, and changes nothing.
 
 **Attachments in backups.** A backup holds attachment *metadata* only. The file bytes stay in
 `$FRIDAY_DATA_DIR/attachments`. On restore, an attachment row comes back only when its file is
@@ -641,7 +642,7 @@ since, the restore is refused with 409 instead of wiping a workspace nobody revi
 |---|---|
 | 400 | Invalid JSON, or an invalid backup (with `issues`) |
 | 409 | Non-empty workspace without `mode=replace` |
-| 413 | Too large |
+| 413 | Over `FRIDAY_MAX_BACKUP_MB`, or the restored workspace's own backup would be (older statuses add history) |
 | 415 | Not JSON |
 
 CLI: `friday backup import <file.json> [--replace]`

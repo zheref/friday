@@ -141,7 +141,7 @@ export function errorResponse(err: unknown): Response {
     return res;
   }
   if (err instanceof StorageError) {
-    const status = err.code === "not_found" ? 404 : err.code === "conflict" ? 409 : 400;
+    const status = err.code === "not_found" ? 404 : err.code === "conflict" ? 409 : err.code === "too_large" ? 413 : 400;
     return NextResponse.json({ error: { message: err.message, code: err.code } }, { status });
   }
   if (err instanceof BackupValidationError) {
