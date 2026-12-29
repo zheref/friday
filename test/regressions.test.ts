@@ -683,7 +683,13 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
       listeners[type]({ data, waitUntil: (p: Promise<unknown>) => (wait = p) });
       await wait;
     };
-    return { stores, log, fetchEvent, lifecycle, respond: (f: () => FakeRes | Promise<FakeRes>) => (next = f), version: vm.runInContext("VERSION", ctx) as string };
+    /** Dispatch an arbitrary request object (for identity checks). Returns true if respondWith was called. */
+    const dispatch = async (request: object, respondWith: (pr: Promise<FakeRes>) => void) => {
+      let called = false;
+      listeners.fetch({ request, respondWith: (pr: Promise<FakeRes>) => ((called = true), respondWith(pr)) });
+      return called;
+    };
+    return { stores, log, fetchEvent, dispatch, lifecycle, respond: (f: () => FakeRes | Promise<FakeRes>) => (next = f), version: vm.runInContext("VERSION", ctx) as string };
   }
 
   const apiRequests = [
@@ -799,6 +805,40 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
     // Static assets and pages keep normal HTTP caching.
     await h.fetchEvent("/_next/static/chunks/app.js");
     assert.equal(h.log.fetches.at(-1)!.init, undefined);
+  });
+
+  test("pass 9 P2: a POST navigation (HTML form) keeps its method, body and headers", async () => {
+    const h = await sw();
+    h.respond(() => res(303, { location: "/" }));
+    let pending: Promise<FakeRes> | undefined;
+    const form = { method: "POST", url: `${ORIGIN}/api/v1/auth/login`, mode: "navigate", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "token=abc" };
+    // dispatch directly so the exact request object can be compared
+    const sent = await h.dispatch(form, (pr: Promise<FakeRes>) => (pending = pr));
+    assert.ok(sent && pending, "handled by the SW (network-only)");
+    await pending;
+    const call = h.log.fetches.at(-1)!;
+    assert.equal(call.req, form, "the original request is fetched, not a rebuilt GET");
+    assert.equal(call.init, undefined);
+    assert.equal(call.req.method, "POST");
+    // PUT/PATCH/DELETE navigations are passed through the same way.
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      const req = { ...form, method };
+      await h.dispatch(req, (pr: Promise<FakeRes>) => (pending = pr));
+      await pending;
+      assert.equal(h.log.fetches.at(-1)!.req, req, method);
+    }
+  });
+
+  test("pass 9 P2: GET and HEAD navigations are rebuilt with their own method and no-store", async () => {
+    const h = await sw();
+    h.respond(() => res(200));
+    for (const method of ["GET", "HEAD"]) {
+      await h.fetchEvent("/api/v1/projects/prj_a/export", { method, mode: "navigate" });
+      const call = h.log.fetches.at(-1)!;
+      assert.equal(call.req.method, method);
+      assert.equal(call.req.cache, "no-store");
+      assert.equal(call.req.redirect, "manual");
+    }
   });
 
   test("pass 8 P2: if caches.delete() fails on activate, the legacy cache is emptied entry by entry", async () => {

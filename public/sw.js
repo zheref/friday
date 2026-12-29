@@ -94,15 +94,22 @@ const offlineApi = () =>
   });
 
 /**
- * Fetch an /api/* request bypassing the browser HTTP cache too (cache: "no-store"). A navigation
- * Request can't be re-initialised with options (the constructor throws), so navigations — always
- * GETs — are rebuilt from the URL, with redirect "manual" as navigation responses require.
+ * Fetch an /api/* request bypassing the browser HTTP cache too (cache: "no-store").
+ *  - Ordinary requests: fetch(request, { cache: "no-store" }) keeps method, headers and body.
+ *  - A navigation Request can't be re-initialised with options (the constructor throws), so a
+ *    GET/HEAD navigation — which has no body — is rebuilt from its URL with the same method,
+ *    redirect "manual" as navigation responses require.
+ *  - Any other navigation (e.g. an HTML form POST) is passed through untouched: rebuilding it
+ *    would drop its method and body. Writes aren't served from the HTTP cache anyway.
  */
 function apiFetch(request) {
-  if (request.mode === "navigate") {
-    return fetch(new Request(request.url, { cache: "no-store", credentials: "same-origin", redirect: "manual" }));
+  if (request.mode !== "navigate") return fetch(request, { cache: "no-store" });
+  if (request.method === "GET" || request.method === "HEAD") {
+    return fetch(
+      new Request(request.url, { method: request.method, cache: "no-store", credentials: "same-origin", redirect: "manual" }),
+    );
   }
-  return fetch(request, { cache: "no-store" });
+  return fetch(request);
 }
 
 /** /api/*: network only. Never cached, never replayed — not by us, not by the HTTP cache. */
