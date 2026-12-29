@@ -56,3 +56,9 @@ Non-blocking findings from the third Codex review of M4 (line numbers as of `72c
 - [ ] **[P2]** `src/app/api/v1/export/route.ts:30-39` — Enforce the bundle size cap incrementally against the rendered UTF-8 bytes of each project, not the untrimmed raw-length estimate. This supersedes Pass 1's whitespace-estimate P3.
 
 Re-flagged in Pass 3, already tracked in Pass 1: the bundle download pre-check (`BundleDialog.tsx:118-121`), one project lookup map per export (`export/route.ts:24-25`), exact JSON values in previews (`Attachments.tsx:372-378`), record filters after deleting the last match (`Sections.tsx:306`), focus trap in the new modals (`BundleDialog.tsx:64-71`), paste-only renaming of generic image names (`Attachments.tsx:85-87`), `Object.hasOwn` in MIME inference (`files.ts:65`), and link `createdAt` in the export's "as of" (`markdown.ts:55-59`).
+
+## M4 Convergence Backlog (Codex Pass 4)
+
+Codex pass 4 on `9ffebfa` confirmed the pass-3 P1 (file drops behind the lightbox) fixed. Per the VP Engineering convergence cap, the remaining narrow edge case is deferred to the M6 accessibility pass.
+
+- [ ] **[P1 — narrow edge case, deferred to M6 accessibility]** `src/components/Attachments.tsx:435-439` — Keep keyboard focus inside the attachment lightbox. Tabbing past the close button, or clicking the non-focusable image, can move focus outside the dialog; Escape then reaches `Workspace.onKey` and closes an underlying task panel that may have unsaved edits. Trap focus in the dialog and contain Escape. (Tracked by a `test.todo` in `test/m4-review-3.test.ts`.)

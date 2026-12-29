@@ -27,3 +27,6 @@ describe("M4 pass 3 · P1: no drop uploads behind the lightbox (or any modal)", 
     assert.ok(drop.indexOf("e.preventDefault()") < guard, "still prevents the browser from opening the file");
   });
 });
+
+// Deferred to the M6 accessibility pass (docs/BACKLOG.md, "M4 Convergence Backlog (Codex Pass 4)").
+test.todo("attachment lightbox traps keyboard focus and contains Escape, so it never closes an underlying unsaved task panel");
