@@ -22,19 +22,58 @@ self.addEventListener("install", (event) => {
   );
 });
 
-/** Drop every cache that isn't this version's shell/static cache — legacy API caches included. */
-async function dropStaleCaches() {
-  const keep = new Set([SHELL, STATIC]);
-  for (const name of await caches.keys()) {
-    if (!keep.has(name) || isLegacyApiCache(name)) await quietly(() => caches.delete(name));
+/**
+ * Delete a cache completely. If dropping it whole fails, delete its entries one by one, then try
+ * the whole cache again. Returns how many entries could NOT be removed (0 = gone or empty).
+ */
+async function deleteCacheFully(name) {
+  try {
+    await caches.delete(name);
+    return 0;
+  } catch {
+    /* fall back to per-entry deletion */
+  }
+  let left = 0;
+  try {
+    const cache = await caches.open(name);
+    for (const req of await cache.keys()) {
+      try {
+        if (!(await cache.delete(req))) left++;
+      } catch {
+        left++;
+      }
+    }
+  } catch {
+    return Infinity; // can't even open it: unknown contents remain
+  }
+  await quietly(() => caches.delete(name));
+  return left;
+}
+
+/** Delete each named cache fully; anything left behind is reported, never silently ignored. */
+async function purgeCaches(names) {
+  for (const name of names) {
+    const left = await deleteCacheFully(name);
+    if (left) console.warn(`friday sw: could not fully delete cache "${name}" (${left === Infinity ? "unreadable" : `${left} entries left`}); will retry on next start`);
   }
 }
 
+/** Every cache that isn't this version's shell/static cache — legacy API caches included. */
+async function staleCaches() {
+  const keep = new Set([SHELL, STATIC]);
+  return (await caches.keys()).filter((name) => !keep.has(name) || isLegacyApiCache(name));
+}
+const legacyApiCaches = async () => (await caches.keys()).filter(isLegacyApiCache);
+
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    quietly(dropStaleCaches).then(() => self.clients.claim()),
+    quietly(async () => purgeCaches(await staleCaches())).then(() => self.clients.claim()),
   );
 });
+
+// Retry on every worker start: a cleanup that failed last time (or ran under an older worker)
+// gets another chance. Only legacy API caches — the current shell/static caches are never touched.
+void quietly(async () => purgeCaches(await legacyApiCaches()));
 
 /** Never persist what the server marks no-store. */
 const storable = (res) => res.ok && res.type === "basic" && !/no-store/i.test(res.headers.get("cache-control") || "");
@@ -54,10 +93,22 @@ const offlineApi = () =>
     headers: { "content-type": "application/json", "cache-control": "no-store", "x-friday-offline": "1" },
   });
 
-/** /api/*: network only. Never cached, never replayed. */
+/**
+ * Fetch an /api/* request bypassing the browser HTTP cache too (cache: "no-store"). A navigation
+ * Request can't be re-initialised with options (the constructor throws), so navigations — always
+ * GETs — are rebuilt from the URL, with redirect "manual" as navigation responses require.
+ */
+function apiFetch(request) {
+  if (request.mode === "navigate") {
+    return fetch(new Request(request.url, { cache: "no-store", credentials: "same-origin", redirect: "manual" }));
+  }
+  return fetch(request, { cache: "no-store" });
+}
+
+/** /api/*: network only. Never cached, never replayed — not by us, not by the HTTP cache. */
 async function apiNetworkOnly(request) {
   try {
-    return await fetch(request);
+    return await apiFetch(request);
   } catch {
     return offlineApi();
   }
@@ -118,10 +169,6 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("message", (event) => {
   const type = event.data?.type;
   if (type === "friday:clear-runtime" || type === "FRIDAY_CLEAR_API_CACHE") {
-    event.waitUntil(
-      quietly(async () => {
-        for (const name of await caches.keys()) if (isLegacyApiCache(name)) await caches.delete(name);
-      }),
-    );
+    event.waitUntil(quietly(async () => purgeCaches(await legacyApiCaches())));
   }
 });

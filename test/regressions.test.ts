@@ -597,10 +597,25 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
     return u.startsWith("/") ? ORIGIN + u : u;
   };
 
-  async function sw(opts: { failPut?: boolean; initial?: Record<string, string[]> } = {}) {
+  type SwOpts = {
+    failPut?: boolean;
+    initial?: Record<string, string[]>;
+    /** caches.delete(name) rejects for these names. */
+    failCacheDelete?: string[];
+    /** cache.delete(entry) rejects (per-entry fallback fails too). */
+    failEntryDelete?: boolean;
+  };
+  async function sw(opts: SwOpts = {}) {
     const stores = new Map<string, { url: string; res: FakeRes }[]>();
     for (const [name, urls] of Object.entries(opts.initial ?? {})) stores.set(name, urls.map((u) => ({ url: ORIGIN + u, res: res(200, {}, `stale ${u}`) })));
-    const log = { puts: [] as string[], matches: [] as string[], opens: [] as string[], deleted: [] as string[] };
+    const log = {
+      puts: [] as string[],
+      matches: [] as string[],
+      opens: [] as string[],
+      deleted: [] as string[],
+      fetches: [] as { req: { url: string; cache?: string; mode?: string; redirect?: string; method?: string }; init?: { cache?: string } }[],
+      warnings: [] as string[],
+    };
     const listFor = (name: string) => {
       if (!stores.has(name)) stores.set(name, []);
       return stores.get(name)!;
@@ -616,10 +631,21 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
           },
           addAll: async (urls: string[]) => urls.forEach((u) => listFor(name).push({ url: ORIGIN + u, res: res(200, {}, `shell ${u}`) })),
           match: async (req: string | { url: string }) => (log.matches.push(key(req)), stores.get(name)?.find((e) => e.url === key(req))?.res),
-          delete: async () => false,
+          keys: async () => (stores.get(name) ?? []).map((e) => ({ url: e.url })),
+          delete: async (req: string | { url: string }) => {
+            if (opts.failEntryDelete) throw new Error("storage unavailable");
+            const list = stores.get(name) ?? [];
+            const i = list.findIndex((e) => e.url === key(req));
+            if (i >= 0) list.splice(i, 1);
+            return i >= 0;
+          },
         };
       },
-      delete: async (name: string) => (log.deleted.push(name), stores.delete(name)),
+      delete: async (name: string) => {
+        if (opts.failCacheDelete?.includes(name)) throw new Error("storage unavailable");
+        log.deleted.push(name);
+        return stores.delete(name);
+      },
       keys: async () => [...stores.keys()],
       match: async (req: string | { url: string }) => {
         log.matches.push(key(req));
@@ -638,8 +664,15 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
       clients: { claim: async () => {} },
     };
     const vm = await import("node:vm");
-    const ctx = vm.createContext({ self, caches, fetch: async () => next(), URL, Headers, Response, JSON, Promise });
+    const ctx = vm.createContext({
+      self,
+      caches,
+      fetch: async (req: (typeof log.fetches)[number]["req"], init?: { cache?: string }) => (log.fetches.push({ req, init }), next()),
+      console: { warn: (m: string) => log.warnings.push(m), log() {}, error() {} },
+      URL, Headers, Request, Response, JSON, Promise,
+    });
     vm.runInContext(fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8"), ctx);
+    await new Promise((r) => setImmediate(r)); // let the worker's startup cleanup settle
     const fetchEvent = (p: string, { method = "GET", mode = "cors" } = {}) => {
       let pending: Promise<FakeRes> | undefined;
       listeners.fetch({ request: { method, url: ORIGIN + p, mode }, respondWith: (pr: Promise<FakeRes>) => (pending = pr) });
@@ -742,6 +775,60 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
     assert.equal(r!.body, "live asset");
     const page = await (h.respond(() => res(200, {}, "live page")), h.fetchEvent("/", { mode: "navigate" }));
     assert.equal(page!.body, "live page");
+  });
+
+  // ---- Codex pass 8 ----
+
+  test("pass 8 P2: every /api/* fetch bypasses the browser HTTP cache (cache: no-store)", async () => {
+    const h = await sw();
+    h.respond(() => res(200));
+    for (const [label, p, req] of apiRequests) {
+      await h.fetchEvent(p, req);
+      const call = h.log.fetches.at(-1)!;
+      const mode = (req as { mode?: string }).mode;
+      if (mode === "navigate") {
+        // A navigation Request can't take init options: it is rebuilt from the URL instead.
+        assert.equal(call.init, undefined, label);
+        assert.equal(call.req.cache, "no-store", label);
+        assert.equal(call.req.redirect, "manual", `${label}: navigation responses must not be followed redirects`);
+        assert.equal(call.req.url, `${ORIGIN}${p}`);
+      } else {
+        assert.equal(call.init?.cache, "no-store", label);
+      }
+    }
+    // Static assets and pages keep normal HTTP caching.
+    await h.fetchEvent("/_next/static/chunks/app.js");
+    assert.equal(h.log.fetches.at(-1)!.init, undefined);
+  });
+
+  test("pass 8 P2: if caches.delete() fails on activate, the legacy cache is emptied entry by entry", async () => {
+    const h = await sw({
+      initial: {
+        "friday-v5-api-runtime": ["/api/v1/projects", "/api/v1/projects/prj_a/context"],
+        "friday-v5-static": ["/_next/static/old.js"], // stale but not an API cache: only activate removes it
+        "friday-v6-static": ["/_next/static/app.js"],
+      },
+      failCacheDelete: ["friday-v5-api-runtime", "friday-v5-static"],
+    });
+    assert.equal(h.stores.get("friday-v5-static")?.length, 1, "startup cleanup leaves non-API caches to activate");
+    await h.lifecycle("activate");
+    assert.equal(h.stores.get("friday-v5-api-runtime")?.length ?? 0, 0, "no entries left behind");
+    assert.equal(h.stores.get("friday-v5-static")?.length ?? 0, 0, "activate used the per-entry fallback");
+    assert.deepEqual(h.log.warnings, [], "fully cleaned → nothing to report");
+    assert.equal(h.stores.get("friday-v6-static")?.length, 1, "static cache untouched");
+  });
+
+  test("pass 8 P2: when even per-entry deletion fails, it is reported (not silent) and retried on next start", async () => {
+    const opts = { initial: { "friday-v5-api-runtime": ["/api/v1/projects"] }, failCacheDelete: ["friday-v5-api-runtime"], failEntryDelete: true };
+    const h = await sw(opts);
+    await h.lifecycle("activate");
+    assert.ok(h.log.warnings.some((w) => /could not fully delete cache "friday-v5-api-runtime" \(1 entries left\)/.test(w)), h.log.warnings.join("\n"));
+    // Offline API reads still never touch it.
+    h.respond(offline);
+    assert.equal((await h.fetchEvent("/api/v1/projects"))!.status, 503);
+    // Next worker start, storage healthy again: the startup cleanup finishes the job.
+    const healthy = await sw({ initial: { "friday-v5-api-runtime": ["/api/v1/projects"] } });
+    assert.equal(healthy.stores.has("friday-v5-api-runtime"), false, "removed at startup, before any activate");
   });
 
   test("install precaches the shell", async () => {
