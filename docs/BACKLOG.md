@@ -75,3 +75,10 @@ Non-blocking findings from the first Codex review of M5 (line numbers as of `3b2
 - [ ] **[P2]** `bin/friday.mjs:279-282` — Honor `--out` when exporting Markdown with `--json` (`projects export`, `tasks export`, `bundle`): write the JSON envelope to the file instead of stdout.
 - [ ] **[P2]** `test/m5-pwa.test.ts:281-287` — Isolate the backup-limits route test from the user's database and env: point `globalThis.__fridayStorage` at a temp store and clear the inherited access-gate variables.
 - [ ] **[P2]** `test/m5-cli.test.ts:129-134` — Isolate the new in-process route tests from inherited access-gate env (`FRIDAY_ACCESS_TOKEN`, `FRIDAY_LAN_ENV_FILE`, `FRIDAY_AUTH_LOOPBACK`) and reset the cached access config around them.
+
+## M5 Polish Backlog (Codex Pass 2)
+
+Non-blocking findings from the second Codex review of M5 (line numbers as of `a336f14`). It confirmed both pass-1 P1s fixed. Its two new P1s were fixed on the branch: the CLI now rejects a server URL with a query string or fragment, and the restore dialog voids its confirmation whenever the workspace epoch changes.
+
+- [ ] **[P2]** `bin/friday.mjs:353` — `friday auth logout` reports success even though nothing about the CLI's session changes: the CLI is stateless (it sends a Bearer token on every call), and logout only clears the browser's session cookie. Say so instead of implying a sign-out, e.g. print that Bearer tokens can't be logged out and that the env var / `--token` should be unset.
+- [ ] **[P2 — deferred to M6 accessibility, with the other modal dialogs]** `src/components/BackupDialog.tsx:105-114` — Keep keyboard focus trapped inside the Backup & restore dialog: Tab can move focus out to the page behind it. Same fix as the lightbox and bundle dialogs (M4 Pass 1 and Pass 4).

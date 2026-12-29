@@ -14,3 +14,5 @@ export function safeDownloadName(filename: unknown): string;
 export const ROUTE_COVERAGE: Record<string, string>;
 export const HELP_SECTIONS: Record<string, string>;
 export function helpText(resource?: string): string;
+/** Validated server base URL (origin + path); throws UsageError for a query, fragment, credentials or non-http(s) URL. */
+export function parseServerUrl(raw: string, source?: string): string;

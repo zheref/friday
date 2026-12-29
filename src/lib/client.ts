@@ -163,7 +163,15 @@ export const api = {
   /** The whole workspace as backup JSON (text), checked before any download starts. */
   backupText: () => text("/backup", "Backup"),
   /** Restore a backup: into an empty workspace, or (replace) over everything in it. */
-  restoreBackup: (json: string, replace: boolean) => call<ImportReport>(`/backup${replace ? "?mode=replace" : ""}`, { method: "POST", body: json }),
+  // `expectedEpoch`: the epoch the user confirmed against. Sent as x-friday-epoch, so the server
+  // refuses (409) a restore confirmed for a workspace that has since been replaced — even one
+  // this tab hasn't heard about yet. (The check re-runs inside the import transaction.)
+  restoreBackup: (json: string, replace: boolean, expectedEpoch?: string | null) =>
+    call<ImportReport>(`/backup${replace ? "?mode=replace" : ""}`, {
+      method: "POST",
+      body: json,
+      headers: expectedEpoch ? { "x-friday-epoch": expectedEpoch } : undefined,
+    }),
 
   projects: () => call<Project[]>("/projects"),
   project: (id: string) => call<ProjectContext>(`/projects/${id}?include=context`),

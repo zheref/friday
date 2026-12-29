@@ -2,11 +2,12 @@
 
 // Backup & restore: download the workspace as JSON, or restore one — checked in the browser with
 // the server's own validator first, then confirmed with exactly what it replaces.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ImportReport } from "@/lib/backup";
 import { type BackupPreview, type Counts, countsOf, describeCounts, isEmptyWorkspace, readBackupFile } from "@/lib/backup-preview";
-import { api } from "@/lib/client";
+import { api, ApiError, workspaceEpoch } from "@/lib/client";
+import { restoreGate, WORKSPACE_CHANGED_MESSAGE } from "@/lib/restore-guard";
 
 import { useToast } from "./ui";
 
@@ -23,26 +24,73 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
   const toast = useToast();
   const [limit, setLimit] = useState<number | null>(null);
   const [current, setCurrent] = useState<Counts | null>(null);
+  /** The workspace epoch `current` was counted under: a confirmation is only for that one. */
+  const [countedEpoch, setCountedEpoch] = useState<string | null>(null);
+  const [counting, setCounting] = useState(true);
+  const [changed, setChanged] = useState(false);
+  const countRound = useRef(0);
+  /** Set while this dialog's own restore runs: its epoch bump isn't "someone else's change". */
+  const ownRestore = useRef(false);
   const [step, setStep] = useState<Step>({ t: "idle" });
   const [understood, setUnderstood] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const first = useRef<HTMLButtonElement>(null);
 
+  /**
+   * What a restore would replace, counted from the same lists the app shows, and the epoch they
+   * were counted under. A round superseded by a newer one (another epoch change) is dropped; one
+   * that saw the epoch move mid-count is simply counted again.
+   */
+  const recount = useCallback(async () => {
+    const round = ++countRound.current;
+    setCounting(true);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const gen = workspaceEpoch.generation;
+      try {
+        const [projects, tasks, notes, decisions, links, attachments] = await Promise.all([
+          api.projects(),
+          api.tasks(),
+          api.notes(),
+          api.decisions(),
+          api.links(),
+          api.attachments({}),
+        ]);
+        if (round !== countRound.current) return;
+        if (workspaceEpoch.generation !== gen) continue; // the workspace moved while counting
+        setCurrent(countsOf({ projects, tasks, notes, decisions, links, attachments }));
+        setCountedEpoch(workspaceEpoch.current);
+        setCounting(false);
+        return;
+      } catch {
+        if (round !== countRound.current) return;
+      }
+    }
+    if (round === countRound.current) setCounting(false); // restore stays disabled: counts unknown
+  }, []);
+
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;
     first.current?.focus();
     let live = true;
     api.backupLimits().then((l) => live && setLimit(l.maxBytes)).catch(() => {});
-    // What a restore would replace, counted from the same lists the app shows.
-    Promise.all([api.projects(), api.tasks(), api.notes(), api.decisions(), api.links(), api.attachments({})])
-      .then(([projects, tasks, notes, decisions, links, attachments]) => live && setCurrent(countsOf({ projects, tasks, notes, decisions, links, attachments })))
-      .catch(() => {});
+    void recount();
+    // Any workspace replacement while the dialog is open — another tab's or agent's import, or
+    // this dialog's own restore — voids the confirmation: uncheck it and count again.
+    const off = workspaceEpoch.subscribe(() => {
+      if (!live) return;
+      setUnderstood(false);
+      setCountedEpoch(null);
+      if (!ownRestore.current) setChanged(true);
+      void recount();
+    });
     return () => {
       live = false;
+      countRound.current++;
+      off();
       back?.focus?.();
     };
-  }, []);
+  }, [recount]);
 
   async function download() {
     setDownloading(true);
@@ -69,6 +117,7 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
   async function choose(f: File | undefined) {
     if (!f) return;
     setUnderstood(false);
+    setChanged(false);
     setStep({ t: "reading", name: f.name });
     let next: Step = { t: "invalid", name: f.name, error: "Couldn’t read this file — try choosing it again" };
     try {
@@ -87,18 +136,44 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
 
   async function restore() {
     if (step.t !== "ready") return;
-    const { name, text } = step;
-    setStep({ t: "restoring", name });
+    // Re-checked at the moment of sending: the confirmation is for the workspace that was
+    // counted, and nothing else.
+    const gate = restoreGate({ replacing, understood, countedEpoch, currentEpoch: workspaceEpoch.current, counting, counted: current !== null });
+    if (!gate.ok) {
+      if (gate.reason === "changed") {
+        setUnderstood(false);
+        setChanged(true);
+        void recount();
+      }
+      return;
+    }
+    const ready = step;
+    setStep({ t: "restoring", name: ready.name });
+    ownRestore.current = true;
     try {
-      const report = await api.restoreBackup(text, replacing);
+      // Sent for the counted epoch: if the workspace was replaced after counting (even by a
+      // client this tab hasn't heard from), the server refuses with 409.
+      const report = await api.restoreBackup(ready.text, replacing, countedEpoch);
       setStep({ t: "done", report });
+      setUnderstood(false);
       onRestored(); // the workspace reloads under its new epoch
     } catch (e) {
-      setStep({ t: "failed", name, error: (e as Error).message });
+      if (e instanceof ApiError && e.status === 409 && workspaceEpoch.current !== countedEpoch) {
+        // Someone else replaced the workspace first: back to the same file, re-confirm.
+        setUnderstood(false);
+        setChanged(true);
+        setStep(ready);
+        void recount();
+      } else {
+        setStep({ t: "failed", name: ready.name, error: (e as Error).message });
+      }
+    } finally {
+      ownRestore.current = false;
     }
   }
 
   const busy = step.t === "reading" || step.t === "restoring";
+  const gate = restoreGate({ replacing, understood, countedEpoch, currentEpoch: workspaceEpoch.current, counting, counted: current !== null });
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-obsidian/70 px-4 pt-[8vh] backdrop-blur-sm" onMouseDown={() => !busy && onClose()}>
@@ -169,6 +244,11 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
 
             {step.t === "ready" && (
               <div className="space-y-2.5 rounded-md border border-line px-3 py-2.5 text-xs">
+                {changed && (
+                  <p role="alert" className="rounded border border-amber/40 bg-amber/10 px-2.5 py-1.5 text-amber">
+                    {WORKSPACE_CHANGED_MESSAGE}
+                  </p>
+                )}
                 <p>
                   <span className="font-medium text-ink">{step.name}</span> — exported {step.preview.exportedAt.slice(0, 16).replace("T", " ")} UTC
                   from Friday {step.preview.appVersion}: <span className="text-ink-2">{describeCounts(step.preview.counts)}</span>.
@@ -204,7 +284,7 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
                 )}
                 <button
                   className={replacing ? "btn border-danger/50 text-danger hover:bg-danger/10" : "btn-accent"}
-                  disabled={current === null || (replacing && !understood)}
+                  disabled={!gate.ok}
                   onClick={restore}
                 >
                   {replacing ? "Replace workspace with this backup" : "Restore backup"}

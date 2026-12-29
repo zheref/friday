@@ -307,3 +307,58 @@ describe("M5 · the CLI against the real API", () => {
     assert.equal((await cli(["auth", "logout"])).code, 0);
   });
 });
+
+describe("M5 pass 2 · P1: the server URL can't carry a query string or fragment", () => {
+  test("parseServerUrl accepts a bare origin (and a path), rejects ?query, #hash, other protocols, credentials, junk", async () => {
+    const { parseServerUrl, UsageError } = await import("../bin/friday.mjs");
+    assert.equal(parseServerUrl("http://127.0.0.1:3000"), "http://127.0.0.1:3000");
+    assert.equal(parseServerUrl("http://127.0.0.1:3000/"), "http://127.0.0.1:3000");
+    assert.equal(parseServerUrl("https://friday.lan:3130/base//"), "https://friday.lan:3130/base");
+    for (const bad of [
+      "http://127.0.0.1:3000/?p=prj_1234",
+      "http://127.0.0.1:3000/?",
+      "http://127.0.0.1:3000/#notes",
+      "http://127.0.0.1:3000/#",
+      "http://127.0.0.1:3000/?view=board#x",
+      "ftp://127.0.0.1:3000",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "http://user:pw@127.0.0.1:3000",
+      "127.0.0.1:3000",
+      "not a url",
+      "",
+    ]) {
+      assert.throws(() => parseServerUrl(bad), UsageError, bad);
+    }
+    assert.throws(() => parseServerUrl("http://h/?p=prj_1234", "FRIDAY_URL"), /FRIDAY_URL must be the server address only — remove the "\?p=prj_1234" part/);
+  });
+
+  test("the CLI exits 2 with a clear message for a --url or FRIDAY_URL copied from a page, and never sends a request", async () => {
+    let hits = 0;
+    const srv = http.createServer((_req, res) => (hits++, res.end("<html>app</html>")));
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const run = (args: string[], env: Record<string, string>) =>
+      new Promise<{ code: number; err: string }>((done) => {
+        const p = spawn(process.execPath, [CLI, ...args], { env: { PATH: process.env.PATH ?? "", ...env } as unknown as NodeJS.ProcessEnv, stdio: ["ignore", "ignore", "pipe"] });
+        let err = "";
+        p.stderr!.on("data", (d: Buffer) => (err += d));
+        p.on("close", (code: number | null) => done({ code: code ?? -1, err }));
+      });
+    try {
+      const flag = await run(["projects", "list", "--url", `${url}/?p=prj_1234`], {});
+      assert.equal(flag.code, 2, flag.err);
+      assert.match(flag.err, /--url must be the server address only — remove the "\?p=prj_1234" part/);
+      const env = await run(["projects", "list"], { FRIDAY_URL: `${url}/#notes` });
+      assert.equal(env.code, 2, env.err);
+      assert.match(env.err, /FRIDAY_URL must be the server address only/);
+      assert.equal((await run(["health", "--url", url.replace("http", "ftp")], {})).code, 2);
+      assert.equal(hits, 0, "nothing reached the server");
+      // --url wins over a bad FRIDAY_URL; help still prints with one.
+      assert.equal((await run(["health", "--url", url], { FRIDAY_URL: `${url}/?x=1` })).code, 1, "reached the server (HTML health → not ok)");
+      assert.equal((await run(["help"], { FRIDAY_URL: `${url}/?x=1` })).code, 0);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+});

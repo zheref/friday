@@ -4,7 +4,9 @@ Every endpoint Friday serves, with its parameters, request and response shapes, 
 the `friday` CLI command that calls it. The CLI (`bin/friday.mjs`) covers 100% of these endpoints;
 `test/m5-cli.test.ts` fails if an endpoint exists without a command or without a section here.
 
-Base URL: `http://127.0.0.1:3000/api/v1` by default (`FRIDAY_URL` / `--url` for the CLI).
+Base URL: `http://127.0.0.1:3000/api/v1` by default (`FRIDAY_URL` / `--url` for the CLI). The CLI
+takes the server address only: a URL with a `?query`, a `#fragment`, credentials, or a scheme
+other than http/https is a usage error (exit 2).
 
 ## Conventions
 
@@ -467,7 +469,9 @@ Returns 201:
 ```
 
 `mode` is `"empty"` or `"replace"`. A replace raises the workspace epoch: open tabs reload, and
-their stale writes get 409.
+their stale writes get 409. Send `x-friday-epoch` with the epoch you checked the workspace under
+(the restore dialog sends the one its counts were read under): if the workspace was replaced
+since, the restore is refused with 409 instead of wiping a workspace nobody reviewed.
 
 > **Replace permanently deletes attachment files.** After a replace, every file in
 > `$FRIDAY_DATA_DIR/attachments` that the incoming backup doesn't keep is removed from disk.

@@ -6,7 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-let BASE = (process.env.FRIDAY_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
+const DEFAULT_URL = "http://127.0.0.1:3000";
+let BASE = DEFAULT_URL; // set in main() from --url / FRIDAY_URL, through parseServerUrl()
 let TOKEN = process.env.FRIDAY_ACCESS_TOKEN?.trim() || "";
 /** --json: machine-readable output everywhere (exports/bundles as JSON envelopes, not Markdown). */
 let JSON_OUT = false;
@@ -73,7 +74,8 @@ Server: ${BASE}  (--url <url> or FRIDAY_URL to change)
 
 ${body}
 
-Global: --url <url>      Friday server (default FRIDAY_URL, else http://127.0.0.1:3000)
+Global: --url <url>      Friday server (default FRIDAY_URL, else http://127.0.0.1:3000) — the address only,
+                         no ?query or #fragment (a link copied from the app is refused, exit 2)
         --token <tok>    or FRIDAY_ACCESS_TOKEN: sends "Authorization: Bearer <tok>" (LAN servers with an access
                          gate; loopback usually doesn't need it). Prefer the env var: flags show up in \`ps\`.
         --json           machine-readable output: exports and bundles print {markdown, …} instead of Markdown
@@ -562,6 +564,31 @@ export function resolve(argv) {
   return { fn, pos: args, flags };
 }
 
+/**
+ * The server's base URL: http(s) only, and nothing after the path — a URL copied from the
+ * workspace (`…/?p=prj_1234` or `…#notes`) would otherwise put /api/v1/… inside its query
+ * string and silently get the app's HTML back. Returns origin + path, without trailing slashes.
+ */
+export function parseServerUrl(raw, source = "--url") {
+  const example = "http://127.0.0.1:3000";
+  let u;
+  try {
+    u = new URL(String(raw).trim());
+  } catch {
+    throw new UsageError(`${source} must be an http(s) URL like ${example}, got "${raw}"`);
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    throw new UsageError(`${source} must use http:// or https://, got "${u.protocol}" in "${raw}"`);
+  }
+  if (u.search || u.hash || /[?#]/.test(String(raw))) {
+    throw new UsageError(
+      `${source} must be the server address only — remove the "${u.search || ""}${u.hash || ""}" part (it looks copied from a page in the app). Use e.g. ${u.origin}`,
+    );
+  }
+  if (u.username || u.password) throw new UsageError(`${source} must not contain credentials — use FRIDAY_ACCESS_TOKEN instead`);
+  return (u.origin + u.pathname).replace(/\/+$/, "");
+}
+
 async function main() {
   let cmd;
   try {
@@ -574,9 +601,12 @@ async function main() {
   if (flags.compact) PRETTY = false;
   if (flags.json === true) JSON_OUT = true;
   if (typeof flags.token === "string") TOKEN = flags.token.trim();
-  if (typeof flags.url === "string") {
-    if (!/^https?:\/\/[^\s/]+/.test(flags.url)) die(`--url must be an http(s) URL like http://127.0.0.1:3000, got "${flags.url}"`);
-    BASE = flags.url.replace(/\/+$/, "");
+  try {
+    BASE = typeof flags.url === "string" ? parseServerUrl(flags.url, "--url") : parseServerUrl(process.env.FRIDAY_URL || DEFAULT_URL, "FRIDAY_URL");
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    if (!cmd.help) die(err.message);
+    process.stderr.write(`friday: ${err.message}\n`); // help still prints (with the default server)
   }
   if (cmd.help) {
     process.stdout.write(helpText(cmd.topic) + "\n");

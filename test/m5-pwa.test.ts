@@ -6,6 +6,8 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import vm from "node:vm";
 
+import { tempStore } from "./helpers.ts";
+
 const ROOT = path.resolve(import.meta.dirname, "..");
 const read = (p: string) => fs.readFileSync(path.join(ROOT, p), "utf8");
 
@@ -266,8 +268,8 @@ describe("M5 · restore dialog checks a file before anything is sent", () => {
     const d = read("src/components/BackupDialog.tsx");
     assert.match(d, /role="dialog"\s+aria-modal="true"/);
     assert.ok(d.includes("This replaces your entire workspace."));
-    assert.ok(d.includes("disabled={current === null || (replacing && !understood)}"));
-    assert.ok(d.includes("api.restoreBackup(text, replacing)"));
+    assert.ok(d.includes("disabled={!gate.ok}"), "counted, current epoch, and (for replace) acknowledged");
+    assert.ok(d.includes("api.restoreBackup(ready.text, replacing, countedEpoch)"));
     assert.ok(d.includes("onRestored(); // the workspace reloads under its new epoch"));
     assert.match(d, /restored only\s+if its file is still in this server’s attachments folder/);
     // Size is checked before reading inside readBackupFile (tested in the pass-1 block below).
@@ -360,5 +362,99 @@ describe("M5 pass 1 · P1: restore never traps the dialog; replace warns about a
     assert.match(replace, /Copy your[\s\S]*FRIDAY_DATA_DIR\/attachments[\s\S]*folder somewhere safe before replacing/);
     assert.ok(d.includes("including attachment files, will be replaced"), "the acknowledgement names them too");
     assert.match(read("docs/API.md"), /Replace permanently deletes attachment files/);
+  });
+});
+
+describe("M5 pass 2 · P1: a restore confirmation is only for the workspace that was counted", () => {
+  test("restoreGate: counting, a changed epoch, or a missing acknowledgement all block; else ok", async () => {
+    const { restoreGate } = await import("../src/lib/restore-guard.ts");
+    const ok = { replacing: true, understood: true, countedEpoch: "4", currentEpoch: "4", counting: false, counted: true };
+    assert.deepEqual(restoreGate(ok), { ok: true });
+    assert.deepEqual(restoreGate({ ...ok, counting: true }), { ok: false, reason: "counting" });
+    assert.deepEqual(restoreGate({ ...ok, counted: false }), { ok: false, reason: "counting" });
+    assert.deepEqual(restoreGate({ ...ok, currentEpoch: "5" }), { ok: false, reason: "changed" }, "another import since counting");
+    assert.deepEqual(restoreGate({ ...ok, countedEpoch: null }), { ok: false, reason: "changed" }, "voided, recount pending");
+    assert.deepEqual(restoreGate({ ...ok, understood: false }), { ok: false, reason: "unconfirmed" });
+    assert.deepEqual(restoreGate({ ...ok, replacing: false, understood: false }), { ok: true }, "an empty workspace needs no acknowledgement");
+  });
+
+  test("api.restoreBackup sends the COUNTED epoch as x-friday-epoch, not the latest one seen", async () => {
+    const { api, workspaceEpoch } = await import("../src/lib/client.ts");
+    const realFetch = globalThis.fetch;
+    const sent: Record<string, string>[] = [];
+    let epoch = "7";
+    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+      sent.push({ ...(init.headers as Record<string, string>) });
+      return new Response(JSON.stringify({ data: { mode: "replace", imported: {}, skippedAttachments: [] } }), {
+        status: 201,
+        headers: { "x-friday-epoch": epoch },
+      });
+    }) as typeof fetch;
+    try {
+      await api.restoreBackup("{}", true, "7"); // the first response sets the epoch this tab has seen
+      assert.equal(workspaceEpoch.current, "7");
+      epoch = "9";
+      await api.restoreBackup("{}", true, "7");
+      assert.equal(sent[1]["x-friday-epoch"], "7", "for the counted workspace");
+      assert.equal(workspaceEpoch.current, "9");
+      await api.restoreBackup("{}", true, "7");
+      assert.equal(sent[2]["x-friday-epoch"], "7", "even after this tab has seen a newer epoch");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test("server: a replace sent for an older epoch is refused (409) and changes nothing", async () => {
+    const env = { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN, FRIDAY_LAN_ENV_FILE: process.env.FRIDAY_LAN_ENV_FILE, FRIDAY_AUTH_LOOPBACK: process.env.FRIDAY_AUTH_LOOPBACK };
+    delete process.env.FRIDAY_ACCESS_TOKEN;
+    delete process.env.FRIDAY_LAN_ENV_FILE;
+    delete process.env.FRIDAY_AUTH_LOOPBACK;
+    const { resetAccessConfigForTests } = await import("../src/lib/auth.ts");
+    resetAccessConfigForTests();
+    const g = globalThis as { __fridayStorage?: unknown };
+    const saved = g.__fridayStorage;
+    const t = tempStore();
+    g.__fridayStorage = t.store;
+    try {
+      const { GET, POST } = await import("../src/app/api/v1/backup/route.ts");
+      const call = (method: "GET" | "POST", url: string, init: RequestInit = {}) =>
+        ((method === "GET" ? GET : POST) as unknown as (r: Request) => Promise<Response>)(new Request(`http://127.0.0.1/api/v1/backup${url}`, { method, ...init }));
+      await t.store.createProject({ name: "Counted" });
+      const first = await call("GET", "");
+      const counted = first.headers.get("x-friday-epoch")!;
+      const snap = await first.text();
+      // Another tab restores in the meantime (the dialog's confirmation was for `counted`).
+      const other = await call("POST", "?mode=replace", { body: snap, headers: { "content-type": "application/json", "x-friday-epoch": counted } });
+      assert.equal(other.status, 201, await other.clone().text());
+      await t.store.createProject({ name: "Created after the other restore" });
+      const late = await call("POST", "?mode=replace", { body: snap, headers: { "content-type": "application/json", "x-friday-epoch": counted } });
+      assert.equal(late.status, 409, "the stale confirmation can't wipe the newer workspace");
+      assert.ok(Number(late.headers.get("x-friday-epoch")) > Number(counted));
+      const names = (await t.store.listProjects()).map((p) => p.name).sort();
+      assert.deepEqual(names, ["Counted", "Created after the other restore"], "nothing was replaced");
+    } finally {
+      g.__fridayStorage = saved;
+      t.cleanup();
+      for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+      resetAccessConfigForTests();
+    }
+  });
+
+  test("dialog: an epoch change unchecks the confirmation, re-counts, and says so; restore re-checks then sends countedEpoch", () => {
+    const d = read("src/components/BackupDialog.tsx");
+    const sub = d.slice(d.indexOf("workspaceEpoch.subscribe("), d.indexOf("return () => {", d.indexOf("workspaceEpoch.subscribe(")));
+    assert.ok(sub.includes("setUnderstood(false);") && sub.includes("setCountedEpoch(null);") && sub.includes("void recount();"));
+    assert.ok(sub.includes("if (!ownRestore.current) setChanged(true);"), "someone else's change is announced");
+    assert.ok(d.includes("setCountedEpoch(workspaceEpoch.current);"), "counts are tied to the epoch they were read under");
+    assert.ok(d.includes("if (workspaceEpoch.generation !== gen) continue;"), "a count that straddles a change is redone");
+    const restore = d.slice(d.indexOf("async function restore()"), d.indexOf("const busy ="));
+    const gateAt = restore.indexOf("const gate = restoreGate({");
+    const sendAt = restore.indexOf("await api.restoreBackup(ready.text, replacing, countedEpoch)");
+    assert.ok(gateAt > 0 && sendAt > gateAt, "re-checked right before sending, with the counted epoch");
+    assert.ok(restore.slice(gateAt, sendAt).includes('if (gate.reason === "changed")'));
+    assert.match(restore.slice(sendAt), /setStep\(\{ t: "done", report \}\);\s*setUnderstood\(false\);/, "post-restore: confirmation reset");
+    assert.match(restore, /e\.status === 409 && workspaceEpoch\.current !== countedEpoch\)[\s\S]*setUnderstood\(false\);[\s\S]*setChanged\(true\);[\s\S]*setStep\(ready\);[\s\S]*void recount\(\);/);
+    assert.ok(d.includes("{WORKSPACE_CHANGED_MESSAGE}"));
   });
 });
