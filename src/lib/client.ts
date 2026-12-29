@@ -9,6 +9,11 @@ import type {
   Task,
 } from "./storage/types";
 
+import { WorkspaceEpoch } from "./client-store";
+
+/** The workspace epoch every response reports: subscribe to learn of a replaced workspace. */
+export const workspaceEpoch = new WorkspaceEpoch();
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -31,6 +36,9 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers: init.body && !(init.body instanceof FormData) ? { "content-type": "application/json", ...init.headers } : init.headers,
   });
   const text = await res.text();
+  // Before anything uses the data: a replaced workspace resets the client stores first, and an
+  // answer from before the replacement is discarded (409: the caller's usual failure path).
+  if (!workspaceEpoch.see(res.headers.get("x-friday-epoch"))) throw new ApiError(409, "The workspace was replaced — reloading");
   let json: { data?: unknown; error?: { message?: string } } = {};
   try {
     json = text ? JSON.parse(text) : {};

@@ -9,6 +9,7 @@
 
 import type { Project, Task } from "./storage/types";
 import type { TaskPatch } from "./board";
+import { type Draft, draftChanges } from "./draft";
 
 type Listener = () => void;
 
@@ -20,6 +21,31 @@ class Emitter {
   }
   protected emit() {
     for (const fn of this.listeners) fn();
+  }
+}
+
+// ---- workspace epoch ------------------------------------------------------------------------
+
+/**
+ * The server's workspace epoch (x-friday-epoch), as seen on API responses. An import replaces
+ * the workspace, restoring records with their original ids and OLDER timestamps, so the
+ * newest-copy-wins stores (TaskStore, OverviewSaves) would reject them forever: when the epoch
+ * changes, `replaced` listeners start those stores over — before the response's data is used.
+ * An answer still under a retired epoch (a GET sent before the import) is stale: rejected.
+ */
+export class WorkspaceEpoch extends Emitter {
+  private current: string | null = null;
+  private readonly retired = new Set<string>();
+
+  /** Note a response's epoch. Returns false if the response is from a replaced workspace. */
+  see(epoch: string | null): boolean {
+    if (!epoch || epoch === this.current) return true;
+    if (this.retired.has(epoch)) return false;
+    const first = this.current === null;
+    if (!first) this.retired.add(this.current!);
+    this.current = epoch;
+    if (!first) this.emit();
+    return true;
   }
 }
 
@@ -39,6 +65,12 @@ export class TaskStore extends Emitter {
   private confirmed = new Map<string, Task>();
   private pending = new Map<string, { seq: number; patch: TaskPatch }[]>();
   private seq = 0;
+
+  /** Forget every server copy (the workspace was replaced: older timestamps are current now). */
+  reset() {
+    this.confirmed.clear();
+    this.emit();
+  }
 
   /** Feed server copies. Returns true if anything newer was learnt. */
   ingest(tasks: readonly Task[]): boolean {
@@ -104,7 +136,58 @@ export class TaskStore extends Emitter {
  * they now belong to another project (an agent moved them; the context is older than that).
  */
 export function projectTaskList(tasks: readonly Task[], projectId: string, view: (t: Task) => Task): Task[] {
-  return tasks.map(view).filter((t) => t.projectId === projectId);
+  // Re-sorted: an optimistic status/priority/deadline change moves the task where the server's
+  // own ordering will put it, at once.
+  return tasks
+    .map(view)
+    .filter((t) => t.projectId === projectId)
+    .sort(compareTasks);
+}
+
+const STATUS_RANK: Record<Task["status"], number> = { in_progress: 0, blocked: 1, todo: 2, done: 3, cancelled: 4 };
+const PRIORITY_RANK: Record<Task["priority"], number> = { urgent: 0, high: 1, medium: 2, low: 3 };
+
+/** The project's task order, as GET /projects/:id lists it (SqliteStorageAdapter.listTasks). */
+export function compareTasks(a: Task, z: Task): number {
+  return (
+    STATUS_RANK[a.status] - STATUS_RANK[z.status] ||
+    PRIORITY_RANK[a.priority] - PRIORITY_RANK[z.priority] ||
+    (a.deadline === null ? 1 : 0) - (z.deadline === null ? 1 : 0) ||
+    (a.deadline && z.deadline && a.deadline !== z.deadline ? (a.deadline < z.deadline ? -1 : 1) : 0) ||
+    (a.updatedAt === z.updatedAt ? 0 : a.updatedAt > z.updatedAt ? -1 : 1)
+  );
+}
+
+// ---- navigation helpers ------------------------------------------------------------------------
+
+type IndexEntry = { view: string; palette: boolean };
+const wantsIndex = (e: IndexEntry) => e.palette || e.view !== "project";
+
+/**
+ * Moving between cross-project views (or opening ⌘K over one) while the index stays wanted:
+ * reload it. Its first load (wanted from not wanted) is the index effect's own; closing the
+ * palette, or leaving for a project, reloads nothing.
+ */
+export function reentersIndex(prev: IndexEntry, next: IndexEntry): boolean {
+  if (!wantsIndex(prev) || !wantsIndex(next)) return false;
+  return (next.palette && !prev.palette) || (next.view !== prev.view && next.view !== "project");
+}
+
+/**
+ * Whether ?task= names a task that isn't there: the selected project's context has settled
+ * (loaded, not loading, not failed) and neither it nor the index holds the task.
+ */
+export function missingTask(o: { openTaskId: string | null; found: boolean; ctxProjectId: string | null; selectedId: string | null; loading: boolean; failed: boolean }): boolean {
+  return !!o.openTaskId && !o.found && !o.loading && !o.failed && o.ctxProjectId !== null && o.ctxProjectId === o.selectedId;
+}
+
+/**
+ * What the overview editor's Save sends, if anything. A restored failed draft is always sent:
+ * that failed save may have committed (its answer lost), so even text equal to the base the
+ * editor opened from must go out — OverviewSaves then resends it despite matching.
+ */
+export function overviewToSend(d: Draft<{ text: string }>, restoring: boolean): string | undefined {
+  return restoring ? d.value.text : draftChanges(d, ["text"]).text;
 }
 
 /** Tasks per status, for the project header: computed from the same list the views render. */
@@ -178,6 +261,12 @@ export class OverviewSaves extends Emitter {
     let s = this.states.get(id);
     if (!s) this.states.set(id, (s = { local: null, server: null, inflight: false, queued: null, failed: null, edited: false, uncertain: false }));
     return s;
+  }
+
+  /** Forget the server copies seen (the workspace was replaced); the user's drafts stay. */
+  reset() {
+    for (const s of this.states.values()) s.server = null;
+    this.emit();
   }
 
   /** The text to show for `project` (as currently loaded). */

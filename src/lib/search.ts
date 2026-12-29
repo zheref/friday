@@ -9,10 +9,16 @@
 
 import type { Decision, Note, Project, ProjectLink, Task } from "./storage/types";
 
-/** Case- and accent-insensitive form of one character (keeps a 1:1 index mapping for highlights). */
+/**
+ * Case- and accent-insensitive form of one character (keeps a 1:1 index mapping for highlights).
+ * Only an accent is dropped ("é" → "e"): when the decomposition leaves several letters — a
+ * Hangul syllable (감 → ᄀ ᅡ ᆷ), a ligature — the character itself is kept, or distinct words
+ * would fold together (감사, 고수 and 가사 all to "ᄀᄉ").
+ */
 function foldCharUncached(c: string): string {
-  const base = c.normalize("NFKD").replace(/\p{M}/gu, "");
-  return (base[0] ?? c).toLowerCase();
+  const letters = c.normalize("NFKD").replace(/\p{M}/gu, "");
+  const f = (letters.length === 1 ? letters : c).toLowerCase();
+  return f.length === 1 ? f : c; // "İ" lowercases to two code units: keep the length
 }
 // Per code unit: at most 65,536 entries, so bounded. Normalizing each char was most of the
 // cost of folding non-Latin text (CJK bodies).

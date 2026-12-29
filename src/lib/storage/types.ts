@@ -150,6 +150,8 @@ export interface StorageHealth {
 export interface StorageAdapter {
   readonly backend: string;
   health(): Promise<StorageHealth>;
+  /** An id that changes whenever an import replaces the workspace's records (sent as x-friday-epoch). */
+  workspaceEpoch(): Promise<string>;
 
   listProjects(filter?: { status?: ProjectStatus[] }): Promise<Project[]>;
   getProject(id: string): Promise<Project | null>;

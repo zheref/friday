@@ -63,6 +63,16 @@ export function ymdIn(d: Date, timeZone?: string): string {
  * date-only is that day; a datetime is converted to `timeZone` (default: local); anything
  * unparseable counts as no deadline.
  */
+/**
+ * The deadline an inline date input commits: undefined when nothing changed (or the typed date
+ * is still incomplete — the input reports "" until every segment is filled), null to clear.
+ */
+export function deadlineToCommit(typed: string | null, day: string, cleared = false): string | null | undefined {
+  if (typed === null) return undefined; // not edited
+  if (typed === "") return cleared && day ? null : undefined;
+  return typed === day ? undefined : typed;
+}
+
 export function deadlineDay(deadline: string | null | undefined, timeZone?: string): string | null {
   if (!deadline) return null;
   if (isYmd(deadline)) return deadline;

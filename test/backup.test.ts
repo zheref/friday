@@ -41,7 +41,7 @@ describe("export → validate → import round-trip", () => {
     const snap = await a.store.exportWorkspace("0.2.0");
     assert.equal(snap.format, "friday-backup");
     assert.equal(snap.version, 1);
-    assert.equal(snap.app.schemaVersion, 2);
+    assert.equal(snap.app.schemaVersion, 3);
     assert.equal(snap.projects.length, 2);
     assert.ok(snap.tasks.some((t) => t.assignees.length === 2));
 

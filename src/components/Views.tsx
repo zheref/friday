@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import {
   ASSIGNMENT_GROUPS,
@@ -16,7 +16,7 @@ import {
   optionLabel,
   reassignLabel,
 } from "@/lib/assignments";
-import { DEADLINE_BUCKET_LABEL, DEADLINE_BUCKETS, type DeadlineBucket, deadlineDay, deadlineLabel, groupByDeadline, localYmd } from "@/lib/dates";
+import { DEADLINE_BUCKET_LABEL, DEADLINE_BUCKETS, type DeadlineBucket, deadlineDay, deadlineLabel, deadlineToCommit, groupByDeadline, localYmd } from "@/lib/dates";
 import type { TaskPatch } from "@/lib/board";
 import { isFinished } from "@/lib/filters";
 import type { Project, Task } from "@/lib/storage/types";
@@ -81,17 +81,35 @@ function SectionHead({ label, tone, count, extra }: { label: string; tone: strin
 function DeadlineInput({ task, onPatch }: { task: Task; onPatch: ViewProps["onPatch"] }) {
   const day = deadlineDay(task.deadline) ?? "";
   const dl = deadlineLabel(task.deadline, localYmd());
+  // Typing a date fires a change per segment (month, day, year): each would PATCH and regroup
+  // the row away from under the keyboard. The typed value stays here until Enter or blur; a
+  // date picked from the calendar (a change not from a key) commits at once.
+  const [typed, setTyped] = useState<string | null>(null);
+  const fromKey = useRef(false);
+  const commit = (v: string | null, cleared = false) => {
+    setTyped(null);
+    const next = deadlineToCommit(v, day, cleared);
+    if (next !== undefined) onPatch(task, { deadline: next });
+  };
   return (
     <span className="flex shrink-0 items-center gap-1">
       {dl && <span className={`hidden font-mono text-[10px] sm:inline ${dl.tone}`}>{dl.text.split(" · ")[1] ?? ""}</span>}
       <input
         type="date"
-        value={day}
+        value={typed ?? day}
         aria-label={`Deadline for “${task.title}”`}
-        onChange={(e) => {
-          const v = e.target.value || null;
-          if (v !== (day || null)) onPatch(task, { deadline: v });
+        onKeyDown={(e) => {
+          fromKey.current = true;
+          if (e.key === "Enter") commit(e.currentTarget.value);
+          else if (e.key === "Escape") setTyped(null);
         }}
+        onKeyUp={() => (fromKey.current = false)}
+        onChange={(e) => {
+          if (fromKey.current) setTyped(e.target.value);
+          else commit(e.target.value, true); // the calendar picker, or its clear button
+        }}
+        // An incomplete typed date reads "": leaving it reverts (× clears explicitly).
+        onBlur={(e) => typed !== null && commit(e.currentTarget.value)}
         className="rounded border border-transparent bg-transparent px-1 py-0.5 font-mono text-[11px] text-ink-2 outline-none transition-colors [color-scheme:dark] hover:border-line focus:border-cyan/50 focus:bg-surface-3"
       />
       {day && (

@@ -200,10 +200,10 @@ describe("pass 9 · 3–5: link destinations, code spans and brackets are linear
   test("3: destinations parse exactly as before", () => {
     assert.deepEqual(links("[a](https://x.example/a_(b)) [c](<https://y.example/q r>) [d](/e \"t\")"), [
       "https://x.example/a_(b)",
-      "https://y.example/qr", // safeHref drops blanks/controls, as before
+      "https://y.example/q%20r", // a path space is percent-encoded (pass 12; it used to be dropped)
       "/e",
     ]);
-    assert.deepEqual(links("[a](/x\\)y) [b](/p\\ q)"), ["/x)y", "/pq"], "escaped ) and blank stay in the destination (safeHref then drops the blank)");
+    assert.deepEqual(links("[a](/x\\)y) [b](/p\\ q)"), ["/x)y", "/p%20q"], "escaped ) and blank stay in the destination (safeHref encodes the blank)");
     assert.deepEqual(links("[a](/x y) [b](/ok)"), ["/ok"], "an unescaped blank without a title ends it: not a link");
   });
 

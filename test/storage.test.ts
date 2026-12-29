@@ -18,7 +18,7 @@ describe("migrations & pragmas", () => {
     const h = await t.store.health();
     assert.equal(h.ok, true);
     assert.equal(h.backend, "sqlite");
-    assert.equal(h.schemaVersion, 2);
+    assert.equal(h.schemaVersion, 3);
     assert.deepEqual(h.counts, { projects: 0, tasks: 0, notes: 0, decisions: 0, project_links: 0, attachments: 0 });
 
     const raw = new DatabaseSync(t.dbPath);
@@ -37,7 +37,7 @@ describe("migrations & pragmas", () => {
   test("re-opening is idempotent and keeps data", async () => {
     const p = await t.store.createProject({ name: "Persisted" });
     const again = t.reopen();
-    assert.equal((await again.health()).schemaVersion, 2);
+    assert.equal((await again.health()).schemaVersion, 3);
     assert.equal((await again.getProject(p.id))?.name, "Persisted");
   });
 

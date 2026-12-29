@@ -15,6 +15,7 @@ import {
   TASK_PRIORITIES,
   TASK_STATUSES,
   UnsupportedStorageAdapterError,
+  getStorage,
 } from "./storage";
 
 export class HttpError extends Error {
@@ -72,12 +73,25 @@ export interface HandleOptions {
 export function handle<P = Record<string, never>>(fn: (req: Request, params: P) => Promise<Response>, opts: HandleOptions = {}) {
   return async (req: Request, ctx: Ctx<P>) => {
     let res: Response;
+    let epoch: string | null = null;
     try {
       assertSameOrigin(req);
       if (!opts.public) assertAccess(req);
+      // Read BEFORE the route runs, so a response under the NEW epoch never carries data from
+      // before the import: a client that has seen it can reject late answers under an old one.
+      epoch = await getStorage()
+        .workspaceEpoch()
+        .catch(() => null);
       res = await fn(req, (await ctx?.params) ?? ({} as P));
     } catch (err) {
       res = errorResponse(err);
+    }
+    if (epoch) {
+      try {
+        res.headers.set("x-friday-epoch", epoch);
+      } catch {
+        /* immutable headers */
+      }
     }
     // With a gate on, nothing an API route returns may be stored by the browser or the service
     // worker: cached reads would outlive the session (offline replay after logout/expiry).

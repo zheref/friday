@@ -128,6 +128,11 @@ const MIGRATIONS: string[] = [
    WHERE task_id IS NOT NULL
      AND project_id <> (SELECT t.project_id FROM tasks t WHERE t.id = attachments.task_id);
   `,
+  // v3 — the workspace epoch (see workspaceEpoch): replaced by every import.
+  `
+  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', lower(hex(randomblob(8))));
+  `,
 ];
 
 /** SQLite's bound-parameter ceiling is 32,766 here; stay far below it. */
@@ -164,6 +169,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   // ---- infrastructure -------------------------------------------------------
+
+  /**
+   * Changes whenever an import rewrites the workspace (from the UI, the CLI or another tab).
+   * An import restores records with their original ids and OLDER timestamps, so clients that
+   * keep the newest copy of each record must start over when it changes. Read from the
+   * database each time: the CLI imports from another process.
+   */
+  async workspaceEpoch(): Promise<string> {
+    return String((this.get("SELECT value FROM meta WHERE key = 'epoch'") as { value: string }).value);
+  }
 
   private migrate() {
     const { user_version: current } = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -849,6 +864,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
           throw new StorageError("Workspace is not empty; pass replace to overwrite it", "conflict");
         }
         previousBlobs = empty ? [] : this.all("SELECT id FROM attachments").map((r) => String(r.id));
+        this.run("UPDATE meta SET value = $e WHERE key = 'epoch'", { e: randomBytes(8).toString("hex") });
         if (!empty) {
           // Children first is unnecessary with cascades, but explicit is clearer.
           for (const t of ["task_assignees", "attachments", "project_links", "decisions", "notes", "tasks", "projects"]) {

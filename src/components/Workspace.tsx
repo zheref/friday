@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import { assignmentsDisplay, ownerLabel } from "@/lib/assignments";
 import { type BoardColumn, KeyedSerialQueue, type TaskPatch } from "@/lib/board";
-import { announceLocked, api, clearLocalApiCaches, copyText, onLockedElsewhere } from "@/lib/client";
+import { announceLocked, api, clearLocalApiCaches, copyText, onLockedElsewhere, workspaceEpoch } from "@/lib/client";
 import {
   EMPTY_INDEX_STATE,
   type IndexPart,
@@ -13,6 +13,9 @@ import {
   contextFailure,
   Navigator,
   editorChange,
+  missingTask,
+  overviewToSend,
+  reentersIndex,
   type OverviewChange,
   OverviewSaves,
   ProjectLoads,
@@ -29,7 +32,7 @@ import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, 
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
-import { draftChanges, draftReducer, openDraft } from "@/lib/draft";
+import { draftReducer, openDraft } from "@/lib/draft";
 import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
 
 import { Board } from "./Board";
@@ -116,6 +119,9 @@ function WorkspaceInner() {
   const [ctxState, setCtx] = useState<ProjectContext | null>(null);
   /** The project whose last context load failed (not 404): what's loaded stays on screen. */
   const [ctxFailed, setCtxFailed] = useState<string | null>(null);
+  // A context load is in flight: until it settles, a task missing from the context on screen
+  // may just be newer than it (see missingTask).
+  const [ctxLoading, setCtxLoading] = useState(false);
   const [index, setIndex] = useState<IndexState>(EMPTY_INDEX_STATE);
   const [indexRev, setIndexRev] = useState(0);
   const [tab, setTabState] = useState<Tab>("tasks");
@@ -183,15 +189,18 @@ function WorkspaceInner() {
    */
   const loadCtx = useCallback(async () => {
     const ticket = ctxLoads.start();
-    if (!ticket.projectId) return setCtx(null);
+    if (!ticket.projectId) return (setCtx(null), setCtxLoading(false));
+    setCtxLoading(true);
     try {
       const next = await api.project(ticket.projectId);
       if (!ctxLoads.accept(ticket)) return;
+      setCtxLoading(false);
       store.ingest(next.tasks);
       setCtx(next);
       setCtxFailed(null);
     } catch (e) {
       if (!ctxLoads.accept(ticket)) return;
+      setCtxLoading(false);
       if (contextFailure(e) === "gone") {
         setCtx(null);
         setCtxFailed(null);
@@ -229,6 +238,14 @@ function WorkspaceInner() {
     }
   }, [wantIndex, indexRev, store, loadProjects]);
   const retryIndex = useCallback(() => setIndexRev((r) => r + 1), []);
+  // Entering another cross-project view (Deadlines → Search, opening ⌘K over Assignments…)
+  // reloads the index too, not only the first one: agents change things in between.
+  const lastEntry = useRef({ view, palette });
+  useEffect(() => {
+    const prev = lastEntry.current;
+    lastEntry.current = { view, palette };
+    if (reentersIndex(prev, { view, palette })) setIndexRev((r) => r + 1);
+  }, [view, palette]);
 
   const refresh = useCallback(() => {
     if (!wantIndexRef.current) loadProjects(); // otherwise the index round below loads them
@@ -253,6 +270,17 @@ function WorkspaceInner() {
 
   useEffect(() => store.subscribe(bump), [store]);
   useEffect(() => overviews.current!.subscribe(bump), []);
+  // An import replaced the workspace (here, from the CLI or another tab): its records came back
+  // with older timestamps, so start the newest-copy stores over and reload what's on screen.
+  useEffect(
+    () =>
+      workspaceEpoch.subscribe(() => {
+        store.reset();
+        overviews.current!.reset();
+        refreshRef.current();
+      }),
+    [store],
+  );
   useEffect(() => {
     loadProjects();
     api.session().then(setSession).catch(() => {});
@@ -331,6 +359,14 @@ function WorkspaceInner() {
   // draft never rebases onto an optimistic copy, so a failed save leaves the draft intact.
   const openRaw = ctx?.tasks.find((t) => t.id === openTaskId) ?? indexTasks?.find((t) => t.id === openTaskId);
   const openTaskObj = openRaw ? store.confirmedCopy(openRaw) : null;
+  // ?task= names a task that the selected project's freshly loaded context doesn't have (deleted,
+  // or a bad link): drop it — the shortcuts are off while a task is "open".
+  const taskMissing = missingTask({ openTaskId, found: !!openRaw, ctxProjectId: ctx?.project.id ?? null, selectedId, loading: ctxLoading, failed: !!ctxFailed });
+  useEffect(() => {
+    if (!taskMissing) return;
+    toast("That task no longer exists", "error");
+    nav({ task: null });
+  }, [taskMissing, toast, nav]);
   const indexSummary = searchSummary(summarize(index), projectsFailed);
   const overdue = useMemo(() => allTasks.filter((t) => !isFinished(t.status) && deadlineBucket(t.deadline, today) === "overdue").length, [allTasks, today]);
   const docs = useMemo<SearchDoc[]>(
@@ -382,12 +418,19 @@ function WorkspaceInner() {
 
   const pick = useCallback(
     (doc: SearchDoc) => {
+      // A result may be newer than the context on screen (an agent added the task or link,
+      // changed the overview): a jump within the selected project reloads it, as one to
+      // another project does by selecting it.
+      const jump = (projectId: string, task: string | null) => {
+        if (projectId === selectedRef.current) void loadCtx();
+        nav({ view: null, p: projectId, task });
+      };
       if (doc.type === "project") {
         setTab("tasks");
-        nav({ view: null, p: doc.id, task: null });
+        jump(doc.id, null);
       } else if (doc.type === "task") {
         setTab("tasks");
-        nav({ view: null, p: doc.projectId, task: doc.id });
+        jump(doc.projectId, doc.id);
       } else if (doc.type === "note" || doc.type === "decision") {
         // Fetch the record itself: the search index or the loaded context may hold an older
         // copy (or none, for a note an agent just created). The section opens THIS copy once
@@ -410,7 +453,7 @@ function WorkspaceInner() {
         );
       } else {
         setTab("links");
-        nav({ view: null, p: doc.projectId, task: null });
+        jump(doc.projectId, null);
       }
     },
     [nav, loadCtx, toast, navGen],
@@ -1115,7 +1158,7 @@ function ProjectDescription({
   };
   const toggle = onToggle;
   const commit = () => {
-    const { text } = draftChanges(d, ["text"]);
+    const text = overviewToSend(d, restoring);
     setEditing(false);
     if (restoring) onDiscard();
     if (text !== undefined) onSave(text, editorChange(typed.current, restoring));

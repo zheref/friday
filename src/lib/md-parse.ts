@@ -65,10 +65,15 @@ const SAFE_SCHEMES = new Set(["http", "https", "mailto"]);
 
 /**
  * A link target that is safe to put in href, or null. Browsers ignore tabs/newlines/controls
- * inside URLs ("java\nscript:"), so those are removed BEFORE the scheme is checked.
+ * inside URLs ("java\nscript:"), so those are removed BEFORE the scheme is checked. Spaces
+ * around it are trimmed; spaces inside it are part of the path ("<my file.md>") and are
+ * percent-encoded — a space can't make a scheme ("java script:" has a ':' before any '/').
  */
 export function safeHref(raw: string): string | null {
-  const url = raw.replace(/[\u0000- \u007f-\u009f]+/g, "");
+  const url = raw
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, "")
+    .trim()
+    .replace(/ /g, "%20");
   if (!url || url.length > 2048) return null;
   // "\\evil" and "/\evil" are protocol-relative to a browser; "//evil" too.
   if (/^[\\/]{2}/.test(url) || url.startsWith("/\\") || url.startsWith("\\")) return null;
@@ -364,13 +369,14 @@ function scanBareUrlRun(s: string, i: number): { url: string | null; runEnd: num
   return { url: s.slice(i, e), runEnd };
 }
 
-function parseInline(s: string, depth = 0): Inline[] {
-  const out = parseInlineNodes(s, depth);
+/** `inLink`: inside an explicit link's label, where no other link may start (no nested <a>). */
+function parseInline(s: string, depth = 0, inLink = false): Inline[] {
+  const out = parseInlineNodes(s, depth, inLink);
   budget.inlines -= out.length;
   return out;
 }
 
-function parseInlineNodes(s: string, depth: number): Inline[] {
+function parseInlineNodes(s: string, depth: number, inLink: boolean): Inline[] {
   const out: Inline[] = [];
   // Out of inline budget: the whole run is one text node (whitespace, newlines included).
   if (budget.inlines <= 0) {
@@ -442,7 +448,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
       continue;
     }
 
-    if (c === "<") {
+    if (c === "<" && !inLink) {
       const m = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i.exec(s.slice(i, i + 2050));
       if (m) {
         const href = safeHref(m[1]);
@@ -463,9 +469,10 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
         if (dest) {
           const label = s.slice(open + 1, close);
           const href = safeHref(dest.url);
-          const children = image ? [{ t: "text" as const, v: label ? `🖼 ${label}` : "🖼 image" }] : parseInline(label, depth + 1);
+          const children = image ? [{ t: "text" as const, v: label ? `🖼 ${label}` : "🖼 image" }] : parseInline(label, depth + 1, true);
           flush();
-          if (href) out.push({ t: "link", href, c: children });
+          // Inside another link's label, a link is just its label (formatting kept).
+          if (href && !inLink) out.push({ t: "link", href, c: children });
           else out.push(...children); // unsafe target: keep the text, drop the link
           i = dest.end;
           continue;
@@ -473,7 +480,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
       }
     }
 
-    if ((c === "h" || c === "H") && !isAlnum(s[i - 1]) && i >= noUrlBefore) {
+    if ((c === "h" || c === "H") && !inLink && !isAlnum(s[i - 1]) && i >= noUrlBefore) {
       const { url, runEnd } = scanBareUrlRun(s, i);
       const href = url && safeHref(url);
       if (url && href) {
@@ -496,7 +503,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
         const close = scan.emphasisCloser(delim, i + delim.length);
         if (close !== -1) {
           flush();
-          out.push({ t: c === "~" ? "del" : double ? "strong" : "em", c: parseInline(s.slice(i + delim.length, close), depth + 1) });
+          out.push({ t: c === "~" ? "del" : double ? "strong" : "em", c: parseInline(s.slice(i + delim.length, close), depth + 1, inLink) });
           i = close + delim.length;
           continue;
         }
