@@ -10,7 +10,7 @@ import { type Block, type Inline, isExternalHref, type ListItem, parseMarkdown }
 
 export interface RenderOptions {
   /** Make task checkboxes interactive: called with the item's source line and its new state. */
-  onToggleTask?: (line: number, checked: boolean) => void;
+  onToggleTask?: (line: number, checked: boolean, box: number) => void;
 }
 
 const HEADING_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
@@ -48,7 +48,7 @@ function listItem(item: ListItem, key: string, opts: RenderOptions): ReactNode {
     type: "checkbox",
     checked: item.checked,
     ...(opts.onToggleTask
-      ? { onChange: () => opts.onToggleTask!(item.line, !item.checked), "aria-label": item.checked ? "Mark not done" : "Mark done" }
+      ? { onChange: () => opts.onToggleTask!(item.line, !item.checked, item.box), "aria-label": item.checked ? "Mark not done" : "Mark done" }
       : { readOnly: true, disabled: true }),
   });
   // The label holds the checkbox and the item's first paragraph; nested blocks follow it.

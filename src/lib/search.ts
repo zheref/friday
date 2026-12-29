@@ -17,9 +17,30 @@ function foldChar(c: string): string {
 
 /** Fold a string for matching. Same length as the input, so match indices map back onto it. */
 export function fold(s: string): string {
+  // Fast path: ASCII folds to plain lowercase (also length-preserving).
+  if (/^[\x00-\x7f]*$/.test(s)) return s.toLowerCase();
   let out = "";
-  for (let i = 0; i < s.length; i++) out += foldChar(s[i]);
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    out += c.charCodeAt(0) < 128 ? c.toLowerCase() : foldChar(c);
+  }
   return out;
+}
+
+// Folded long texts (document bodies), so each keystroke doesn't re-fold every document. Keyed by
+// the text itself: rebuilt document objects (after any edit) still hit the cache. Bounded.
+const foldCache = new Map<string, string>();
+const FOLD_CACHE_MAX = 4_000;
+
+function foldCached(s: string): string {
+  if (s.length < 256) return fold(s);
+  let f = foldCache.get(s);
+  if (f === undefined) {
+    if (foldCache.size >= FOLD_CACHE_MAX) foldCache.clear();
+    f = fold(s);
+    foldCache.set(s, f);
+  }
+  return f;
 }
 
 const isWordChar = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
@@ -188,9 +209,14 @@ export interface SearchOptions {
 const TYPE_WEIGHT: Record<SearchType, number> = { project: 30, task: 20, note: 10, decision: 10, link: 0 };
 
 export function searchDocs(docs: SearchDoc[], query: string, opts: SearchOptions = {}): SearchHit[] {
+  const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
+  return rankDocs(docs, query, opts).slice(0, limit);
+}
+
+/** Every match, ranked (searchDocs without the limit). */
+export function rankDocs(docs: SearchDoc[], query: string, opts: Omit<SearchOptions, "limit"> = {}): SearchHit[] {
   const tokens = tokenize(query);
   if (!tokens.length) return [];
-  const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
   const hits: SearchHit[] = [];
   for (const doc of docs) {
     if (opts.types && !opts.types.includes(doc.type)) continue;
@@ -208,7 +234,7 @@ export function searchDocs(docs: SearchDoc[], query: string, opts: SearchOptions
         m.indices.forEach((i) => titleIdx.add(i));
         continue;
       }
-      fb ??= fold(doc.body);
+      fb ??= foldCached(doc.body);
       const at = fb.indexOf(tok);
       if (at === -1) {
         ok = false;
@@ -223,7 +249,19 @@ export function searchDocs(docs: SearchDoc[], query: string, opts: SearchOptions
     hits.push({ doc, score, titleIndices: [...titleIdx].sort((a, b) => a - b), snippet, snippetIndices: indices });
   }
   hits.sort((a, b) => b.score - a.score || a.doc.title.localeCompare(b.doc.title));
-  return hits.slice(0, limit);
+  return hits;
+}
+
+/**
+ * The Search view's results from ONE ranking pass: the hits to list (of the selected types, at
+ * most `limit`) and the per-type counts for the type chips (over every type).
+ */
+export function searchViewResults(docs: SearchDoc[], query: string, types: readonly SearchType[], limit = 200): { hits: SearchHit[]; counts: Partial<Record<SearchType, number>> } {
+  const all = rankDocs(docs, query);
+  const counts: Partial<Record<SearchType, number>> = {};
+  for (const h of all) counts[h.doc.type] = (counts[h.doc.type] ?? 0) + 1;
+  const hits = (types.length ? all.filter((h) => types.includes(h.doc.type)) : all).slice(0, limit);
+  return { hits, counts };
 }
 
 /** A single-line excerpt around `at` (a folded-body index), with every token occurrence highlighted. */

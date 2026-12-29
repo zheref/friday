@@ -13,6 +13,7 @@ import {
   type ProjectContext,
 } from "@/lib/storage/types";
 
+import { Generation } from "@/lib/client-store";
 import { type Draft, draftChanges, draftReducer, newer, openDraft } from "@/lib/draft";
 import { type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
 
@@ -39,14 +40,18 @@ function useRecordEditor<R extends { id: string; updatedAt: string }, F extends 
   const [draft, dispatch] = useReducer(draftReducer<F>, empty, openDraft);
   const toFormRef = useRef(toForm);
   toFormRef.current = toForm;
+  // Each opening (and closing) is a new editor session; async completions carry theirs.
+  const sessions = useRef(new Generation()).current;
+  const [session, setSession] = useState(0);
 
   const start = useCallback(
     (r: R | "new") => {
       const record = r === "new" ? null : newer(r, list.find((x) => x.id === r.id));
+      setSession(sessions.next());
       setOpen({ record });
       dispatch({ t: "open", base: record ? toFormRef.current(record) : empty });
     },
-    [list, empty],
+    [list, empty, sessions],
   );
   useEffect(() => {
     const cur = open?.record;
@@ -63,7 +68,14 @@ function useRecordEditor<R extends { id: string; updatedAt: string }, F extends 
     draft,
     form: draft.value,
     start,
-    close: () => setOpen(null),
+    session,
+    close: () => (sessions.next(), setOpen(null)),
+    /** Close only if session `s` is still the open editor (not one opened since). */
+    closeIf: (s: number) => {
+      if (!sessions.isCurrent(s)) return;
+      sessions.next();
+      setOpen(null);
+    },
     edit: (patch: Partial<F>) => dispatch({ t: "edit", patch }),
   };
 }
@@ -87,13 +99,14 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps 
 
   async function save() {
     if (!title.trim()) return toast("Title required", "error");
+    const s = ed.session;
     try {
       if (!open?.record) await api.createNote({ projectId: ctx.project.id, title, body });
       else {
         const patch = changes(ed.draft);
         if (Object.keys(patch).length) await api.updateNote(open.record.id, patch);
       }
-      ed.close();
+      ed.closeIf(s); // never the editor opened since (e.g. note B via the palette)
       refresh();
     } catch (e) {
       toast((e as Error).message, "error");
@@ -102,8 +115,9 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps 
 
   async function remove(n: Note) {
     if (!window.confirm(`Delete note “${n.title}”?`)) return;
+    const s = ed.session;
     await api.deleteNote(n.id);
-    ed.close();
+    ed.closeIf(s);
     refresh();
   }
 
@@ -174,13 +188,14 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionPr
 
   async function save() {
     if (!form.title.trim()) return toast("Title required", "error");
+    const s = ed.session;
     try {
       if (!open?.record) await api.createDecision({ projectId: ctx.project.id, ...form });
       else {
         const patch = changes(ed.draft);
         if (Object.keys(patch).length) await api.updateDecision(open.record.id, patch);
       }
-      ed.close();
+      ed.closeIf(s);
       refresh();
     } catch (e) {
       toast((e as Error).message, "error");
@@ -213,8 +228,9 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionPr
               className="btn-ghost ml-auto text-danger/80"
               onClick={async () => {
                 if (!window.confirm("Delete this decision?")) return;
+                const s = ed.session;
                 await api.deleteDecision(open.record!.id);
-                ed.close();
+                ed.closeIf(s);
                 refresh();
               }}
             >

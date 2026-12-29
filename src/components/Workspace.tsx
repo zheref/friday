@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import { ownerLabel } from "@/lib/assignments";
+import { assignmentsDisplay, ownerLabel } from "@/lib/assignments";
 import { type BoardColumn, KeyedSerialQueue, type TaskPatch } from "@/lib/board";
 import { announceLocked, api, clearLocalApiCaches, copyText, onLockedElsewhere } from "@/lib/client";
 import {
@@ -11,7 +11,8 @@ import {
   type IndexPart,
   type IndexState,
   contextFailure,
-  NavGeneration,
+  Generation,
+  isNavigation,
   OverviewSaves,
   ProjectLoads,
   projectTaskList,
@@ -78,12 +79,13 @@ function WorkspaceInner() {
   const fKey = filterKey(params);
   const filters = useMemo(() => filtersFromParams(new URLSearchParams(fKey)), [fKey]);
 
-  // Bumped by every navigation: async lookups started earlier (search jumps) then stand down.
-  const navGen = useRef(new NavGeneration()).current;
+  // Bumped by every navigation (not a query-only sync): async lookups started earlier (search
+  // jumps) then stand down.
+  const navGen = useRef(new Generation()).current;
   /** Merge `patch` into the current URL (null removes a key). Replace, not push: no history spam. */
   const nav = useCallback(
     (patch: Record<string, string | null>) => {
-      navGen.next();
+      if (isNavigation(patch)) navGen.next();
       const next = new URLSearchParams(window.location.search);
       for (const [k, v] of Object.entries(patch)) (v === null || v === "" ? next.delete(k) : next.set(k, v));
       const qs = next.toString();
@@ -724,7 +726,7 @@ function WorkspaceInner() {
                     <FilterBar {...filterProps} assignees={false} summary={summary(crossTasks({ ...filters, who: "all" }).length, allTasks.length)} />
                     <AssignmentsView
                       tasks={crossTasks(withFinished({ ...filters, who: "all" }))}
-                      expandDone={filters.done || filters.status.some(isFinished)}
+                      {...assignmentsDisplay(filters)}
                       allTasks={allTasks}
                       projects={projects ?? []}
                       owner={owner}

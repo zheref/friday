@@ -26,6 +26,11 @@ export interface ListItem {
   checked: boolean | null;
   /** 0-based source line of the item's marker (for toggling a checkbox). */
   line: number;
+  /**
+   * Which checkbox on that source line this is (0 = the first), for task items. Several can
+   * share a line: "- [ ] a - [ ] b" is an item whose content is a nested task item.
+   */
+  box: number;
   c: Block[];
 }
 
@@ -101,6 +106,7 @@ function pushText(out: Inline[], v: string) {
 }
 
 const isAlnum = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+const isBlankChar = (c: string | undefined) => c === " " || c === "\t";
 const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c);
 
 /** Find the closing `delim` for an opener at `from`, within the scan window, with flanking rules. */
@@ -357,11 +363,58 @@ function matchFence(s: string): { indent: number; marks: string; lang: string } 
   while (e < s.length && !/\s/.test(s[e])) e++;
   return { indent: i, marks: s.slice(i, j), lang: s.slice(k, e) };
 }
-const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+/**
+ * An ATX heading: up to 3 spaces, 1–6 "#", then the end or whitespace and the text; trailing
+ * whitespace and a closing "#" run (preceded by whitespace) are dropped. A plain scan: the old
+ * regex's lazy text group backtracked against the trailing whitespace — quadratic in a run of
+ * internal spaces.
+ */
+export function matchHeading(s: string): { level: number; text: string } | null {
+  let i = 0;
+  while (i < 3 && s[i] === " ") i++;
+  let j = i;
+  while (s[j] === "#") j++;
+  const level = j - i;
+  if (level < 1 || level > 6 || (j < s.length && !isBlankChar(s[j]))) return null;
+  let e = s.length;
+  while (e > j && isBlankChar(s[e - 1])) e--;
+  let b = j;
+  while (b < e && isBlankChar(s[b])) b++;
+  // A closing "#" run goes only when whitespace separates it from text before it ("# a ##").
+  let k = e;
+  while (k > b && s[k - 1] === "#") k--;
+  if (k < e && k > b && isBlankChar(s[k - 1])) {
+    e = k;
+    while (e > b && isBlankChar(s[e - 1])) e--;
+  }
+  return { level, text: s.slice(b, e) };
+}
 const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const QUOTE = /^ {0,3}> ?/;
 const LIST_ITEM = /^( {0,32})([-*+]|\d{1,9}[.)])([ \t]+|$)(.*)$/;
-const TABLE_SEP = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const SEP_CELL = /^:?-+:?$/;
+const trimBlank = (v: string) => {
+  let a = 0;
+  let b = v.length;
+  while (a < b && isBlankChar(v[a])) a++;
+  while (b > a && isBlankChar(v[b - 1])) b--;
+  return v.slice(a, b);
+};
+
+/**
+ * A table delimiter row ("| :-- | --: |"): up to 3 spaces, an optional leading and trailing
+ * pipe, and cells of :?-+:? (padding allowed). Split-and-check instead of one regex: the old
+ * pattern's cell padding and trailing padding overlapped — quadratic in a run of spaces.
+ */
+export function isTableSep(s: string): boolean {
+  let i = 0;
+  while (i < 3 && s[i] === " ") i++;
+  if (s[i] === "|") i++;
+  let rest = trimBlank(s.slice(i));
+  if (rest.endsWith("|")) rest = rest.slice(0, -1);
+  if (!rest) return false;
+  return rest.split("|").every((c) => SEP_CELL.test(trimBlank(c)));
+}
 
 const isBlank = (s: string) => !s.trim();
 const indentOf = (s: string) => s.length - s.trimStart().length;
@@ -388,13 +441,13 @@ function splitRow(row: string): string[] {
 function isTableStart(lines: Line[], i: number): boolean {
   const head = lines[i]?.s;
   const sep = lines[i + 1]?.s;
-  if (!head || !sep || !head.includes("|") || !TABLE_SEP.test(sep) || !sep.includes("-")) return false;
+  if (!head || !sep || !head.includes("|") || !isTableSep(sep) || !sep.includes("-")) return false;
   return splitRow(head).length === splitRow(sep).length;
 }
 
 function startsBlock(lines: Line[], i: number): boolean {
   const s = lines[i].s;
-  return matchFence(s) !== null || HEADING.test(s) || HR.test(s) || QUOTE.test(s) || LIST_ITEM.test(s) || isTableStart(lines, i);
+  return matchFence(s) !== null || matchHeading(s) !== null || HR.test(s) || QUOTE.test(s) || LIST_ITEM.test(s) || isTableStart(lines, i);
 }
 
 /**
@@ -403,6 +456,8 @@ function startsBlock(lines: Line[], i: number): boolean {
  * Reset by parseMarkdown (parsing is synchronous, so one module-level budget is safe).
  */
 const budget = { cells: MAX_TABLE_CELLS, blocks: MAX_BLOCKS, inlines: MAX_INLINES };
+/** Task checkboxes seen so far per source line (reset per document, like the budget). */
+const boxesOnLine = new Map<number, number>();
 
 function parseBlocks(lines: Line[], depth: number): Block[] {
   const out: Block[] = [];
@@ -439,9 +494,9 @@ function parseBlocks(lines: Line[], depth: number): Block[] {
       continue;
     }
 
-    const heading = HEADING.exec(s);
+    const heading = matchHeading(s);
     if (heading) {
-      out.push({ t: "heading", level: heading[1].length as 1 | 2 | 3 | 4 | 5 | 6, c: parseInline(heading[2] ?? "") });
+      out.push({ t: "heading", level: heading.level as 1 | 2 | 3 | 4 | 5 | 6, c: parseInline(heading.text) });
       i++;
       continue;
     }
@@ -509,9 +564,9 @@ function parseList(lines: Line[], start: number, depth: number): { block: Block;
   const items: ListItem[] = [];
   let i = start;
   let contentIndent = 0;
-  let cur: { lines: Line[]; line: number; checked: boolean | null } | null = null;
+  let cur: { lines: Line[]; line: number; checked: boolean | null; box: number } | null = null;
   const finish = () => {
-    if (cur) items.push({ checked: cur.checked, line: cur.line, c: parseBlocks(cur.lines, depth + 1) });
+    if (cur) items.push({ checked: cur.checked, line: cur.line, box: cur.box, c: parseBlocks(cur.lines, depth + 1) });
     cur = null;
   };
 
@@ -533,7 +588,14 @@ function parseList(lines: Line[], start: number, depth: number): { block: Block;
         checked = task[1] !== " ";
         text = text.slice(task[0].length);
       }
-      cur = { lines: [{ s: text, n: line.n }], line: line.n, checked };
+      // Checkboxes are numbered per source line in document order: an outer item is created
+      // before its content (and any nested item on the same line) is parsed.
+      let box = -1;
+      if (checked !== null) {
+        box = boxesOnLine.get(line.n) ?? 0;
+        boxesOnLine.set(line.n, box + 1);
+      }
+      cur = { lines: [{ s: text, n: line.n }], line: line.n, checked, box };
       i++;
       continue;
     }
@@ -574,7 +636,9 @@ function parseList(lines: Line[], start: number, depth: number): { block: Block;
 
 /** Parse Markdown into blocks. Never throws; input beyond MAX_SOURCE is ignored. */
 export function parseMarkdown(src: string): Block[] {
+  // CRLF, CR and LF each end one line — the same rule setTaskChecked uses to find a line.
   const text = src.slice(0, MAX_SOURCE).replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+  boxesOnLine.clear();
   budget.cells = MAX_TABLE_CELLS;
   budget.blocks = MAX_BLOCKS;
   budget.inlines = MAX_INLINES;
@@ -586,17 +650,51 @@ export function parseMarkdown(src: string): Block[] {
 
 // ---- editing helpers -----------------------------------------------------------------------
 
-const TASK_LINE = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\[([ xX])\]/;
+/**
+ * Where each task checkbox on one source line starts (the index of its "["), in order. Walks the
+ * line's leading structure the way the parser nests it: quote markers, list markers (each
+ * followed by whitespace or the end), and after a list marker an optional "[ ]"/"[x]" box
+ * (followed by whitespace or the end), which may itself be followed by another list marker.
+ */
+export function checkboxColumns(line: string): number[] {
+  const out: number[] = [];
+  let i = 0;
+  for (;;) {
+    while (isBlankChar(line[i])) i++;
+    if (line[i] === ">") {
+      i++;
+      continue;
+    }
+    // A list marker: -, *, + or 1–9 digits followed by . or )
+    let j = i;
+    if (line[j] === "-" || line[j] === "*" || line[j] === "+") j++;
+    else {
+      while (j - i < 9 && line[j] >= "0" && line[j] <= "9") j++;
+      if (j === i || (line[j] !== "." && line[j] !== ")")) return out;
+      j++;
+    }
+    if (j < line.length && !isBlankChar(line[j])) return out;
+    while (isBlankChar(line[j])) j++;
+    i = j;
+    const isBox = line[i] === "[" && (line[i + 1] === " " || line[i + 1] === "x" || line[i + 1] === "X") && line[i + 2] === "]";
+    if (isBox && (i + 3 >= line.length || isBlankChar(line[i + 3]))) {
+      out.push(i);
+      i += 3;
+    }
+  }
+}
 
 /**
- * Set the checkbox on source line `line` (0-based) to `checked`. Returns the source unchanged
- * if that line isn't a task item. Line endings are preserved.
+ * Set checkbox number `box` (default the first) on source line `line` (0-based) to `checked`.
+ * Lines are split exactly as the parser splits them (CRLF, CR or LF each end a line) and every
+ * line ending is preserved. Returns the source unchanged if there is no such checkbox.
  */
-export function setTaskChecked(src: string, line: number, checked: boolean): string {
-  const parts = src.split("\n");
-  if (line < 0 || line >= parts.length) return src;
-  const m = TASK_LINE.exec(parts[line]);
-  if (!m) return src;
-  parts[line] = parts[line].replace(TASK_LINE, `$1[${checked ? "x" : " "}]`);
-  return parts.join("\n");
+export function setTaskChecked(src: string, line: number, checked: boolean, box = 0): string {
+  const parts = src.split(/(\r\n|\r|\n)/); // lines at even indexes, their endings between
+  const k = line * 2;
+  if (line < 0 || k >= parts.length) return src;
+  const at = checkboxColumns(parts[k])[box];
+  if (at === undefined) return src;
+  parts[k] = `${parts[k].slice(0, at + 1)}${checked ? "x" : " "}${parts[k].slice(at + 2)}`;
+  return parts.join("");
 }

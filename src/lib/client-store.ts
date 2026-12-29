@@ -213,9 +213,11 @@ export class OverviewSaves extends Emitter {
         const saved = await this.save(id, v);
         if (!s.server || saved.updatedAt > s.server.updatedAt) s.server = { value: saved.description, updatedAt: saved.updatedAt };
       } catch (err) {
-        // Show the server's text again, but keep the user's newest text (s.local already holds
-        // anything queued) so it can be retried or restored.
-        s.failed = s.local;
+        // Show the server's text again, but keep the user's text (s.local already holds
+        // anything queued) so it can be retried or restored. An existing failed draft is never
+        // replaced: a later failed tick was built on the server's (older) text, and would
+        // overwrite the user's unsaved writing with it. Only retry/discard clear it.
+        s.failed ??= s.local;
         s.queued = null;
         s.local = null;
         s.inflight = false;
@@ -259,14 +261,17 @@ export class ProjectLoads {
  */
 export const contextFailure = (err: unknown): "gone" | "transient" => ((err as { status?: number } | null)?.status === 404 ? "gone" : "transient");
 
-// ---- navigation generations ------------------------------------------------------------------
+// ---- generations ---------------------------------------------------------------------------------
 
 /**
- * Every navigation starts a new generation. An async lookup started for one navigation (a search
- * jump fetching its note first) acts only if no navigation has happened since — a late answer
- * can't drag the user back from wherever they went in the meantime.
+ * A counter of "the current one". Each start (a navigation, an editor opening a record) takes a
+ * new generation; an async result started under an older one stands down. Used for:
+ *  - navigations: a search jump's lookup acts only if no navigation happened since, so a late
+ *    answer can't drag the user back from wherever they went;
+ *  - editor sessions: a save or delete completing for note A must not close the editor that
+ *    meanwhile opened note B.
  */
-export class NavGeneration {
+export class Generation {
   private n = 0;
   next(): number {
     return ++this.n;
@@ -274,6 +279,18 @@ export class NavGeneration {
   isCurrent(g: number): boolean {
     return g === this.n;
   }
+}
+
+/** URL keys that only mirror typing (the Search view's debounced query): not a navigation. */
+const QUERY_SYNC_KEYS = new Set(["s", "types"]);
+
+/**
+ * Does this URL update move the user somewhere (project, task, view, mode…)? A query-only sync
+ * — the Search box's 150 ms debounce writing ?s= — is not, so it must not cancel a search jump
+ * whose lookup is still pending.
+ */
+export function isNavigation(patch: Record<string, string | null>): boolean {
+  return Object.keys(patch).some((k) => !QUERY_SYNC_KEYS.has(k));
 }
 
 // ---- cross-project index -----------------------------------------------------------------------------

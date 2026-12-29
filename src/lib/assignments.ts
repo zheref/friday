@@ -15,7 +15,10 @@ export interface AssigneeBucket<T> {
 
 export interface AssignmentGroup<T> {
   key: AssignmentGroupKey;
-  /** Open = todo / in progress / blocked; done = done. Cancelled tasks count in neither. */
+  /**
+   * Open = todo / in progress / blocked; done = done. Cancelled tasks count in neither — unless
+   * `includeCancelled` (the user filtered for cancelled), when they are on the done side.
+   */
   openCount: number;
   doneCount: number;
   /** One bucket per assignee name (a single bucket for "self" and "unassigned"). */
@@ -26,7 +29,7 @@ export interface AssignmentGroup<T> {
  * Group tasks by who they're assigned to. A task with several assignees appears under each of
  * them (it IS on each person's plate); within a group it is counted once.
  */
-export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignees">>(tasks: T[]): AssignmentGroup<T>[] {
+export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignees">>(tasks: T[], { includeCancelled = false } = {}): AssignmentGroup<T>[] {
   const groups = ASSIGNMENT_GROUPS.map((key) => ({ key, buckets: new Map<string, AssigneeBucket<T>>(), ids: { open: new Set<string>(), done: new Set<string>() } }));
   const byKey = new Map(groups.map((g) => [g.key, g]));
   const place = (key: AssignmentGroupKey, name: string, t: T) => {
@@ -34,9 +37,10 @@ export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignee
     // "self" is one person however their name was typed ("me", "Sergio"…).
     const bucketName = key === "self" || key === "unassigned" ? "" : name;
     const folded = bucketName.toLowerCase();
+    // Skipped tasks create no bucket (no empty "@name" rows).
+    if (t.status === "cancelled" && !includeCancelled) return;
     let b = g.buckets.get(folded);
     if (!b) g.buckets.set(folded, (b = { name: bucketName, open: [], done: [] }));
-    if (t.status === "cancelled") return;
     const side = isFinished(t.status) ? "done" : "open";
     if (!b[side].includes(t)) b[side].push(t);
     g.ids[side].add(t.id);
@@ -51,6 +55,28 @@ export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignee
     doneCount: g.ids.done.size,
     buckets: [...g.buckets.values()].sort((a, b) => b.open.length - a.open.length || a.name.localeCompare(b.name)),
   }));
+}
+
+/**
+ * How a bucket's finished rows show:
+ *   "folded"  — hidden behind "show N done" (the default);
+ *   "open"    — shown, but the user may fold them ("show done" is on);
+ *   "forced"  — always shown: the user filtered FOR finished tasks, so they are the results.
+ * `toggled` is the user's own choice for this bucket, if any; it can't hide forced rows.
+ */
+export type DoneRows = "folded" | "open" | "forced";
+
+/** The Assignments view's options for a filter: how done rows show, and whether cancelled count. */
+export function assignmentsDisplay(f: { done: boolean; status: readonly Task["status"][] }): { doneRows: DoneRows; includeCancelled: boolean } {
+  return {
+    doneRows: f.status.some(isFinished) ? "forced" : f.done ? "open" : "folded",
+    includeCancelled: f.status.includes("cancelled"),
+  };
+}
+
+export function bucketRows<T>(b: AssigneeBucket<T>, mode: DoneRows, toggled: boolean | undefined): { list: T[]; showingDone: boolean; canToggle: boolean } {
+  const showingDone = mode === "forced" || (toggled ?? mode === "open");
+  return { list: showingDone ? [...b.open, ...b.done] : b.open, showingDone, canToggle: mode !== "forced" && b.done.length > 0 };
 }
 
 // ---- quick reassignment ---------------------------------------------------------------

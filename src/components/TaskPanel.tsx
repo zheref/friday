@@ -15,7 +15,7 @@ import {
 
 import type { TaskPatch } from "@/lib/board";
 import { deadlineDay } from "@/lib/dates";
-import { draftReducer, openDraft } from "@/lib/draft";
+import { draftReducer, openDraft, SaveGate, submittedRevs } from "@/lib/draft";
 import { taskChanges } from "@/lib/workspace-state";
 
 import { MarkdownEditor } from "./Markdown";
@@ -58,16 +58,30 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
   const edits = taskChanges(d);
   const dirty = Object.keys(edits).length > 0;
 
+  // One save at a time (a ref, not state: two quick ⌘S presses land before a re-render). The
+  // next save, after this one settles, sends whatever is still dirty.
+  const gate = useRef(new SaveGate()).current;
+  // False once this panel is gone (closed, or replaced by another task's panel): a late answer
+  // must not close or toast over whatever is open now.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true; // (re-)mounted — StrictMode runs effects twice in development
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
   async function save() {
     if (!draft.title.trim()) return toast("Title can’t be empty", "error");
-    if (!dirty) return;
+    if (!dirty || !gate.tryStart()) return;
     setSaving(true);
     // Same optimistic, per-task serialized path as board moves (the failure toast comes from it).
     // The draft is untouched either way: on success the confirmed copy catches up with it.
     // On success, only the field REVISIONS that were sent become untouched again: a field the
     // user edited while the save was in flight keeps their newer value (and stays dirty).
-    const sent = { ...d.revs };
-    const ok = await onPatch(edits);
+    const sent = submittedRevs(d, edits);
+    const ok = await onPatch(edits).finally(() => gate.end());
+    if (!alive.current) return;
     setSaving(false);
     if (ok) {
       dispatch({ t: "confirm", sent });
@@ -90,8 +104,8 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
     if (!window.confirm(`Delete task “${task.title}”?`)) return;
     await api.deleteTask(task.id);
     toast("Task deleted");
-    onClose();
     onChanged();
+    if (alive.current) onClose(); // only if this panel is still the open one
   }
 
   async function upload(files: FileList | null) {

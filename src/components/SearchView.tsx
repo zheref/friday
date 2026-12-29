@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { type SearchDoc, searchDocs, SEARCH_TYPES, type SearchType } from "@/lib/search";
+import { type SearchDoc, SEARCH_TYPES, type SearchType, searchViewResults } from "@/lib/search";
 
 import { Highlight } from "./CommandPalette";
 import { Empty } from "./ui";
@@ -40,12 +40,11 @@ export function SearchView({ docs, q, types, onChange, onPick }: Props) {
   useEffect(() => input.current?.focus(), []);
 
   // Rank on the live text (instant), not the debounced URL value.
-  const hits = useMemo(() => (docs && text.trim() ? searchDocs(docs, text, { types: types.length ? types : undefined, limit: 200 }) : []), [docs, text, types]);
-  const counts = useMemo(() => {
-    const c: Record<string, number> = {};
-    if (docs && text.trim()) for (const h of searchDocs(docs, text, { limit: 500 })) c[h.doc.type] = (c[h.doc.type] ?? 0) + 1;
-    return c;
-  }, [docs, text]);
+  // One ranking pass per query gives both the list and the type counts.
+  const { hits, counts } = useMemo(
+    () => (docs && text.trim() ? searchViewResults(docs, text, types) : { hits: [], counts: {} as Partial<Record<SearchType, number>> }),
+    [docs, text, types],
+  );
 
   return (
     <div className="space-y-4">

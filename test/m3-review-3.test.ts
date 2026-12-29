@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 
 import {
   contextFailure,
-  NavGeneration,
+  Generation,
   OverviewSaves,
   projectTaskList,
   statusCounts,
@@ -139,14 +139,14 @@ describe("pass 3 · 2: a successful save keeps edits made while it was in flight
 
 describe("pass 3 · 3: a delayed search lookup can't override a newer navigation", () => {
   test("pick a note in A (GET pending) → open a task in B → the note GET resolves: ignored", () => {
-    const nav = new NavGeneration();
+    const nav = new Generation();
     const noteLookup = nav.next(); // the pick
     nav.next(); // nav({ p: B, task: T })
     assert.ok(!nav.isCurrent(noteLookup));
   });
 
   test("with no navigation in between the lookup proceeds; a second pick supersedes the first", () => {
-    const nav = new NavGeneration();
+    const nav = new Generation();
     const first = nav.next();
     assert.ok(nav.isCurrent(first));
     const second = nav.next();

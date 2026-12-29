@@ -55,6 +55,17 @@ export function draftChanges<T extends object>(
 }
 
 /**
+ * The revisions a save actually submits: those of the fields in `changes` only. A touched field
+ * that isn't sent (edited back to the base value) must not be confirmed by this save — it is
+ * still the user's, and a later edit to it must still be saved.
+ */
+export function submittedRevs<T extends object>(d: Draft<T>, changes: Partial<T>): Revs<T> {
+  const out: Revs<T> = {};
+  for (const k of Object.keys(changes) as (keyof T)[]) if (k in d.revs) out[k] = d.revs[k];
+  return out;
+}
+
+/**
  * A save of the revisions in `sent` succeeded (and `rebaseDraft` has applied the saved copy).
  * Fields not edited again since are untouched once more; fields edited while the save was in
  * flight stay touched — their newer value is still the user's.
@@ -88,4 +99,25 @@ export function draftReducer<T extends object>(d: Draft<T>, a: DraftAction<T>): 
 /** The newer of two copies of a record, by version (updatedAt). */
 export function newer<T extends { updatedAt: string }>(a: T, b: T | null | undefined): T {
   return b && b.updatedAt > a.updatedAt ? b : a;
+}
+
+/**
+ * One save at a time for an editor. A second Save (⌘S pressed again) while one is in flight is
+ * refused rather than racing it: each save then confirms exactly the revisions IT submitted,
+ * and whatever is still dirty afterwards is saved by the next one.
+ */
+export class SaveGate {
+  private inFlight = false;
+  get busy(): boolean {
+    return this.inFlight;
+  }
+  /** Start a save; false if one is already running. */
+  tryStart(): boolean {
+    if (this.inFlight) return false;
+    this.inFlight = true;
+    return true;
+  }
+  end() {
+    this.inFlight = false;
+  }
 }

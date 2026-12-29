@@ -2,7 +2,16 @@
 
 import { useMemo, useState } from "react";
 
-import { ASSIGNMENT_GROUPS, type AssignmentGroupKey, assigneesForChoice, assignOptions, currentChoice, groupByAssignee } from "@/lib/assignments";
+import {
+  ASSIGNMENT_GROUPS,
+  type AssignmentGroupKey,
+  assigneesForChoice,
+  assignOptions,
+  bucketRows,
+  currentChoice,
+  type DoneRows,
+  groupByAssignee,
+} from "@/lib/assignments";
 import { DEADLINE_BUCKET_LABEL, DEADLINE_BUCKETS, type DeadlineBucket, deadlineDay, deadlineLabel, groupByDeadline, localYmd } from "@/lib/dates";
 import type { TaskPatch } from "@/lib/board";
 import { isFinished } from "@/lib/filters";
@@ -168,11 +177,22 @@ function Reassign({ task, options, owner, onPatch }: { task: Task; options: Retu
 
 /** `allTasks` feeds the reassign picker, so a filtered view can still reassign to anyone. */
 /**
- * `tasks` must include finished ones (see filters.withFinished) so open/done counts are true;
- * done rows stay folded per assignee unless `expandDone` (the user asked to see done tasks).
+ * `tasks` must include finished ones (see filters.withFinished) so open/done counts are true.
+ * `doneRows` says how finished rows show (assignments.bucketRows); `includeCancelled` when the
+ * user filtered for cancelled tasks (they are the results then, so they must appear).
  */
-export function AssignmentsView({ tasks, allTasks, projects, owner, onPatch, onOpen, expandDone = false }: ViewProps & { allTasks: Task[]; expandDone?: boolean }) {
-  const groups = useMemo(() => groupByAssignee(tasks), [tasks]);
+export function AssignmentsView({
+  tasks,
+  allTasks,
+  projects,
+  owner,
+  onPatch,
+  onOpen,
+  doneRows = "folded",
+  includeCancelled = false,
+}: ViewProps & { allTasks: Task[]; doneRows?: DoneRows; includeCancelled?: boolean }) {
+  const groups = useMemo(() => groupByAssignee(tasks, { includeCancelled }), [tasks, includeCancelled]);
+  const doneWord = includeCancelled ? "finished" : "done";
   const options = useMemo(() => assignOptions(allTasks), [allTasks]);
   const name = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const [showDone, setShowDone] = useState<Record<string, boolean>>({});
@@ -191,22 +211,23 @@ export function AssignmentsView({ tasks, allTasks, projects, owner, onPatch, onO
               count={g.openCount}
               extra={
                 <span className="text-[11px] text-muted">
-                  open · <span className="text-ok/80">{g.doneCount} done</span>
+                  open · <span className="text-ok/80">
+                    {g.doneCount} {doneWord}
+                  </span>
                 </span>
               }
             />
             <div className="space-y-3">
               {g.buckets.map((b) => {
                 const k = `${key}:${b.name}`;
-                const done = showDone[k] ?? expandDone;
-                const list = done ? [...b.open, ...b.done] : b.open;
+                const { list, showingDone: done, canToggle } = bucketRows(b, doneRows, showDone[k]);
                 return (
                   <div key={k}>
                     {(key === "agent" || key === "person") && (
                       <div className="mb-1 flex items-baseline gap-2 px-1 text-[12px]">
                         <span className={key === "agent" ? "text-cyan/90" : "text-ink"}>@{b.name}</span>
                         <span className="font-mono text-[10px] text-muted">
-                          {b.open.length} open · {b.done.length} done
+                          {b.open.length} open · {b.done.length} {doneWord}
                         </span>
                       </div>
                     )}
@@ -221,9 +242,9 @@ export function AssignmentsView({ tasks, allTasks, projects, owner, onPatch, onO
                     ) : (
                       <p className="px-1 text-[12px] text-muted">All done.</p>
                     )}
-                    {b.done.length > 0 && (
+                    {canToggle && (
                       <button className="mt-1 px-1 text-[11px] text-muted hover:text-ink" onClick={() => setShowDone((s) => ({ ...s, [k]: !done }))}>
-                        {done ? "hide done" : `show ${b.done.length} done`}
+                        {done ? `hide ${doneWord}` : `show ${b.done.length} ${doneWord}`}
                       </button>
                     )}
                   </div>

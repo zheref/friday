@@ -9,7 +9,7 @@ import { renderMarkdown } from "@/lib/md-render";
 /** Rendered Markdown. Safe for any input: see md-parse.ts. */
 export function MarkdownView({ source, onToggleTask, className = "" }: { source: string; onToggleTask?: (next: string) => void; className?: string }) {
   const nodes = useMemo(
-    () => renderMarkdown(source, onToggleTask ? { onToggleTask: (line, checked) => onToggleTask(setTaskChecked(source, line, checked)) } : {}),
+    () => renderMarkdown(source, onToggleTask ? { onToggleTask: (line, checked, box) => onToggleTask(setTaskChecked(source, line, checked, box)) } : {}),
     [source, onToggleTask],
   );
   return <div className={`md ${className}`}>{nodes}</div>;
