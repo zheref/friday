@@ -109,33 +109,90 @@ const isAlnum = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
 const isBlankChar = (c: string | undefined) => c === " " || c === "\t";
 const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c);
 
-/** Find the closing `delim` for an opener at `from`, within the scan window, with flanking rules. */
-function findCloser(s: string, delim: string, from: number): number {
-  const limit = Math.min(s.length, from + SCAN_WINDOW);
-  for (let j = s.indexOf(delim, from); j !== -1 && j < limit; j = s.indexOf(delim, j + 1)) {
-    if (j === from) continue; // empty
-    if (isSpace(s[j - 1])) continue; // closer must not follow whitespace
-    if (delim[0] === "_" && isAlnum(s[j + delim.length])) continue; // snake_case_words
-    if (s[j - 1] === "\\") continue;
-    return j;
+/**
+ * Closer searches for one inline run, linear in total. Unmatched openers ("*" × 100k, "[" × 100k,
+ * "``" then text) used to each rescan an overlapping SCAN_WINDOW: O(n × window).
+ *
+ * - Emphasis and code-span closers: whether position j closes `delim` depends only on j's
+ *   neighbours, never on the opener. So after a search from `from` finds nothing below `upTo`,
+ *   a later opener inside that range resumes at `upTo` — each position is examined O(1) times
+ *   per delimiter kind.
+ * - Brackets: a later "[" CAN match inside a range an earlier one failed on, so there's no such
+ *   shortcut. An exact fast path (no "]" in the window: no match) handles runs of "[", and the
+ *   total bracket scanning is budgeted at a few times the run's length; past it, the remaining
+ *   unmatched "[" are text (real links match quickly and barely touch the budget).
+ */
+class InlineScan {
+  private dead = new Map<string, { from: number; upTo: number }>();
+  private nextAt = new Map<string, { q: number; r: number }>();
+  private bracketWork: number;
+  private s: string;
+  constructor(s: string) {
+    this.s = s;
+    this.bracketWork = 4 * s.length + 4 * SCAN_WINDOW;
   }
-  return -1;
-}
 
-/** Index of the "]" matching the "[" at `open`, or -1. */
-function matchBracket(s: string, open: number): number {
-  let depth = 0;
-  const limit = Math.min(s.length, open + SCAN_WINDOW);
-  for (let j = open; j < limit; j++) {
-    const c = s[j];
-    if (c === "\\") j++;
-    else if (c === "`") {
-      const close = s.indexOf("`", j + 1);
-      if (close !== -1 && close < limit) j = close;
-    } else if (c === "[") depth++;
-    else if (c === "]" && --depth === 0) return j;
+  /** s.indexOf(tok, f), memoized for forward-moving queries. */
+  next(tok: string, f: number): number {
+    const m = this.nextAt.get(tok);
+    if (m && m.q <= f && (m.r === -1 || f <= m.r)) return m.r;
+    const r = this.s.indexOf(tok, f);
+    this.nextAt.set(tok, { q: f, r });
+    return r;
   }
-  return -1;
+
+  /**
+   * The first j in [from, limit) that `ok(j)` accepts among occurrences of `tok`, or -1.
+   * `ok` must depend on j only. `key` names the (tok, ok) pair for the dead-range memo.
+   */
+  private closer(key: string, tok: string, from: number, limit: number, ok: (j: number) => boolean): number {
+    const d = this.dead.get(key);
+    let start = from;
+    if (d && d.from <= from && from < d.upTo) start = d.upTo;
+    for (let j = start < limit ? this.next(tok, start) : -1; j !== -1 && j < limit; j = this.next(tok, j + 1)) if (ok(j)) return j;
+    this.dead.set(key, { from, upTo: Math.max(limit, start) });
+    return -1;
+  }
+
+  /** The closing `delim` for an opener whose content starts at `from` (flanking rules). */
+  emphasisCloser(delim: string, from: number): number {
+    const s = this.s;
+    const limit = Math.min(s.length, from + SCAN_WINDOW);
+    // j === from (empty) is the only opener-dependent rule: skip it by starting one later.
+    return this.closer(`e${delim}`, delim, from + 1, limit, (j) => {
+      if (isSpace(s[j - 1])) return false; // closer must not follow whitespace
+      if (delim[0] === "_" && isAlnum(s[j + delim.length])) return false; // snake_case_words
+      return s[j - 1] !== "\\";
+    });
+  }
+
+  /** The closing run of exactly `n` backticks for a code span whose content starts at `from`. */
+  codeCloser(n: number, from: number): number {
+    const s = this.s;
+    const limit = Math.min(s.length, from + SCAN_WINDOW * 5);
+    return this.closer(`c${n}`, "`".repeat(n), from, limit, (j) => s[j + n] !== "`" && s[j - 1] !== "`");
+  }
+
+  /** Index of the "]" matching the "[" at `open`, or -1. */
+  bracket(open: number): number {
+    const s = this.s;
+    const limit = Math.min(s.length, open + SCAN_WINDOW);
+    const firstClose = this.next("]", open);
+    if (firstClose === -1 || firstClose >= limit || this.bracketWork <= 0) return -1;
+    let depth = 0;
+    let j = open;
+    for (; j < limit; j++) {
+      const c = s[j];
+      if (c === "\\") j++;
+      else if (c === "`") {
+        const close = this.next("`", j + 1);
+        if (close !== -1 && close < limit) j = close;
+      } else if (c === "[") depth++;
+      else if (c === "]" && --depth === 0) break;
+    }
+    this.bracketWork -= j - open + 1;
+    return j < limit ? j : -1;
+  }
 }
 
 /** Parse "(url)" or "(url "title")" starting at `open` (the "("). Returns url and end index. */
@@ -244,6 +301,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
   }
   let i = 0;
   let noUrlBefore = 0; // inside a rejected bare-URL run (scanBareUrlRun)
+  const scan = new InlineScan(s);
   let buf = "";
   const flush = () => {
     pushText(out, buf);
@@ -282,14 +340,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
       let n = 1;
       while (s[i + n] === "`") n++;
       const fence = "`".repeat(n);
-      let close = -1;
-      const limit = Math.min(s.length, i + n + SCAN_WINDOW * 5);
-      for (let j = s.indexOf(fence, i + n); j !== -1 && j < limit; j = s.indexOf(fence, j + 1)) {
-        if (s[j + n] !== "`" && s[j - 1] !== "`") {
-          close = j;
-          break;
-        }
-      }
+      const close = scan.codeCloser(n, i + n);
       if (close !== -1) {
         let v = s.slice(i + n, close).replace(/\n/g, " ");
         if (v.length > 1 && v.startsWith(" ") && v.endsWith(" ") && v.trim()) v = v.slice(1, -1);
@@ -318,7 +369,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
     if (c === "[" || (c === "!" && s[i + 1] === "[")) {
       const image = c === "!";
       const open = image ? i + 1 : i;
-      const close = matchBracket(s, open);
+      const close = scan.bracket(open);
       if (close !== -1 && s[close + 1] === "(") {
         const dest = parseLinkDest(s, close + 1);
         if (dest) {
@@ -354,7 +405,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
       const after = s[i + delim.length];
       const opens = !isSpace(after) && !(c === "_" && isAlnum(s[i - 1]));
       if (opens) {
-        const close = findCloser(s, delim, i + delim.length);
+        const close = scan.emphasisCloser(delim, i + delim.length);
         if (close !== -1) {
           flush();
           out.push({ t: c === "~" ? "del" : double ? "strong" : "em", c: parseInline(s.slice(i + delim.length, close), depth + 1) });

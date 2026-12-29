@@ -24,7 +24,7 @@ import {
   TaskStore,
 } from "@/lib/client-store";
 import { deadlineBucket, localYmd } from "@/lib/dates";
-import { activeFilterCount, filterTasks, filtersFromParams, filtersToParams, isFinished, type TaskFilters, withFinished } from "@/lib/filters";
+import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, filtersToParams, isFinished, type TaskFilters } from "@/lib/filters";
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
@@ -593,7 +593,15 @@ function WorkspaceInner() {
   const statusTally = useMemo(() => statusCounts(projectTasks), [projectTasks]);
   const counts = (status: TaskStatus) => statusTally[status];
   const filterProps = { filters, onChange: setFilters, owner, open: filtersOpen, onOpenChange: setFiltersOpen, searchRef: filterRef };
-  const crossTasks = (f: TaskFilters) => filterTasks(allTasks, f, today);
+  // The cross-project views filter once per change (summary and list share the pass).
+  const deadlineTasks = useMemo(
+    () => (view === "deadlines" ? filterTasks(allTasks, { ...filters, due: "all" }, today) : []),
+    [view, allTasks, filters, today],
+  );
+  const assigned = useMemo(
+    () => (view === "assignments" ? filterWithFinished(allTasks, { ...filters, who: "all" }, today) : { all: [], matching: [] }),
+    [view, allTasks, filters, today],
+  );
 
   return (
     <div className="flex h-dvh overflow-hidden">
@@ -729,14 +737,14 @@ function WorkspaceInner() {
                   )
                 ) : view === "deadlines" ? (
                   <>
-                    <FilterBar {...filterProps} deadlines={false} summary={summary(crossTasks({ ...filters, due: "all" }).length, allTasks.length)} />
-                    <DeadlinesView tasks={crossTasks({ ...filters, due: "all" })} projects={projects ?? []} owner={owner} onPatch={patchTask} onOpen={openTask} />
+                    <FilterBar {...filterProps} deadlines={false} summary={summary(deadlineTasks.length, allTasks.length)} />
+                    <DeadlinesView tasks={deadlineTasks} projects={projects ?? []} owner={owner} onPatch={patchTask} onOpen={openTask} />
                   </>
                 ) : (
                   <>
-                    <FilterBar {...filterProps} assignees={false} summary={summary(crossTasks({ ...filters, who: "all" }).length, allTasks.length)} />
+                    <FilterBar {...filterProps} assignees={false} summary={summary(assigned.matching.length, allTasks.length)} />
                     <AssignmentsView
-                      tasks={crossTasks(withFinished({ ...filters, who: "all" }))}
+                      tasks={assigned.all}
                       {...assignmentsDisplay(filters)}
                       allTasks={allTasks}
                       projects={projects ?? []}

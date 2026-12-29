@@ -2,7 +2,7 @@
 // GET /api/v1/tasks. Pure: no DOM, no storage.
 
 import { DUE_FILTERS, type DueFilter, matchesDue } from "./dates";
-import { fold } from "./search";
+import { fold, foldCached, reserveFoldCache } from "./search";
 import { TASK_PRIORITIES, TASK_STATUSES, type Task, type TaskPriority, type TaskStatus } from "./storage/types";
 
 /** "self" is the workspace owner (labelled with ownerLabel() in the UI). */
@@ -39,22 +39,48 @@ export function matchesWho(task: Pick<Task, "assignees">, who: WhoFilter): boole
   return task.assignees.some((a) => a.kind === who);
 }
 
-export function matchesText(task: Pick<Task, "title" | "body" | "assignees">, q: string): boolean {
-  const words = fold(q).split(/\s+/).filter(Boolean);
+const queryWords = (q: string) => fold(q).split(/\s+/).filter(Boolean);
+
+/**
+ * Every query word appears in the title, the body or an assignee ("@name kind"). Each part is
+ * folded on its own (a word has no whitespace, so it can't span parts) and the body's fold is
+ * cached by its text (search.ts's foldCached): a keystroke re-folds only what changed, not
+ * every task body — 500 × 8 KB of CJK text was ~690 ms per query.
+ */
+function matchesWords(task: Pick<Task, "title" | "body" | "assignees">, words: string[]): boolean {
   if (!words.length) return true;
-  const hay = fold([task.title, task.body, ...task.assignees.map((a) => `@${a.name} ${a.kind}`)].join("\n"));
-  return words.every((w) => hay.includes(w));
+  const title = fold(task.title);
+  const body = foldCached(task.body);
+  let who: string | null = null;
+  return words.every((w) => title.includes(w) || body.includes(w) || (who ??= fold(task.assignees.map((a) => `@${a.name} ${a.kind}`).join("\n"))).includes(w));
+}
+
+export function matchesText(task: Pick<Task, "title" | "body" | "assignees">, q: string): boolean {
+  return matchesWords(task, queryWords(q));
 }
 
 export function filterTasks<T extends Task>(tasks: T[], f: TaskFilters, today: string): T[] {
+  const words = queryWords(f.q);
+  if (words.length) reserveFoldCache("filters", tasks.length);
   return tasks.filter(
     (t) =>
       (f.status.length ? f.status.includes(t.status) : f.done || !isFinished(t.status)) &&
       (!f.priority.length || f.priority.includes(t.priority)) &&
       matchesWho(t, f.who) &&
       matchesDue(t.deadline, f.due, today) &&
-      matchesText(t, f.q),
+      matchesWords(t, words),
   );
+}
+
+/**
+ * One filtering pass for a view that also shows finished tasks (Assignments): `all` is
+ * filterTasks(withFinished(f)) — what the view lists — and `matching` the subset filterTasks(f)
+ * would give — what the summary counts. (Filtering twice per render folded every body twice.)
+ */
+export function filterWithFinished<T extends Task>(tasks: T[], f: TaskFilters, today: string): { all: T[]; matching: T[] } {
+  const all = filterTasks(tasks, withFinished(f), today);
+  const matching = f.status.length || f.done ? all : all.filter((t) => !isFinished(t.status));
+  return { all, matching };
 }
 
 /** How many filters differ from the defaults (for the "Filters · 2" badge). */

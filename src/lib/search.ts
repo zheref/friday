@@ -36,10 +36,21 @@ export function fold(s: string): string {
 const foldCache = new Map<string, string>();
 const FOLD_CACHE_MIN = 4_000;
 let foldCacheMax = FOLD_CACHE_MIN;
+// Each user of the cache (search ranking, task filtering) reserves room for its own set, so
+// one never evicts the other's working set when they alternate on a keystroke.
+const foldReservations = new Map<string, number>();
+
+/** Make room for `n` long texts folded by `user` (twice that: edits' stale texts age out). */
+export function reserveFoldCache(user: string, n: number) {
+  foldReservations.set(user, n);
+  let total = 0;
+  for (const v of foldReservations.values()) total += v;
+  foldCacheMax = Math.max(FOLD_CACHE_MIN, 2 * total);
+}
 /** Folds computed (cache misses) since start: lets tests prove warm searches re-fold nothing. */
 export const foldStats = { misses: 0 };
 
-function foldCached(s: string): string {
+export function foldCached(s: string): string {
   if (s.length < 256) return fold(s);
   let f = foldCache.get(s);
   if (f !== undefined) {
@@ -228,7 +239,7 @@ export function searchDocs(docs: SearchDoc[], query: string, opts: SearchOptions
 export function rankDocs(docs: SearchDoc[], query: string, opts: Omit<SearchOptions, "limit"> = {}): SearchHit[] {
   const tokens = tokenize(query);
   if (!tokens.length) return [];
-  foldCacheMax = Math.max(FOLD_CACHE_MIN, 2 * docs.length);
+  reserveFoldCache("search", docs.length);
   const hits: SearchHit[] = [];
   for (const doc of docs) {
     if (opts.types && !opts.types.includes(doc.type)) continue;
