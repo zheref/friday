@@ -171,3 +171,6 @@ export function pasteTarget<T extends { priority: number }>(targets: readonly T[
   for (const t of targets) if (!best || t.priority >= best.priority) best = t;
   return best;
 }
+
+/** Any modal overlay open (palette, bundle picker, help, lightbox)? Pastes then aren't uploads. */
+export const modalOpen = (doc: Pick<ParentNode, "querySelector">) => doc.querySelector('[aria-modal="true"]') !== null;

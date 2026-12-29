@@ -37,3 +37,13 @@ Non-blocking findings from the first Codex review of the M4 attachments & bundle
 - [ ] **[P3]** `src/lib/markdown.ts:133-141` — Avoid `String.replace` replacement-pattern interpretation (`$$`, `$'`) when inserting project names into standalone Markdown copies.
 - [ ] **[P3]** `src/app/api/v1/export/route.ts:30-34` — Don't reject bundles on whitespace the early size estimate counts but the output discards.
 - [ ] **[P3]** `scripts/smoke.mjs:448-452` — Scope external (`FRIDAY_URL`) smoke exports to the test fixture ids rather than the whole workspace.
+
+## M4 Polish Backlog (Codex Pass 2)
+
+Non-blocking findings from the second Codex review of M4 (line numbers as of `9e14ab7`); its two P1s were fixed on the branch.
+
+- [ ] **[P2]** `src/lib/client.ts:158-159` — Bind bundle picker selections to the workspace generation, and check `x-friday-epoch` on `exportBundle()` responses.
+- [ ] **[P2]** `src/components/Attachments.tsx:393-399` — Disclose MarkdownView's 200k-character `MAX_SOURCE` truncation limit in the attachment preview notice.
+- [ ] **[P2]** `src/components/TaskPanel.tsx:57-60` — Show an explicit error and a Retry state when the task attachment fetch fails, instead of treating it as empty.
+- [ ] **[P2]** `src/components/Attachments.tsx:255-258` — Track the lightbox selection by attachment id instead of array index, so a refresh doesn't shift the image being viewed.
+- [ ] **[P3]** `test/m4-attachments.test.ts:241-244` — Unset/restore `FRIDAY_MAX_UPLOAD_MB` in the default upload-limit test, so it doesn't depend on the local environment.

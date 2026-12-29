@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { api, ApiError, type TextPreview, type UploadLimits, uploadWithProgress, workspaceEpoch } from "@/lib/client";
-import { DEFAULT_MAX_UPLOAD_MB, humanSize, isJsonFile, isMarkdownFile, pastedFileName, pasteTarget, previewKind, uploadProblem } from "@/lib/files";
+import { DEFAULT_MAX_UPLOAD_MB, humanSize, isJsonFile, isMarkdownFile, modalOpen, pastedFileName, pasteTarget, previewKind, uploadProblem } from "@/lib/files";
 import type { Attachment } from "@/lib/storage/types";
 
 import { MarkdownView } from "./Markdown";
@@ -68,6 +68,12 @@ export function useUploader(target: { projectId: string; taskId?: string }, onUp
   const add = useCallback(
     (files: File[]) => {
       if (!files.length) return;
+      // A restored workspace is still loading: refuse now (mirrors Workspace.patchTask) — the
+      // generation captured below would otherwise be the new one, and the files would be sent.
+      if (workspaceEpoch.stale) {
+        toast("The workspace was just restored from a backup — wait for it to load, then try again", "error");
+        return;
+      }
       const { target: to, limits: lim } = latest.current;
       const max = lim?.maxBytes ?? DEFAULT_MAX_UPLOAD_MB * 1024 * 1024;
       const now = new Date();
@@ -107,7 +113,7 @@ export function useUploader(target: { projectId: string; taskId?: string }, onUp
       chain.current = chain.current.then(() => {
         if (ok) {
           toast(`Uploaded ${ok} file${ok === 1 ? "" : "s"}${failed ? ` · ${failed} failed` : ""}`, failed ? "error" : undefined);
-          latest.current.onUploaded();
+          if (workspaceEpoch.stillCurrent(gen)) latest.current.onUploaded(); // an old batch never supersedes restore recovery
         } else if (failed) toast(`${failed === 1 ? "The file wasn't" : `${failed} files weren't`} uploaded`, "error");
       });
     },
@@ -211,6 +217,8 @@ function onDocumentPaste(e: ClipboardEvent) {
   const top = pasteTarget(pasteTargets);
   const files = Array.from(e.clipboardData?.files ?? []);
   if (!top || !files.length) return;
+  // A dialog covers the uploader: never upload, unseen, to the task or project behind it.
+  if (modalOpen(document)) return;
   // Copying from a spreadsheet puts text AND a picture of it on the clipboard: into a text
   // field, that paste is text, not an upload.
   if (isEditable(e.target) && Array.from(e.clipboardData?.types ?? []).includes("text/plain")) return;

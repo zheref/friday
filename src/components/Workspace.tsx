@@ -1376,7 +1376,7 @@ function HelpOverlay({ onClose }: { onClose: () => void }) {
   ];
   return (
     <div className="fixed inset-0 z-40 grid place-items-center bg-obsidian/70 backdrop-blur-sm" onClick={onClose}>
-      <div className="w-96 rounded-xl border border-line bg-surface p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" className="w-96 rounded-xl border border-line bg-surface p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <h2 className="label mb-3">Keyboard</h2>
         <dl className="space-y-2 text-sm">
           {rows.map(([k, v]) => (
