@@ -109,7 +109,7 @@ describe("migration v6", () => {
   test("maps every old status and keeps every related row and timestamp", async () => {
     const { p, byOld } = await v5();
     const s = t.reopen();
-    assert.equal((await s.health()).schemaVersion, 7);
+    assert.equal((await s.health()).schemaVersion, 8);
     const tasks = await s.listTasks({ projectId: p.id });
     assert.equal(tasks.length, 7);
     for (const [name, before] of Object.entries(byOld)) {

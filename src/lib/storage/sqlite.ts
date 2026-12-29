@@ -12,7 +12,8 @@ import { assertAllowedByDenylist, denylistTest, eventPrivacy, holdsProtectedName
 import { describeTaskChanges, formerStatusNote, prEvent, sessionEvent, ticketEvent } from "../history";
 import { isSafeFilename, toSafeFilename } from "../limits";
 import { SYMMETRIC_LINK_KINDS } from "../links";
-import { DEFAULT_TIMEZONE, isScheduledOn, mergeSchedule, scheduleProblem } from "../recurring";
+import { spellOutHost } from "../external-url";
+import { DEFAULT_TIMEZONE, isScheduledOn, mergeSchedule, restartsSchedule, scheduleProblem } from "../recurring";
 import { DEFAULT_TASK_STATUS, parseTaskStatus, TASK_LIST_ORDER, TASK_STATUSES } from "../task-status.mjs";
 import {
   type Assignee,
@@ -280,6 +281,13 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
         acted_at TEXT NOT NULL,
         UNIQUE (recurring_item_id, period_key)
       );`);
+  },
+  // v8 — when a recurring schedule started running, and ticket links with their host spelled out.
+  (db) => {
+    const have = (db.prepare("PRAGMA table_info(recurring_items)").all() as { name: string }[]).some((c) => c.name === "scheduled_since");
+    if (!have) db.exec("ALTER TABLE recurring_items ADD COLUMN scheduled_since TEXT; UPDATE recurring_items SET scheduled_since = created_at;");
+    const relative = db.prepare("SELECT id, url FROM task_tickets WHERE url IS NOT NULL AND url NOT LIKE 'http://%' AND url NOT LIKE 'https://%'").all() as { id: string; url: string }[];
+    for (const { id, url } of relative) db.prepare("UPDATE task_tickets SET url = $url WHERE id = $id").run({ id, url: spellOutHost(url) });
   },
 ];
 
@@ -953,6 +961,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       timeOfDay: r.time_of_day == null ? null : String(r.time_of_day),
       timezone: String(r.timezone),
       active: Number(r.active) === 1,
+      scheduledSince: String(r.scheduled_since ?? r.created_at),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -974,13 +983,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const problem = scheduleProblem(i);
     if (problem) throw new StorageError(problem, "invalid");
     this.run(
-      `INSERT INTO recurring_items (id, project_id, title, notes, cadence, weekdays, month_day, time_of_day, timezone, active, created_at, updated_at)
-       VALUES ($id, $p, $title, $notes, $cadence, $weekdays, $monthDay, $timeOfDay, $timezone, $active, $c, $u)
+      `INSERT INTO recurring_items (id, project_id, title, notes, cadence, weekdays, month_day, time_of_day, timezone, active, scheduled_since, created_at, updated_at)
+       VALUES ($id, $p, $title, $notes, $cadence, $weekdays, $monthDay, $timeOfDay, $timezone, $active, $since, $c, $u)
        ON CONFLICT (id) DO UPDATE SET title=$title, notes=$notes, cadence=$cadence, weekdays=$weekdays, month_day=$monthDay,
-         time_of_day=$timeOfDay, timezone=$timezone, active=$active, updated_at=$u`,
+         time_of_day=$timeOfDay, timezone=$timezone, active=$active, scheduled_since=$since, updated_at=$u`,
       {
         id: i.id, p: i.projectId, title: i.title, notes: i.notes, cadence: i.cadence, weekdays: JSON.stringify(i.weekdays), monthDay: i.monthDay,
-        timeOfDay: i.timeOfDay, timezone: i.timezone, active: i.active ? 1 : 0, c: i.createdAt, u: i.updatedAt,
+        timeOfDay: i.timeOfDay, timezone: i.timezone, active: i.active ? 1 : 0, since: i.scheduledSince, c: i.createdAt, u: i.updatedAt,
       },
     );
   }
@@ -1015,6 +1024,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
           timeOfDay: input.timeOfDay ?? null,
           timezone: input.timezone ?? DEFAULT_TIMEZONE,
           active: input.active ?? true,
+          scheduledSince: ts,
           createdAt: ts,
           updatedAt: ts,
         });
@@ -1030,7 +1040,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
         const cur = this.readRecurring(id);
         if (!cur) return null;
         const changes = stripUndefined(input);
-        this.writeRecurring({ ...cur, ...changes, ...mergeSchedule(cur, changes), updatedAt: laterThan(cur.updatedAt) });
+        const next = { ...cur, ...changes, ...mergeSchedule(cur, changes), updatedAt: laterThan(cur.updatedAt) };
+        if (restartsSchedule(cur, next)) next.scheduledSince = now();
+        this.writeRecurring(next);
         this.touchProject(cur.projectId);
         return this.readRecurring(id);
       }),
@@ -1686,7 +1698,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         for (const t of snap.tickets ?? []) {
           this.run(
             "INSERT INTO task_tickets (id, task_id, provider, key, url, title, created_at) VALUES ($id, $t, $provider, $key, $url, $title, $c)",
-            { id: t.id, t: t.taskId, provider: t.provider, key: t.key, url: t.url, title: t.title, c: t.createdAt },
+            { id: t.id, t: t.taskId, provider: t.provider, key: t.key, url: t.url && spellOutHost(t.url), title: t.title, c: t.createdAt },
           );
         }
         for (const s of snap.sessions ?? []) {
@@ -1698,7 +1710,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
             { id: p.id, t: p.taskId, provider: p.provider, key: p.key, url: p.url, title: p.title, c: p.createdAt },
           );
         }
-        for (const i of snap.recurringItems ?? []) this.writeRecurring(i);
+        for (const i of snap.recurringItems ?? []) this.writeRecurring({ ...i, scheduledSince: i.scheduledSince ?? i.createdAt });
         for (const o of snap.recurringOccurrences ?? []) {
           this.run(
             "INSERT INTO recurring_occurrences (id, recurring_item_id, period_key, status, note, acted_at) VALUES ($id, $i, $k, $status, $note, $at)",

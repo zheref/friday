@@ -65,7 +65,7 @@ import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task } from "@/lib/storage/types";
 import { TASK_STATUS_INFO, toggledStatus } from "@/lib/task-status.mjs";
 import { draftReducer, openDraft } from "@/lib/draft";
-import { isInteractive } from "@/lib/keys";
+import { isComposing, isInteractive } from "@/lib/keys";
 import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
 
 import { BackupDialog } from "./BackupDialog";
@@ -623,6 +623,7 @@ function WorkspaceInner() {
   const chord = useRef(0);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (isComposing({ nativeEvent: e, keyCode: e.keyCode })) return; // the IME's key, wherever it was typed
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPalette((p) => !p);

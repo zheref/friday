@@ -1,6 +1,7 @@
 // What the restore dialog shows before anything is sent: is this file a backup this server will
 // take, what's in it, and what restoring it would replace. Pure and client-safe — the same
-// validateBackup() the server runs, so a file that passes here passes there.
+// validateBackup() the server runs, so a file that passes here passes there
+// (but for timezones this browser may not know, which only the server checks).
 import { BackupValidationError, OPTIONAL_COLLECTIONS, type OptionalCollection, validateBackup, type WorkspaceSnapshot } from "./backup";
 
 export const RECORD_KINDS = ["projects", "tasks", "notes", "decisions", "links", "attachments", ...OPTIONAL_COLLECTIONS] as const;
@@ -41,7 +42,7 @@ export function previewBackup(text: string): BackupPreview {
     return { ok: false, error: "This JSON isn’t a Friday backup (its \"format\" isn’t \"friday-backup\")" };
   }
   try {
-    const snapshot = validateBackup(json);
+    const snapshot = validateBackup(json, { anyTimezone: true });
     // validateBackup() doesn't check `app`, and nothing here may throw or render a non-string:
     // the metadata is display-only, so anything malformed is shown as unknown.
     const app = (snapshot as { app?: unknown }).app;

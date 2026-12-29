@@ -1,7 +1,7 @@
 // Workspace backup format + strict validation. Pure: no storage, no IO.
 
 import { CODENAME_RULE, isCodename } from "./codename";
-import { isExternalUrl, MAX_SESSION_LABEL } from "./external-url";
+import { isExternalUrl, MAX_SESSION_LABEL, spellOutHost } from "./external-url";
 import { HISTORY_KINDS, MAX_HISTORY_BODY } from "./history";
 import {
   isIsoDate,
@@ -79,7 +79,7 @@ export interface WorkspaceSnapshot {
   history?: TaskHistoryEntry[];
   sessions?: TaskSession[];
   prs?: TaskPr[];
-  recurringItems?: RecurringItem[];
+  recurringItems?: (Omit<RecurringItem, "scheduledSince"> & Partial<Pick<RecurringItem, "scheduledSince">>)[];
   recurringOccurrences?: RecurringOccurrence[];
 }
 
@@ -167,7 +167,7 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
   },
   tickets: {
     id: id("tkt"), taskId: id("tsk"), provider: oneOf(TICKET_PROVIDERS), key: text(200, true),
-    url: nullable((v) => (isTicketUrl(v) ? null : "must be an http(s) URL")), title: nullable(text(MAX_TICKET_TITLE)), createdAt: iso,
+    url: nullable((v) => (typeof v === "string" && isTicketUrl(spellOutHost(v)) ? null : "must be an http(s) URL")), title: nullable(text(MAX_TICKET_TITLE)), createdAt: iso,
   },
   history: {
     id: id("hst"), taskId: id("tsk"), kind: oneOf(HISTORY_KINDS), body: text(MAX_HISTORY_BODY, true), createdAt: iso, updatedAt: iso,
@@ -182,8 +182,8 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
     id: id("rec"), projectId: id("prj"), title: text(300, true), notes: text(MAX_RECURRING_NOTES), cadence: oneOf(CADENCES),
     weekdays: (v) => (isWeekdays(v) ? null : "must be an array of distinct integers from 0 (Sunday) to 6"),
     monthDay: nullable((v) => (isMonthDay(v) ? null : "must be an integer from 1 to 31")),
-    timeOfDay: nullable((v) => (isTimeOfDay(v) ? null : "must be HH:MM")), timezone: (v) => (isTimeZone(v) ? null : "must be an IANA timezone name"),
-    active: (v) => (typeof v === "boolean" ? null : "must be true or false"), createdAt: iso, updatedAt: iso,
+    timeOfDay: nullable((v) => (isTimeOfDay(v) ? null : "must be HH:MM")), timezone: text(64, true),
+    active: (v) => (typeof v === "boolean" ? null : "must be true or false"), scheduledSince: optional(iso), createdAt: iso, updatedAt: iso,
   },
   recurringOccurrences: {
     id: id("occ"), recurringItemId: id("rec"), periodKey: (v) => (isYmd(v) ? null : "must be a date (YYYY-MM-DD)"), status: oneOf(OCCURRENCE_STATUSES),
@@ -202,8 +202,11 @@ const rowLimit = (collection: string) => (collection === "history" ? MAX_HISTORY
 /** Validation stops collecting (and stops working) once this many issues are found. */
 export const MAX_ISSUES = 200;
 
-/** Validate an untrusted JSON value as a backup. Returns it typed, or throws with the issues found. */
-export function validateBackup(input: unknown): WorkspaceSnapshot {
+/**
+ * Validate an untrusted JSON value as a backup. Returns it typed, or throws with the issues found.
+ * `anyTimezone`: for a browser, whose timezone list can be older than the server's. The server checks.
+ */
+export function validateBackup(input: unknown, { anyTimezone = false } = {}): WorkspaceSnapshot {
   const issues: string[] = [];
   if (!isObj(input)) throw new BackupValidationError(["backup must be a JSON object"]);
   if (input.format !== BACKUP_FORMAT) issues.push(`format must be "${BACKUP_FORMAT}"`);
@@ -295,6 +298,7 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   const recurring = new Set<string>();
   snap.recurringItems?.forEach((r, i) => {
     ref(`recurringItems[${i}]`, r.projectId);
+    if (!anyTimezone && !isTimeZone(r.timezone)) add(`recurringItems[${i}].timezone must be an IANA timezone name (${r.id})`);
     const problem = scheduleProblem(r);
     if (problem) add(`recurringItems[${i}]: ${problem}`);
     recurring.add(r.id);

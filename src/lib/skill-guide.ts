@@ -20,7 +20,7 @@ const WORKFLOWS = [
   "Update a task: status, category, effort, estimate, agent",
   "Log progress or a blocker in the task’s history",
   "Link the ticket, the pull request and the AI session",
-  "Check what recurring items are due, and mark them done or skipped",
+  "Check what recurring items are due, and record the ones it did",
 ];
 
 const env = (url: string) => `export FRIDAY_URL="${url}"\nexport FRIDAY_TOKEN="<the access token>"`;

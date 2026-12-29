@@ -86,6 +86,9 @@ friday recurring create --project <id> --title "Weekly status" --cadence weekly 
 friday recurring list --project <id>                # get | update | delete <id>
 ```
 
+Mark an item only when the user asked, or when you did that item's work, and name the period with `--period`
+(its `periodKey` in `recurring due`). Being due is not a reason; marking a recorded period again replaces it.
+
 ## Notes, decisions, links, attachments
 
 ```bash

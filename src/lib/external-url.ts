@@ -4,15 +4,24 @@
 
 export const MAX_URL = 2000;
 
-/** http(s) only and without credentials: these become links in the UI and in exports. */
+/**
+ * http(s) only, with the host spelled out, and without credentials: these become links as written.
+ * (`https:host/x` parses, but as a link a browser resolves it against Friday's own address.)
+ */
 export function isExternalUrl(v: unknown): v is string {
-  if (typeof v !== "string" || v.length > MAX_URL || /[\s<>"\\\u0000-\u001f\u007f]/.test(v)) return false;
+  if (typeof v !== "string" || v.length > MAX_URL || !/^https?:\/\/[^/]/i.test(v) || /[\s<>"\\\u0000-\u001f\u007f]/.test(v)) return false;
   try {
     const u = new URL(v);
     return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password && !!u.hostname;
   } catch {
     return false;
   }
+}
+
+/** A link stored before the host had to be spelled out, written the way it was parsed; others as they are. */
+export function spellOutHost(url: string): string {
+  if (isExternalUrl(url) || !/^https?:/i.test(url) || !URL.canParse(url)) return url;
+  return new URL(url).href;
 }
 
 /** The host of a stored link, for a compact label. */

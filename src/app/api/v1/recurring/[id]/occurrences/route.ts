@@ -16,7 +16,7 @@ export const POST = handle<{ id: string }>(async (req, { id }) => {
   const item = await s.getRecurring(id);
   if (!item) throw notFound("Recurring item");
   const periodKey = (b.periodKey as string | undefined) ?? currentPeriod(item, new Date());
-  if (!periodKey) throw new HttpError(400, 'Nothing is due yet: name the day with "periodKey" (YYYY-MM-DD)');
+  if (!periodKey) throw new HttpError(400, `${item.active ? "Nothing is due yet" : "This item is paused, so nothing is due"}: name the day with "periodKey" (YYYY-MM-DD)`);
   const r = await s.markOccurrence(id, { periodKey, status, note: str(b, "note", { max: MAX_OCCURRENCE_NOTE })?.trim() || null });
   if (!r) throw notFound("Recurring item");
   return ok(r.occurrence, r.created ? 201 : 200);

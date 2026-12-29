@@ -471,13 +471,13 @@ const taskLinks = (kind, prefix, idName, fields) => ({
   remove: async ({ pos }) => print(await request("DELETE", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/${kind}/${idArg(pos[1], prefix, idName)}`)),
 });
 
-const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 /** "mon,thu" or "1,4" → [1, 4] */
 function weekdays(v) {
   if (v === undefined) return undefined;
   return v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).map((s) => {
-    const n = /^[0-6]$/.test(s) ? Number(s) : s.length >= 3 ? WEEKDAYS.findIndex((d) => s.startsWith(d)) : -1;
-    if (n < 0) die(`--weekdays takes days like mon,thu (or 0-6, 0 = Sunday), got "${s}"`);
+    const n = /^[0-6]$/.test(s) ? Number(s) : WEEKDAYS.findIndex((d) => s === d || s === d.slice(0, 3));
+    if (n < 0) die(`--weekdays takes days like mon,thu or monday (or 0-6, 0 = Sunday), got "${s}"`);
     return n;
   });
 }

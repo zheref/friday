@@ -46,7 +46,7 @@ beforeEach(async () => {
   at = { params: { id: task.id } };
 });
 
-const UNSAFE = ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "ftp://acme.example/x", "//acme.example", "acme.example/x", "https://user:pw@acme.example/x", ""];
+const UNSAFE = ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "ftp://acme.example/x", "//acme.example", "https:acme.example/x", "https:/acme.example/x", "acme.example/x", "https://user:pw@acme.example/x", ""];
 
 describe("R1 · links", () => {
   test("only http(s) URLs, everywhere one is accepted", async () => {
@@ -216,7 +216,7 @@ describe("R5 · pull requests and sessions", () => {
 describe("R6 · recurring items", () => {
   const item = (extra: Partial<RecurringItem> = {}): RecurringItem => ({
     id: "rec_aaaa1111", projectId: "prj_aaaa1111", title: "Report", notes: "", cadence: "daily", weekdays: [], monthDay: null, timeOfDay: null, timezone: "America/Bogota", active: true,
-    createdAt: "2026-01-01T12:00:00.000Z", updatedAt: "2026-01-01T12:00:00.000Z", ...extra,
+    createdAt: "2026-01-01T12:00:00.000Z", updatedAt: "2026-01-01T12:00:00.000Z", scheduledSince: extra.createdAt ?? "2026-01-01T12:00:00.000Z", ...extra,
   });
   const show = (i: RecurringItem, now: string, window: "today" | "week" = "today", occ: RecurringOccurrence[] = []) => dueOccurrences([i], occ, new Date(now), window).map((d) => `${d.periodKey} ${d.state}`);
 
@@ -281,7 +281,7 @@ describe("storage", () => {
       raw.exec("PRAGMA user_version = 6");
       raw.close();
       assert.deepEqual(await t.reopen().getTask(old.id), want);
-      assert.equal((await t.store.health()).schemaVersion, 7);
+      assert.equal((await t.store.health()).schemaVersion, 8);
       await t.store.updateTask(old.id, { category: "Backend" });
       t.store.close();
       const again = new DatabaseSync(t.dbPath);

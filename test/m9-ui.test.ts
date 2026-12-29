@@ -93,14 +93,14 @@ describe("R4, R5 · chips and links", () => {
 });
 
 describe("R6 · recurring", () => {
-  const item: RecurringItem = { id: "rec_aaaa1111", projectId: "prj_aaaa1111", title: LONG, notes: "", cadence: "weekly", weekdays: [1, 4], monthDay: null, timeOfDay: "09:00", timezone: "UTC", active: true, createdAt: TS, updatedAt: TS };
+  const item: RecurringItem = { id: "rec_aaaa1111", projectId: "prj_aaaa1111", title: LONG, notes: "", cadence: "weekly", weekdays: [1, 4], monthDay: null, timeOfDay: "09:00", timezone: "UTC", active: true, scheduledSince: TS, createdAt: TS, updatedAt: TS };
   test("the lane: its own section, schedule shown, add and edit and delete", () => {
     const html = renderToStaticMarkup(createElement(RecurringLane, { projectId: item.projectId, items: [item], onChanged: noop }));
     for (const s of ['aria-label="Recurring"', "Weekly on Mon, Thu · 09:00", "New recurring item", `Edit ${LONG}`, `Delete ${LONG}`, "History", "line-clamp-2"]) assert.ok(html.includes(s), s);
     assert.ok(!html.includes("data-column"));
   });
   test("the due view: grouped, with Done and Skip while open and Undo after", () => {
-    const row = (periodKey: string, state: DueOccurrence["state"]): DueOccurrence => ({ item, periodKey, state, occurrence: state === "done" ? { id: "occ_aaaa1111", recurringItemId: item.id, periodKey, status: "done", note: "All green", actedAt: TS } : null });
+    const row = (periodKey: string, state: DueOccurrence["state"]): DueOccurrence => ({ item, periodKey, today: "2026-12-29", state, occurrence: state === "done" ? { id: "occ_aaaa1111", recurringItemId: item.id, periodKey, status: "done", note: "All green", actedAt: TS } : null });
     const html = renderToStaticMarkup(createElement(DueGroups, { due: [row("2026-12-24", "overdue"), row("2026-12-28", "done")], projects: [], busy: false, run: async () => true, onOpenProject: noop }));
     const [open, done] = html.split('aria-label="Done and skipped"');
     assert.ok(open.includes("Overdue") && open.includes("Done: ") && open.includes("Skip: ") && !open.includes("Undo"));

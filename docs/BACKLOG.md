@@ -205,7 +205,7 @@ Codex Pass 3 on `6c81f4d` found **1 P1** (assignee shorthand expanded after the 
 
 Codex Pass 5 on `420bca2` found **2 P1** (denylist cache, Unicode case folding), both fixed with regression tests in `test/m7-review-5.test.ts`, and two new P2s. Its other findings were already logged above.
 
-- [ ] **[P2] Require absolute ticket URLs with an explicit authority** (`src/lib/tickets.ts:29-33`) — `new URL(v)` accepts values such as `https:tracker.example/browse/ABC-1`, stored and rendered unchanged, which the browser resolves relative to Friday's own origin. Require an explicit `http://` or `https://` authority, or persist the canonical URL, for ticket creation and backup restoration.
+- [x] **[P2] Require absolute ticket URLs with an explicit authority** (`src/lib/tickets.ts:29-33`) — `new URL(v)` accepts values such as `https:tracker.example/browse/ABC-1`, stored and rendered unchanged, which the browser resolves relative to Friday's own origin. Require an explicit `http://` or `https://` authority, or persist the canonical URL, for ticket creation and backup restoration.
 - [ ] **[P2] Propagate failed corporate backup downloads** (`skills/friday-corporate/SKILL.md:248-249`) — The backup command's final cleanup `|| rm -f "$tmp"` returns success whenever cleanup succeeds, so a failed download can look successful. Preserve a nonzero exit status after cleanup.
 
 ## M7 Convergence Backlog (Codex Pass 6)

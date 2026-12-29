@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, workspaceEpoch } from "@/lib/client";
 import { Generation } from "@/lib/client-store";
 import { HISTORY_LABEL, type HistoryKind, MAX_HISTORY_BODY, USER_HISTORY_KINDS, type UserHistoryKind } from "@/lib/history";
+import { isComposing } from "@/lib/keys";
 import type { Task, TaskHistoryEntry } from "@/lib/storage/types";
 
 import { Glyph, HISTORY_ICON } from "./icons";
@@ -124,7 +125,7 @@ export function TaskHistory({ task }: { task: Task }) {
           onKeyDown={(e) => {
             submitKey(e, post);
             // Escape closes the panel; with text in the box it only leaves the box.
-            if (e.key === "Escape" && body.trim()) {
+            if (e.key === "Escape" && !isComposing(e) && body.trim()) {
               e.stopPropagation();
               e.currentTarget.blur();
             }
@@ -222,7 +223,7 @@ function EntryEditor({ taskId, entry, onDone }: { taskId: string; entry: TaskHis
       className="space-y-2 rounded-lg border border-cyan/30 bg-surface-2/60 p-2.5"
       onKeyDown={(e) => {
         submitKey(e, save);
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !isComposing(e)) {
           e.stopPropagation();
           onDone(false);
         }

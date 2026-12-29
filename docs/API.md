@@ -84,7 +84,7 @@ the list can't be read, deleting a history entry answers 503, since the server c
 <a id="link-fields"></a>**Link fields are exempt.** Trackers, code hosts and AI consoles sit behind SSO and VPN, so their
 addresses may be stored as they are: a ticket's `input`, `url` and `key`, a pull request's `url` and
 `key`, and a session's `url`, on write, in backups and on restore. The exemption covers only values
-that are links: an http(s) URL, or a key without spaces. Prose put in a link field is still checked, and
+that are links: an http(s) URL with its host spelled out (`https://…`), or a key without spaces. Prose put in a link field is still checked, and
 so is all free text, including ticket and pull request titles and session labels. Friday never opens or
 unfurls these URLs. Any other scheme (`javascript:`, `data:`, `file:`…) gets 400.
 
@@ -151,7 +151,7 @@ Unauthenticated liveness probe. Returns 200, or 503 when storage is down. It nev
 paths, counts or the token.
 
 ```json
-{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 7 }, "authRequired": false }
+{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 8 }, "authRequired": false }
 ```
 
 CLI: `friday health`
@@ -484,7 +484,7 @@ CLI: `friday tasks history delete <taskId> <entryId>`
 
 ## Recurring items
 
-`RecurringItem = { id, projectId, title, notes (Markdown), cadence, weekdays, monthDay, timeOfDay, timezone, active, createdAt, updatedAt }`
+`RecurringItem = { id, projectId, title, notes (Markdown), cadence, weekdays, monthDay, timeOfDay, timezone, active, scheduledSince, createdAt, updatedAt }`
 · `RecurringOccurrence = { id, recurringItemId, periodKey, status: "done" | "skipped", note, actedAt }`
 
 Recurring items are not tasks, and no task list ever includes them. A **period** is one calendar day the
@@ -499,6 +499,7 @@ occurrence is open.
 | `timeOfDay` | `HH:MM`, or `null` for any time that day |
 | `timezone` | IANA name (default `America/Bogota`) |
 | `active` | `false` pauses it: nothing is due |
+| `scheduledSince` | Read-only: when it was created, resumed, or last given other days or another timezone. No day before it counts as missed |
 
 ### GET /api/v1/projects/{id}/recurring
 
@@ -536,7 +537,7 @@ CLI: `friday recurring delete <id>`
 
 Body `{ status: "done" | "skipped", periodKey?, note? }`. Without a `periodKey` it marks the period due
 now. Returns 201 `{ data: RecurringOccurrence }`, or 200 when it replaces what the period had. Nothing
-due yet and no `periodKey` gets 400, as does a day the item doesn't fall on.
+due yet (or the item is paused) and no `periodKey` gets 400, as does a day the item doesn't fall on.
 
 CLI: `friday recurring done <id> [--period YYYY-MM-DD] [--note <s>]`, or `friday recurring skip <id> …`
 
@@ -553,7 +554,8 @@ CLI: `friday recurring undo <id> <YYYY-MM-DD>`
 | `window` | `today` (default), or `week`: today and the six days after it |
 | `projectId` | One project (id or codename; default: all) |
 
-Returns `{ data: { item, periodKey, state, occurrence }[] }` for active items. `state` is `overdue`, `due`,
+Returns `{ data: { item, periodKey, today, state, occurrence }[] }` for active items; `today` is the date in
+the item's timezone. `state` is `overdue`, `due`,
 `upcoming`, `done` or `skipped`. Of the periods missed before today, only the latest is listed.
 
 CLI: `friday recurring due [--window today|week] [--project <id>]`

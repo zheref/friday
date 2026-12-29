@@ -68,7 +68,7 @@ describe("1: a last history entry at the very last timestamp", () => {
       for (let run = 0; run < 2; run++) {
         toV5();
         const s = t.reopen();
-        assert.equal((await s.health()).schemaVersion, 7);
+        assert.equal((await s.health()).schemaVersion, 8);
         assert.deepEqual(await Promise.all(ids.map(async (id) => (await s.getTask(id))!.status)), ["ongoing", "backlog"]);
         for (const id of ids) assert.equal((await s.listHistory(id))!.filter((h) => /no longer a status/.test(h.body)).length, 1, `run ${run}`);
       }

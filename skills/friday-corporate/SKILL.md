@@ -73,7 +73,8 @@ curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/skill?vari
 4. Link the ticket and the pull request as soon as they exist.
 5. Move it on as the work does: `reviewing`, then `testing`. Set `completed` only when its acceptance
    criteria are met and it passed testing.
-6. Check what recurring items are due, and mark each one done or skipped.
+6. Touch recurring items only when the user asked you to, or when you did that very item's work. Being
+   due is not a reason to mark one; leave every other item alone.
 
 ## Projects
 
@@ -223,14 +224,15 @@ Things that repeat (a daily check, a weekly report) are not tasks: they have a s
 of each day done or skipped.
 
 ```bash
-# What to do now, in every project or in one (&projectId=atlas): overdue, due, done and skipped.
+# What is due in the project: overdue, due, done and skipped. For reading, not a list to clear.
 # window=week adds what comes up in the next days. Each answer has item, periodKey (a date) and state.
-curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/due?window=today"
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/due?window=today&projectId=atlas"
 
-# Mark the period that is due now: "done" or "skipped", with an optional note.
-# "periodKey": "2027-01-15" names another day. Sending it again replaces the earlier answer.
+# Record one you were asked to, or whose work you did: "done" or "skipped", with an optional note.
+# Always send the periodKey from the answer above. If its state is already done or skipped, stop:
+# sending it again replaces what was recorded, so only do that when the user asks for a correction.
 curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
-  "$FRIDAY_URL/api/v1/recurring/RECURRING_ID/occurrences" -d '{ "status": "done", "note": "All green" }'
+  "$FRIDAY_URL/api/v1/recurring/RECURRING_ID/occurrences" -d '{ "status": "done", "periodKey": "2027-01-15", "note": "All green" }'
 
 # Undo: the period is open again. The last part is its periodKey, for example 2027-01-15.
 curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/RECURRING_ID/occurrences/2027-01-15"

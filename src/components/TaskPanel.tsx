@@ -18,7 +18,7 @@ import { TASK_STATUS_INFO } from "@/lib/task-status.mjs";
 import type { TaskPatch } from "@/lib/board";
 import { deadlineDay } from "@/lib/dates";
 import { draftReducer, openDraft, SaveGate, submittedRevs } from "@/lib/draft";
-import { INLINE_FIELDS, InlineEdit, type InlineField, VIEWING } from "@/lib/inline-edit";
+import { afterSave, INLINE_FIELDS, InlineEdit, panelKeys, type PanelState, type InlineField, VIEWING } from "@/lib/inline-edit";
 import { taskChanges, type TaskEdit } from "@/lib/workspace-state";
 
 import { AttachmentList, DropOverlay, UploadQueue, uploadHint, useFileDrop, usePasteFiles, useUploader } from "./Attachments";
@@ -109,6 +109,9 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
   // The draft as of the latest render, for code that waited on a save.
   const latest = useRef(d);
   latest.current = d;
+  const estimateNow = useRef(estimateText);
+  estimateNow.current = estimateText;
+  const panelNow = (): PanelState => ({ revs: latest.current.revs, editing: editingNow.current, estimateText: estimateNow.current });
 
   /** Save the edited fields, or only `only`. True once what was asked for is stored, with nothing newer typed since. */
   async function save(only: readonly string[] | null = null): Promise<boolean> {
@@ -149,7 +152,12 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
     save: (fields) => save(fields),
   });
   const saveAll = async () => {
-    if (await save()) (setEstimateText(null), setEditing((editingNow.current = VIEWING)));
+    const start = panelNow();
+    if (!(await save())) return;
+    // Anything opened or typed while it was on its way stays as it is.
+    const keep = afterSave(start, panelNow());
+    setEstimateText(keep.estimateText);
+    setEditing((editingNow.current = keep.editing));
   };
   // Focus stays in the panel, so Escape keeps meaning this panel: on the panel when it opens, and
   // back on the edit button when an editor closes.
@@ -215,17 +223,15 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
       aria-label="Task details"
       {...drop.props}
       onKeyDown={(e) => {
-        if ((e.metaKey || e.ctrlKey) && (e.key === "s" || e.key === "Enter")) {
-          e.preventDefault();
-          void saveAll();
-        }
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          // An open editor first; the panel itself once nothing is being edited.
-          const open = INLINE_FIELDS.filter((f) => editing[f]);
-          if (open.length) open.forEach((f) => inline.cancel(f));
-          else onClose();
-        }
+        panelKeys(e, {
+          save: () => void saveAll(),
+          escape: () => {
+            // An open editor first; the panel itself once nothing is being edited.
+            const open = INLINE_FIELDS.filter((f) => editing[f]);
+            if (open.length) open.forEach((f) => inline.cancel(f));
+            else onClose();
+          },
+        });
       }}
     >
       <DropOverlay show={drop.dragging} label="Drop to attach to this task" />

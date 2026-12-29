@@ -38,6 +38,8 @@ export interface RecurringItem extends Schedule {
   timeOfDay: string | null; // "HH:MM", in `timezone`
   timezone: string; // IANA
   active: boolean;
+  /** Since when this schedule has been running: created, resumed, or last given other days. */
+  scheduledSince: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -61,6 +63,12 @@ export function scheduleProblem(s: Schedule): string | null {
   if (s.cadence === "weekly" ? !s.weekdays.length : s.weekdays.length) return s.cadence === "weekly" ? '"weekdays" is required for a weekly item (0 = Sunday … 6 = Saturday)' : '"weekdays" is only for a weekly item';
   if ((s.cadence === "monthly") !== (s.monthDay !== null)) return s.cadence === "monthly" ? '"monthDay" (1–31) is required for a monthly item' : '"monthDay" is only for a monthly item';
   return null;
+}
+
+/** Whether an update starts the schedule afresh: days before it were never missed under the new one. */
+export function restartsSchedule(cur: RecurringItem, next: Schedule & Pick<RecurringItem, "timezone" | "active">): boolean {
+  if (next.active && !cur.active) return true;
+  return next.cadence !== cur.cadence || next.monthDay !== cur.monthDay || next.timezone !== cur.timezone || next.weekdays.join() !== cur.weekdays.join();
 }
 
 /** `cur` with a change applied: changing the cadence drops what only the old one used. */
@@ -90,9 +98,9 @@ export function wallClock(now: Date, timezone: string): { day: string; time: str
   return { day: ymdIn(now, timezone), time: f.format(now) };
 }
 
-/** The latest scheduled day strictly before `day`, no earlier than the item itself. */
+/** The latest scheduled day strictly before `day`, no earlier than the schedule itself. */
 function previousDay(item: RecurringItem, day: string): string | null {
-  const first = ymdIn(new Date(item.createdAt), item.timezone);
+  const first = ymdIn(new Date(item.scheduledSince), item.timezone);
   for (let i = 1; i <= LOOKBACK_DAYS; i++) {
     const d = addDays(day, -i);
     if (d < first) return null;
@@ -101,8 +109,9 @@ function previousDay(item: RecurringItem, day: string): string | null {
   return null;
 }
 
-/** The occurrence "done" means when no day is named: today's, else the latest one before it. */
+/** The occurrence "done" means when no day is named: today's, else the latest one before it. None while paused. */
 export function currentPeriod(item: RecurringItem, now: Date): string | null {
+  if (!item.active) return null;
   const { day } = wallClock(now, item.timezone);
   return isScheduledOn(item, day) ? day : previousDay(item, day);
 }
@@ -111,6 +120,8 @@ export type DueState = "overdue" | "due" | "upcoming" | OccurrenceStatus;
 export interface DueOccurrence {
   item: RecurringItem;
   periodKey: string;
+  /** Today in the item's timezone, from the server: a browser may not know that zone. */
+  today: string;
   state: DueState;
   /** What was recorded for it, once done or skipped. */
   occurrence: RecurringOccurrence | null;
@@ -130,7 +141,7 @@ export function dueOccurrences(items: RecurringItem[], occurrences: RecurringOcc
     const clock = wallClock(now, item.timezone);
     const add = (periodKey: string, open: DueState) => {
       const occurrence = acted.get(`${item.id}|${periodKey}`) ?? null;
-      out.push({ item, periodKey, state: occurrence?.status ?? open, occurrence });
+      out.push({ item, periodKey, today: clock.day, state: occurrence?.status ?? open, occurrence });
     };
     const before = previousDay(item, clock.day);
     if (before) {

@@ -379,7 +379,7 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
       assert.equal(r.status, 201, r.text);
       assert.equal(r.json.data.url, url, "stored exactly as sent");
       assert.equal((await api("POST", at, { url })).status, 409);
-      for (const bad of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd"]) assert.equal((await api("POST", at, { url: bad })).status, 400, bad);
+      for (const bad of ["https:github.com/acme/api/pull/42", "javascript:alert(1)", "data:text/html,x", "file:///etc/passwd"]) assert.equal((await api("POST", at, { url: bad })).status, 400, bad);
       assert.deepEqual((await api("GET", at)).json.data.map((x) => x.id), [r.json.data.id]);
       assert.equal((await api("GET", `/tasks/${ids.t}`)).json.data[kind].length, 1);
       assert.ok((await api("GET", `/tasks/${ids.t}/export`)).text.includes(shown), kind);
@@ -411,6 +411,7 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     assert.equal((await due())[0].state, "due");
     assert.equal((await api("PATCH", `/recurring/${id}`, { active: false })).json.data.active, false);
     assert.equal((await due()).length, 0);
+    assert.equal((await api("POST", `/recurring/${id}/occurrences`, { status: "done" })).status, 400, "paused: no period to mean");
     assert.ok(!(await api("GET", `/tasks?projectId=${ids.a}`)).text.includes("Check the queue"), "never a task");
     assert.equal(j(["recurring", "delete", id]).deleted, true);
     assert.equal((await api("GET", `/recurring/${id}`)).status, 404);
