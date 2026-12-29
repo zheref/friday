@@ -239,6 +239,9 @@ function WorkspaceInner() {
   // Each part is published the moment IT settles: a slow or failed /links never holds back the
   // tasks the Deadlines and Assignments views need.
   const wantIndex = palette || view !== "project";
+  // Replacement recovery (reloadReplaced) owns the /projects load while it runs: an index
+  // round's own load would supersede it, and recovery would never settle.
+  const recovering = useRef(false);
   const wantIndexRef = useRef(wantIndex);
   wantIndexRef.current = wantIndex;
   useEffect(() => {
@@ -247,7 +250,7 @@ function WorkspaceInner() {
     setIndex((prev) => startRound(prev, round));
     // Projects are part of what Search and the palette search: refresh them with the rest, so
     // one created meanwhile (by an agent's CLI, another tab) shows up, and a failed load recovers.
-    void loadProjects();
+    if (!recovering.current) void loadProjects();
     const loads: Record<IndexPart, () => Promise<unknown[]>> = { tasks: api.tasks, notes: api.notes, decisions: api.decisions, links: api.links };
     for (const part of Object.keys(loads) as IndexPart[]) {
       loads[part]().then(
@@ -308,11 +311,16 @@ function WorkspaceInner() {
   loadCtxRef.current = loadCtx;
   const reloadReplaced = useCallback(async () => {
     const gen = workspaceEpoch.generation;
+    recovering.current = true;
     setIndexRev((r) => r + 1);
-    const [projectsOk, ctxOk] = await Promise.all([loadProjectsRef.current(), loadCtxRef.current()]);
-    if (projectsOk && ctxOk && workspaceEpoch.generation === gen) {
-      workspaceEpoch.settle(gen);
-      setStaleData(false);
+    try {
+      const [projectsOk, ctxOk] = await Promise.all([loadProjectsRef.current(), loadCtxRef.current()]);
+      if (projectsOk && ctxOk && workspaceEpoch.generation === gen) {
+        workspaceEpoch.settle(gen);
+        setStaleData(false);
+      }
+    } finally {
+      recovering.current = false;
     }
   }, []);
   useEffect(
@@ -368,6 +376,12 @@ function WorkspaceInner() {
    */
   const patchTask = useCallback(
     (task: Task, patch: TaskPatch): Promise<boolean> => {
+      // The workspace was replaced and hasn't reloaded: `task` is the OLD workspace's. Refuse
+      // before begin() — it would put that copy back into the store, or queue a stale edit.
+      if (workspaceEpoch.stale) {
+        toast("The workspace was just restored from a backup — wait for it to load, then try again", "error");
+        return Promise.resolve(false);
+      }
       const seq = store.begin(task, patch);
       const gen = workspaceEpoch.generation;
       return patchQueue.run(task.id, async () => {

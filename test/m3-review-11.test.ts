@@ -173,7 +173,7 @@ describe("pass 11 · 6: opening Search or ⌘K refreshes the project list", () =
   test("Workspace.tsx: every index round reloads /projects (not only after a failure)", () => {
     const src = read("components/Workspace.tsx");
     const effect = src.slice(src.indexOf("const wantIndex ="), src.indexOf("const retryIndex"));
-    assert.match(effect, /\n {4}void loadProjects\(\);/);
+    assert.match(effect, /\n {4}(?:if \(!recovering\.current\) )?void loadProjects\(\);/);
     assert.ok(!src.includes("projectsFailedRef"), "unconditional");
     assert.ok(src.includes("if (!wantIndexRef.current) loadProjects();"), "refresh doesn't fetch it twice");
   });
