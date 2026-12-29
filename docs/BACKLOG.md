@@ -40,8 +40,8 @@ M6 also went beyond the backlog:
 | M3 | 1 | 6 | 3 | 10 |
 | M4 | 0 | 11 | 5 | 16 |
 | M5 | 0 | 5 | 0 | 5 |
-| M6 | 0 | 0 | 0 | 0 |
-| **Total** | **1** | **22** | **8** | **31** |
+| M6 | 0 | 3 | 0 | 3 |
+| **Total** | **1** | **25** | **8** | **34** |
 
 The one open P1 is the M3 convergence edge case: an older data directory copied over a newer one
 on disk, while a tab is open. It needs manual file surgery to trigger, and it stays tracked by its
@@ -155,3 +155,11 @@ Codex Pass 4 on `2eab86e` (`gpt-6.3-astra`, high) found **0 P1**, **13 P2**, **0
 - [x] **[P2] Isolate the backup-limits test from the user's workspace** (`test/m5-pwa.test.ts:285-291`) — Install a temporary storage adapter and isolate access-gate config around the backup-limits test. **Resolved in M6.**
 - [x] **[P2] Isolate CLI integration tests from inherited access-gate settings** (`test/m5-cli.test.ts:129-134`) — Clear/restore gate env vars and reset cached access config around CLI integration tests. **Resolved in M6.**
 - [x] **[P2] Keep keyboard focus inside the restore dialog** (`src/components/BackupDialog.tsx:187-195`) — Trap keyboard focus inside `BackupDialog` (or make underlying workspace inert) while mounted (target for M6 accessibility pass). **Resolved in M6.**
+
+## M6 Convergence Backlog (Codex Pass 2)
+
+Codex Pass 2 on `262b81d` (`gpt-6.3-astra`, high) confirmed **0 P1**, **3 P2**, **0 P3**. Logged per convergence rule for post-v1 polish:
+
+- [ ] **[P2] Keep scrollable restore reports keyboard-accessible** (`src/lib/focus-trap.ts:118-124`, `src/components/BackupDialog.tsx:250,332`) — Add `tabIndex={0}` to height-limited scrolling error/skipped-attachment lists in `BackupDialog` so keyboard users can tab into and scroll overflowing reports inside the focus trap.
+- [ ] **[P2] Validate export-specific JSON fields before overwriting files** (`bin/friday.mjs:292-296`, `test/m6-a11y-polish.test.ts:292`) — Validate endpoint-specific JSON export fields (`context`, `task`, or `projectIds` + `bytes`) rather than only checking for a string `markdown` field, and test mismatched envelopes leave existing `--out` files untouched.
+- [ ] **[P2] Target the LAN server explicitly in backup and restore commands** (`docs/OPERATIONS.md:128-134`) — Pass `--url http://127.0.0.1:3130` explicitly in the LAN backup/restore/migration CLI examples so operators don't inadvertently hit the default `127.0.0.1:3000` port.
