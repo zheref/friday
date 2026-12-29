@@ -42,8 +42,8 @@ M6 also went beyond the backlog:
 | M5 | 0 | 5 | 0 | 5 |
 | M6 | 0 | 3 | 0 | 3 |
 | Post-v1: app icon | 0 | 1 | 0 | 1 |
-| M7 | 0 | 9 | 1 | 10 |
-| **Total** | **1** | **35** | **9** | **45** |
+| M7 | 0 | 12 | 2 | 14 |
+| **Total** | **1** | **38** | **10** | **49** |
 
 The one open P1 is the M3 convergence edge case: an older data directory copied over a newer one
 on disk, while a tab is open. It needs manual file surgery to trigger, and it stays tracked by its
@@ -191,3 +191,12 @@ Codex Pass 2 on `08cb8d6` found **2 P1** (seeding past the denylist, schema word
 - [ ] **[P2] Check migrated codenames after the collision suffix** (`src/lib/storage/sqlite.ts`, migration v5) — The migration checks the slug before `deriveCodename()` adds `-2`, `-3`, … or shortens it, so the final codename can still match a term such as `atlas-2`. Check the result, and keep deriving until one is allowed.
 - [ ] **[P2] Reset the history editor when the workspace is replaced** (`src/components/TaskHistory.tsx`) — After a restore, an open composer or entry editor can keep text and entries from the previous workspace. Reset them when the workspace epoch changes, as the task editor does.
 - [ ] **[P2] Keep ticket input typed while a link request is pending** (`src/components/Tickets.tsx`) — A successful add clears both inputs, including anything typed while waiting. Clear only the values that were submitted.
+
+## M7 Convergence Backlog (Codex Pass 3)
+
+Codex Pass 3 on `6c81f4d` found **1 P1** (assignee shorthand expanded after the denylist check), fixed with a regression test in `test/m7-review-3.test.ts`, plus **3 P2** and **1 P3**, still open (line numbers as of `6c81f4d`):
+
+- [ ] **[P2] Keep pending history saves from closing a newer editor** (`src/components/TaskHistory.tsx:165-168`) — When a save finishes, close the editor only if it is still the one that was saved, so an entry opened meanwhile keeps its text.
+- [ ] **[P2] Apply backup collection limits before traversing the denylist** (`src/app/api/v1/backup/route.ts:72-73`) — A restore scans the whole document against the denylist before `validateBackup()` enforces the row limits. Check the collection sizes first.
+- [ ] **[P2] Protect existing files when downloading corporate attachments** (`skills/friday-corporate/SKILL.md:227`) — The attachment example still writes straight to its target. Use `curl -fsS` into a temporary file and `mv`, as the backup example does.
+- [ ] **[P3] Preserve the next history entry's selected kind** (`src/components/TaskHistory.tsx:89-93`) — A successful add resets the kind picker, including a kind chosen while the request was pending. Reset it only if it is still the submitted one.

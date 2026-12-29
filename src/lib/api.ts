@@ -359,7 +359,10 @@ export function assignees(b: Body): Assignee[] | undefined {
   if (v === undefined) return undefined;
   if (!Array.isArray(v)) throw new HttpError(400, `"assignees" must be an array`);
   if (v.length > MAX_ASSIGNEES) throw new HttpError(400, `"assignees" accepts at most ${MAX_ASSIGNEES} entries`);
-  return v.map(parseAssignee);
+  // Checked again as stored: shorthand expands to text the body didn't hold ("self" → "me").
+  const list = v.map(parseAssignee);
+  assertAllowedByDenylist(list);
+  return list;
 }
 
 export function parseAssignee(v: unknown): Assignee {

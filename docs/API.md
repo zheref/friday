@@ -64,7 +64,7 @@ here (employers, clients, people) can be listed in a file on the server:
 `~/.config/friday/denylist.txt`, or the path in `FRIDAY_DENYLIST_FILE`. One term per line; blank
 lines and lines starting with `#` are ignored. Every write is then checked, ignoring case: all text
 in JSON bodies (including restored backups), attachment filenames, and what Friday derives from them
-(a codename made from a name, say), but not file contents. A match is refused with 422 and nothing is
+(a codename made from a name, or the `me` that `self` stands for), but not file contents. A match is refused with 422 and nothing is
 stored:
 
 ```json
