@@ -218,3 +218,12 @@ Codex Pass 6 on c6f3c2e found **0 P1**, plus one new P2. Its other findings were
 
 - [ ] **[P2] Per-project extra statuses beyond the six** (`src/lib/task-status.mjs`) — Every board has the same six fixed statuses. Let a project add columns of its own, next to the six and never instead of them. Storage, the API, the CLI, exports, filters and backups all validate against the fixed list today.
 - [ ] **[P3] Check the content type of plain Markdown exports in the CLI** (`bin/friday.mjs`, `exportMarkdown` and `bundle`) — `friday tasks export`, `projects export` and `bundle` without `--json` print or save any 200 response, so an HTML page from a proxy can overwrite an existing `--out` file. Check for `text/markdown` first, as `friday skill` does.
+
+## M8 Convergence Backlog (Codex Pass 3)
+
+Codex passes 1 and 2 found 0 P1; their P2/P3 findings were fixed with regression tests. Codex Pass 3 on `f19ac02` found **0 P1**, plus 2 P2 and 1 P3, left open (line numbers as of `f19ac02`):
+
+- [ ] **[P2] Avoid unchecked history text when the denylist is unreadable** (`src/lib/history.ts:72`) — When migration v6 runs while the denylist is unreadable, `formerStatusNote()` stores the unchecked short wording ("Cancelled"/"Blocked"). If a denylist term later matches that wording, backup exports return 422. Use a neutral fallback when the list cannot be checked. Not reachable on the live data, which has no blocked or cancelled tasks.
+- [ ] **[P2] Preserve existing CLI shortcuts against older Friday servers** (`bin/friday.mjs:577-580`) — A newer CLI talking to a schema-5 server breaks `friday tasks start` and `friday tasks done`, because the old API rejects `ongoing` and `completed`. Send `in_progress` and `done`, which both server versions accept.
+- [ ] **[P3] Distinguish backlog from pending in cross-project task rows** (`src/components/Views.tsx:62`) — Deadlines and Assignments rows show the same unchecked checkbox for backlog and pending. Show the status icon or label there.
+- [ ] **[P3] First-start migration and the backup size limit** — The restore path checks the backup byte limit after generating legacy-status history, but the first-start migration cannot be refused, so a workspace already near `FRIDAY_MAX_BACKUP_MB` could exceed it and `GET /backup` would return 422 until the limit is raised.
