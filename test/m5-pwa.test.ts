@@ -451,7 +451,8 @@ describe("M5 pass 2 · P1: a restore confirmation is only for the workspace that
     assert.ok(sub.includes("if (!ownRestore.current) setChanged(true);"), "someone else's change is announced");
     assert.ok(d.includes("setCountedEpoch(workspaceEpoch.current);"), "counts are tied to the epoch they were read under");
     assert.ok(d.includes("if (workspaceEpoch.generation !== gen) continue;"), "a count that straddles a change is redone");
-    const restore = d.slice(d.indexOf("async function restore()"), d.indexOf("const busy ="));
+    // M6: busy moved above (the focus trap needs it first); restore() now ends at the render-time gate.
+    const restore = d.slice(d.indexOf("async function restore()"), d.indexOf("\n  const gate = restoreGate({ replacing"));
     const gateAt = restore.indexOf("const gate = restoreGate({");
     const sendAt = restore.indexOf("await api.restoreBackup(ready.text, replacing, countedEpoch)");
     assert.ok(gateAt > 0 && sendAt > gateAt, "re-checked right before sending, with the counted epoch");

@@ -11,6 +11,7 @@ import type {
 
 import { OFFLINE_WRITE_MESSAGE, serverMaybeReachable as reachable, WorkspaceEpoch, writeBlocked } from "./client-store";
 import type { ImportReport } from "./backup";
+import { FOCUS_TRAP_ALLOW } from "./focus-trap";
 
 /** The workspace epoch every response reports: subscribe to learn of a replaced workspace. */
 export const workspaceEpoch = new WorkspaceEpoch();
@@ -283,14 +284,55 @@ export async function copyText(text: string) {
     return true;
   } catch {
     // Fallback for non-secure contexts (e.g. intranet over plain http).
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
+    return fallbackCopy(document as unknown as CopyDocument, text);
   }
+}
+
+/** The slice of `document` the clipboard fallback uses (a structural type, so tests can fake it). */
+export interface CopyDocument {
+  activeElement: unknown;
+  body: CopyHost;
+  createElement(tag: "textarea"): CopyTextarea;
+  execCommand(command: "copy"): boolean;
+}
+interface CopyHost {
+  appendChild(node: unknown): unknown;
+}
+interface CopyTextarea {
+  value: string;
+  style: Record<string, string>;
+  setAttribute(name: string, value: string): void;
+  select(): void;
+  remove(): void;
+}
+
+/**
+ * execCommand("copy") from a hidden textarea. Mounted inside the open dialog (if focus is in one)
+ * and marked FOCUS_TRAP_ALLOW, so a modal's focus trap never pulls focus away before the copy
+ * runs; focus goes back where it was afterwards.
+ */
+export function fallbackCopy(doc: CopyDocument, text: string): boolean {
+  const prev = doc.activeElement as { focus?: () => void; closest?: (sel: string) => unknown } | null;
+  const dialog = typeof prev?.closest === "function" ? (prev.closest('[role="dialog"]') as CopyHost | null) : null;
+  const ta = doc.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute(FOCUS_TRAP_ALLOW, "");
+  ta.setAttribute("aria-hidden", "true");
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "0";
+  ta.style.left = "0";
+  ta.style.opacity = "0";
+  (dialog ?? doc.body).appendChild(ta);
+  let ok = false;
+  try {
+    ta.select();
+    ok = doc.execCommand("copy");
+  } catch {
+    ok = false;
+  } finally {
+    ta.remove();
+    prev?.focus?.();
+  }
+  return ok;
 }

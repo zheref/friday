@@ -7,7 +7,7 @@
 //    swallowed and focus returns to the modal.
 // Only the top-most modal acts (a stack), so nested overlays behave. Pure: DOM-shaped interfaces
 // only, so it is unit-testable with fakes; useFocusTrap() wires it to `document`.
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 export const FOCUSABLE = [
   "a[href]",
@@ -78,6 +78,16 @@ export class ModalStack {
 
 export const modalStack = new ModalStack();
 
+/**
+ * An element carrying this attribute may take focus while a modal is open, even outside it: the
+ * plain-HTTP clipboard fallback's hidden textarea must hold the selection through its synchronous
+ * execCommand("copy"). copyText() also mounts it inside the open dialog, so this is the backstop.
+ */
+export const FOCUS_TRAP_ALLOW = "data-focus-trap-allow";
+
+const allowed = (target: unknown) =>
+  !!target && typeof (target as { hasAttribute?: unknown }).hasAttribute === "function" && (target as Element).hasAttribute(FOCUS_TRAP_ALLOW);
+
 export interface TrapOptions {
   /** What Escape does when focus has escaped the modal (normally: close it). */
   onEscape?: () => void;
@@ -93,9 +103,17 @@ export interface TrapOptions {
  */
 export function createFocusTrap(container: TrapContainer, doc: { activeElement: unknown }, opts: TrapOptions) {
   const into = () => (tabbables(container)[0] ?? container).focus();
+  let released = false;
   return {
+    /** Stop containing focus now, before the modal unmounts (it ran an action that moves focus). */
+    release() {
+      released = true;
+    },
+    get released() {
+      return released;
+    },
     keydown(e: TrapKeyEvent) {
-      if (!opts.isTop() || container.isConnected === false) return;
+      if (released || !opts.isTop() || container.isConnected === false) return;
       const inside = container.contains(doc.activeElement);
       if (e.key === "Tab" && opts.tab !== false && inside) {
         // Always ours: the browser's own order would walk out of the modal at either end.
@@ -116,8 +134,8 @@ export function createFocusTrap(container: TrapContainer, doc: { activeElement: 
     focusin(e: { target?: unknown }) {
       // Closing: the DOM goes before the effects' cleanups, so the dialog's own "focus back to
       // where it was" must not be pulled into a dialog that no longer exists.
-      if (!opts.isTop() || container.isConnected === false) return;
-      if (!container.contains(e.target)) into();
+      if (released || !opts.isTop() || container.isConnected === false) return;
+      if (!container.contains(e.target) && !allowed(e.target)) into();
     },
   };
 }
@@ -125,14 +143,22 @@ export function createFocusTrap(container: TrapContainer, doc: { activeElement: 
 /**
  * Trap focus in `ref` while mounted. `onEscape` closes the modal when Escape arrives with focus
  * outside it; the container should carry tabIndex={-1} so a click on a non-focusable part of it
- * (an image) keeps focus inside.
+ * (an image) keeps focus inside. Returns `release()`: call it before running something that moves
+ * focus out of a modal that is about to close (the palette's actions), or the trap pulls it back.
+ *
+ * A LAYOUT effect, on purpose: React sets layout effects up before passive ones and tears them
+ * down first, Strict Mode's mount → unmount → mount replay included. So a dialog's own passive
+ * "focus the first field / give focus back to the trigger" effect always runs with the trap
+ * already off when it restores, wherever the two hooks are declared, and the trigger it captures
+ * on the replayed mount is still the real one.
  */
 export function useFocusTrap(ref: RefObject<HTMLElement | null>, onEscape?: () => void, { tab = true }: { tab?: boolean } = {}) {
   const escape = useRef(onEscape);
+  const releaseNow = useRef<(() => void) | null>(null);
   useEffect(() => {
     escape.current = onEscape;
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const id = modalStack.push();
@@ -141,10 +167,18 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, onEscape?: () =
     const onFocus = (e: FocusEvent) => trap.focusin(e);
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("focusin", onFocus, true);
-    return () => {
+    const off = () => {
+      // Idempotent: release() and then the unmount cleanup both call it.
+      trap.release();
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("focusin", onFocus, true);
       modalStack.remove(id);
     };
+    releaseNow.current = off;
+    return () => {
+      off();
+      if (releaseNow.current === off) releaseNow.current = null;
+    };
   }, [ref, tab]);
+  return useCallback(() => releaseNow.current?.(), []);
 }

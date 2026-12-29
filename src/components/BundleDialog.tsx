@@ -24,13 +24,14 @@ export function BundleDialog({ projects, initial, onClose }: { projects: Project
   const ids = projects.filter((p) => picked.has(p.id)).map((p) => p.id);
   const q = bundleQuery(ids);
 
+  const dialog = useRef<HTMLDivElement>(null);
+  // Before the focus effect (and a layout effect besides): giving focus back never races the trap.
+  useFocusTrap(dialog, onClose);
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;
     filter.current?.focus();
     return () => back?.focus?.();
   }, []);
-  const dialog = useRef<HTMLDivElement>(null);
-  useFocusTrap(dialog, onClose);
 
   const toggle = (id: string) =>
     setPicked((s) => {

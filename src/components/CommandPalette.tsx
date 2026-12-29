@@ -87,7 +87,7 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
   const hint = indexHint(index);
   const dialog = useRef<HTMLDivElement>(null);
   // Containment only: the palette cycles Tab itself (paletteTabTarget).
-  useFocusTrap(dialog, onClose, { tab: false });
+  const releaseTrap = useFocusTrap(dialog, onClose, { tab: false });
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLUListElement>(null);
@@ -129,8 +129,11 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
 
   function run(item: Item | undefined) {
     if (!item) return;
-    // Close first: an action may move focus (e.g. into the new-task field).
+    // Close first: an action may move focus (e.g. into the new-task field). The palette is still
+    // mounted until React commits the close, so its trap lets go NOW, or it would pull that
+    // focus straight back into the closing palette.
     ret.cancel();
+    releaseTrap();
     onClose();
     if (item.kind === "action") item.action.run();
     else if (item.kind === "hit") onPick(item.hit.doc);

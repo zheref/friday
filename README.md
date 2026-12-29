@@ -74,8 +74,14 @@ persistent LAN deployment (lanctl, launchd, AnteikuNET) is described in
 ```bash
 npm run typecheck                   # tsc --noEmit
 npm test                            # node:test suite; no extra deps
-npm run build && npm run smoke      # boots the build on free loopback ports with throwaway data dirs
+npm run build && env -u FRIDAY_URL npm run smoke
+                                    # boots the build on free loopback ports with throwaway data dirs
 ```
+
+**`FRIDAY_URL` changes what `npm run smoke` does.** With it set, smoke skips the isolated run
+and goes into external mode instead: it writes its checks into whatever live server the URL
+names, your real workspace included. `env -u FRIDAY_URL` keeps the isolated run even if your
+shell exports it for the CLI.
 
 Every script sets `NEXT_TELEMETRY_DISABLED=1`. When a Node 22.13–22.17 is installed under
 `~/.nvm`, the smoke test also proves the server and CLI on it. The same verbs are declared in
@@ -85,7 +91,7 @@ Every script sets `NEXT_TELEMETRY_DISABLED=1`. When a Node 22.13–22.17 is inst
 
 - **Empty workspace:** the UI shows an onboarding card with **Create first project** and **Load sample workspace**. The same seed is available as `POST /api/v1/seed` or `friday seed`. It refuses if projects already exist; `?force=1` / `--force` adds the sample projects alongside yours and never deletes anything.
 - **Backup:** `GET /api/v1/backup` (or `friday backup export --out backup.json`) returns every record as one JSON document. The export is validated against the restore rules first, so it never hands out a backup that won't import. If records written under older, looser rules can't be restored (for example a free-text deadline from M1), it refuses with a 422 that names each one, so you can fix them and export again. It also refuses (422) a backup larger than the server's restore limit (`FRIDAY_MAX_BACKUP_MB`, default 100), rather than producing a file the import would reject. Dates are checked as real calendar dates (`2026-02-30` is rejected), stored timestamps must be canonical ISO-8601 UTC with milliseconds (`YYYY-MM-DDTHH:mm:ss.sssZ`, so they sort correctly as text), and metadata may nest at most 32 levels. Attachments are included as metadata only; their files stay in `$FRIDAY_DATA_DIR/attachments`.
-- **Restore:** `POST /api/v1/backup` (or `friday backup import backup.json`) validates the whole document first, then imports it atomically with the original ids and timestamps. It refuses a non-empty workspace unless you pass `?mode=replace` / `--replace`. Like every CLI switch, `--replace` accepts only no value or `=true|false`, so `--replace=false` never replaces. A command given more arguments than it takes is a usage error (exit 2), so `--replace false` is refused, not run as `--replace`. An attachment row is restored only if its file is already present with the same sha256; otherwise it is skipped and listed in the report. To move machines, copy the data dir, or restore the JSON and copy `attachments/` alongside it.
+- **Restore:** `POST /api/v1/backup` (or `friday backup import backup.json`) validates the whole document first, then imports it atomically with the original ids and timestamps. It refuses a non-empty workspace unless you pass `?mode=replace` / `--replace`. Like every CLI switch, `--replace` accepts only no value or `=true|false`, so `--replace=false` never replaces. A command given more arguments than it takes is a usage error (exit 2), so `--replace false` is refused, not run as `--replace`. An attachment row is restored only if its file is already present with the same sha256; otherwise it is skipped and listed in the report. To move machines, copy the whole data dir. Or copy `attachments/` into the destination `FRIDAY_DATA_DIR` **first**, then restore the JSON: a row whose file isn't there at import time is skipped for good. Check the report's `skippedAttachments` afterwards.
 
 ## Data
 
@@ -149,7 +155,7 @@ API additions: `GET /api/v1/search?q=…[&types=task,note,…][&projectId=][&lim
 
 **No token configured (default):** the server is open, as in M1. `start` binds to loopback only. `start:intranet` without a token prints a warning, because anyone on your LAN could then read and change your data.
 
-**Access gate:** set `FRIDAY_ACCESS_TOKEN` (at least 16 characters), or put it in an owner-only dotenv file and point `FRIDAY_LAN_ENV_FILE` at it, e.g. `~/.config/friday/lan.env`. The file is parsed without any expansion or evaluation, only the `FRIDAY_*` keys are read, and the token is never logged or returned.
+**Access gate:** set `FRIDAY_ACCESS_TOKEN` (at least 16 characters), or put it in an owner-only dotenv file and point `FRIDAY_LAN_ENV_FILE` at it, e.g. `~/.config/friday/lan.env`. The file is parsed without any expansion or evaluation. Only `FRIDAY_ACCESS_TOKEN` and `FRIDAY_AUTH_LOOPBACK` are read from it; size limits come from the process environment (see `docs/OPERATIONS.md`). The token is never logged or returned.
 
 - **Loopback** requests (`127.0.0.1`, `::1`, `localhost`) pass without a token, unless `FRIDAY_AUTH_LOOPBACK=1` is set.
 - **Everything else** needs either `Authorization: Bearer <token>` (checked in constant time) or a session cookie from `/unlock`. The cookie is `HttpOnly; SameSite=Lax`, HMAC-signed, lasts 30 days, and becomes invalid when the token changes.

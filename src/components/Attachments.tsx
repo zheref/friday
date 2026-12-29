@@ -440,14 +440,15 @@ function Lightbox({ images, index, onIndex, onClose }: { images: Attachment[]; i
   const a = images[index];
   const close = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
+  // Tab stays in the lightbox; focus that slips out (a click on the image) comes back, and an
+  // Escape pressed meanwhile closes the LIGHTBOX — never the task panel underneath. Before the
+  // focus effect (and a layout effect besides): giving focus back never races the trap.
+  useFocusTrap(dialog, onClose);
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;
     close.current?.focus();
     return () => back?.focus?.();
   }, []);
-  // Tab stays in the lightbox; focus that slips out (a click on the image) comes back, and an
-  // Escape pressed meanwhile closes the LIGHTBOX — never the task panel underneath.
-  useFocusTrap(dialog, onClose);
   const step = (d: number) => onIndex((index + d + images.length) % images.length);
   return createPortal(
     <div

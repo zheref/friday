@@ -80,19 +80,37 @@ FRIDAY_ACCESS_TOKEN=<generate with: openssl rand -base64 32>
 # FRIDAY_AUTH_LOOPBACK=1     # also require the token from 127.0.0.1
 ```
 
-The file is parsed without expansion or evaluation, and only `FRIDAY_*` keys are read. The token
+The file is parsed without expansion or evaluation. The token
 is never logged or returned. If the file is unreadable, lacks the token, or the token is shorter
 than 16 characters, the gate fails **closed**: LAN clients get 503, and `serve.mjs` says why at
 startup. Rotating the token invalidates every browser session cookie. Restart with
 `lanctl restart friday` after editing it.
 
-Optional limits, set in the same file or the environment:
+`lan.env` is **only** for the access gate. The server reads exactly two keys from it,
+`FRIDAY_ACCESS_TOKEN` and `FRIDAY_AUTH_LOOPBACK`, and ignores anything else, including the size
+limits below.
 
-| Variable | Default |
-|---|---|
-| `FRIDAY_MAX_UPLOAD_MB` | 50 |
-| `FRIDAY_MAX_BUNDLE_MB` | 8 |
-| `FRIDAY_MAX_BACKUP_MB` | 100 |
+**Size limits** are read from the server process's own environment:
+
+| Variable | Default (MB) | Limits |
+|---|---|---|
+| `FRIDAY_MAX_UPLOAD_MB` | 50 | one attachment upload |
+| `FRIDAY_MAX_BUNDLE_MB` | 8 | a multi-project Markdown bundle (`GET /export`) |
+| `FRIDAY_MAX_BACKUP_MB` | 100 | a backup export or restore |
+
+To change one on the LAN deployment, put it in **`~/Code/Lan/env/friday.env`**. The launchd
+agent runs `lanctl run friday web`, which exports every variable in that file into the server
+process. Then run `lanctl restart friday`:
+
+```bash
+# ~/Code/Lan/env/friday.env
+FRIDAY_LAN_ENV_FILE=/Users/<you>/.config/friday/lan.env
+FRIDAY_DATA_DIR=/Users/<you>/.friday-data
+FRIDAY_MAX_UPLOAD_MB=200
+```
+
+Don't add them to the plist by hand: `lanctl restart|up|update` rewrites it. For a local
+`npm run start`, set them on the command line (`FRIDAY_MAX_BACKUP_MB=500 npm run start`).
 
 ## Data, backups and restore
 
@@ -114,8 +132,19 @@ refuses a data dir inside the source checkout.
   transaction and raises the workspace epoch, so open tabs reload instead of writing into the
   restored data. **A replace permanently deletes every attachment file the backup doesn't keep.**
   Copy `~/.friday-data/attachments/` first if those files matter.
-- **Moving machines:** copy the data dir, or restore the JSON and copy `attachments/` alongside
-  it (a file is re-attached only when its SHA-256 matches).
+- **Moving machines:** stop the server and copy the whole data dir, which is simplest. To move
+  with a JSON backup instead, the order matters:
+  1. Stop the destination server (`lanctl down friday`).
+  2. Copy the source's `attachments/` folder into the destination `FRIDAY_DATA_DIR`
+     (`~/.friday-data/attachments/`).
+  3. Start it again (`lanctl up friday`).
+  4. Import: `friday backup import friday-backup.json [--replace]`.
+
+  The import re-attaches an attachment only when its file is already on disk with the same
+  SHA-256. A row whose file is missing at import time is **skipped for good**, and copying the
+  file afterwards doesn't bring it back. Read the import report's `skippedAttachments`, which lists
+  each skipped row with its filename and reason. If it isn't empty, copy the missing files and run
+  the import again (`--replace`).
 
 Never edit `friday.db` by hand or point a second server at the same data dir.
 

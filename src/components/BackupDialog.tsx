@@ -37,6 +37,12 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
   const [downloading, setDownloading] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const first = useRef<HTMLButtonElement>(null);
+  const busy = step.t === "reading" || step.t === "restoring";
+  const dialog = useRef<HTMLDivElement>(null);
+  // Tab stays in the dialog; focus that slips out is pulled back; Escape then closes the dialog
+  // (unless a read or restore is running), never anything behind it. Declared before the focus
+  // effect below (and a layout effect besides), so giving focus back never races the trap.
+  useFocusTrap(dialog, () => !busy && onClose());
 
   /**
    * What a restore would replace, counted from the same lists the app shows, and the epoch they
@@ -179,11 +185,6 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
     }
   }
 
-  const busy = step.t === "reading" || step.t === "restoring";
-  const dialog = useRef<HTMLDivElement>(null);
-  // Tab stays in the dialog; focus that slips out is pulled back; Escape then closes the dialog
-  // (unless a read or restore is running), never anything behind it.
-  useFocusTrap(dialog, () => !busy && onClose());
   const gate = restoreGate({ replacing, understood, countedEpoch, currentEpoch: workspaceEpoch.current, counting, counted: current !== null });
 
   return (

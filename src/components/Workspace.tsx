@@ -1396,12 +1396,13 @@ function ProjectDescription({
 function HelpOverlay({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDivElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
+  // Before the focus effect (and a layout effect besides): giving focus back never races the trap.
+  useFocusTrap(dialog, onClose);
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;
     closeBtn.current?.focus();
     return () => back?.focus?.();
   }, []);
-  useFocusTrap(dialog, onClose);
   const rows: [string, string][] = [
     ["⌘K", "Command palette"],
     ["p", "New project"],

@@ -284,9 +284,21 @@ async function printOrWrite(data, out) {
   process.stderr.write(`wrote ${out}\n`);
 }
 
+/**
+ * The `{ markdown, … }` envelope of a `?format=json` export, checked BEFORE anything is written:
+ * a 200 that isn't one (an HTML page from a proxy, a captive portal, a wrong --url) is an API
+ * error (exit 1), and an existing --out file is left exactly as it was.
+ */
+function exportEnvelope(data, what) {
+  if (data === null || typeof data !== "object" || Array.isArray(data) || typeof data.markdown !== "string") {
+    die(`${what}: the server did not return a JSON export ({ markdown, … }); is --url a Friday server? Nothing was written.`, 1);
+  }
+  return data;
+}
+
 /** A Markdown export: printed (or --out), or with --json the server's {markdown, …} envelope (also honours --out). */
 async function exportMarkdown(p, flags) {
-  if (JSON_OUT) return printOrWrite(await request("GET", `${p}?format=json`), flags.out);
+  if (JSON_OUT) return printOrWrite(exportEnvelope(await request("GET", `${p}?format=json`), "export"), flags.out);
   const res = await request("GET", p, { raw: true });
   await writeOrPrint(await res.text(), flags.out);
 }
@@ -377,7 +389,7 @@ const commands = {
     const ids = typeof flags.projects === "string" ? flags.projects.split(",").map((x) => x.trim()).filter(Boolean) : null;
     if (ids && !ids.length) die("--projects needs at least one project id (omit it for every project)");
     const query = qs({ projectIds: ids?.join(","), format: JSON_OUT ? "json" : undefined });
-    if (JSON_OUT) return printOrWrite(await request("GET", `/export${query}`), flags.out);
+    if (JSON_OUT) return printOrWrite(exportEnvelope(await request("GET", `/export${query}`), "bundle"), flags.out);
     const res = await request("GET", `/export${query}`, { raw: true });
     await writeOrPrint(await res.text(), flags.out);
   },
