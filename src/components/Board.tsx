@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import { adjacentColumn, BOARD_COLUMNS, type BoardColumn, groupForBoard, isMove } from "@/lib/board";
-import { deadlineLabel, localYmd } from "@/lib/dates";
+import { deadlineLabel } from "@/lib/dates";
 import type { Task } from "@/lib/storage/types";
 
-import { Assignees, Dot, PriorityBadge, TASK_STATUS_LABEL } from "./ui";
+import { Assignees, Dot, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
 
 const DRAG_TYPE = "application/x-friday-task";
 
@@ -27,7 +27,7 @@ export function Board({ tasks, onMove, onOpen }: Props) {
   const [announce, setAnnounce] = useState("");
   const refocus = useRef<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const today = localYmd();
+  const today = useToday();
 
   // A moved card remounts in its new column; put focus back on it.
   useEffect(() => {

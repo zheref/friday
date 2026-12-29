@@ -127,12 +127,12 @@ describe("pass 12 · 4: after an import replaces the workspace, restored records
 
   test("the server sends the epoch (read before the route), the client checks it before using data", () => {
     const api = read("lib/api.ts");
-    assert.ok(api.indexOf("epoch = await readEpoch();") < api.indexOf("res = await fn(req"), "read before the route runs");
+    assert.ok(api.indexOf("epoch = await readEpoch();") < api.indexOf("res = await forWorkspace(sentFor"), "read before the route runs");
     assert.ok(api.includes('res.headers.set("x-friday-epoch", epoch);'));
     const client = read("lib/client.ts");
     assert.ok(client.indexOf('workspaceEpoch.see(res.headers.get("x-friday-epoch"))') < client.indexOf("json = text ? JSON.parse(text)"));
     const ws = read("components/Workspace.tsx");
-    assert.match(ws, /workspaceEpoch\.subscribe\(\(\) => \{\s*store\.reset\(\);\s*overviews\.current!\.reset\(\);\s*refreshRef\.current\(\);/);
+    assert.match(ws, /workspaceEpoch\.subscribe\(\(\) => \{\s*store\.reset\(\);\s*overviews\.current!\.reset\(\);[\s\S]{0,200}void reloadReplaced\(\);/);
   });
 
   test("OverviewSaves.reset forgets newer server copies, so the restored overview shows", async () => {

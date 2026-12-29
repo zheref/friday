@@ -16,12 +16,12 @@ import {
   optionLabel,
   reassignLabel,
 } from "@/lib/assignments";
-import { DEADLINE_BUCKET_LABEL, DEADLINE_BUCKETS, type DeadlineBucket, deadlineDay, deadlineLabel, deadlineToCommit, groupByDeadline, localYmd } from "@/lib/dates";
+import { DEADLINE_BUCKET_LABEL, DEADLINE_BUCKETS, type DeadlineBucket, deadlineDay, deadlineLabel, deadlineToCommit, groupByDeadline } from "@/lib/dates";
 import type { TaskPatch } from "@/lib/board";
 import { isFinished } from "@/lib/filters";
 import type { Project, Task } from "@/lib/storage/types";
 
-import { Assignees, Empty, PriorityBadge, TASK_STATUS_LABEL } from "./ui";
+import { Assignees, Empty, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
 
 interface ViewProps {
   tasks: Task[];
@@ -80,7 +80,7 @@ function SectionHead({ label, tone, count, extra }: { label: string; tone: strin
 
 function DeadlineInput({ task, onPatch }: { task: Task; onPatch: ViewProps["onPatch"] }) {
   const day = deadlineDay(task.deadline) ?? "";
-  const dl = deadlineLabel(task.deadline, localYmd());
+  const dl = deadlineLabel(task.deadline, useToday());
   // Typing a date fires a change per segment (month, day, year): each would PATCH and regroup
   // the row away from under the keyboard. The typed value stays here until Enter or blur; a
   // date picked from the calendar (a change not from a key) commits at once.
@@ -122,7 +122,7 @@ function DeadlineInput({ task, onPatch }: { task: Task; onPatch: ViewProps["onPa
 }
 
 export function DeadlinesView({ tasks, projects, onPatch, onOpen }: ViewProps) {
-  const today = localYmd();
+  const today = useToday();
   const groups = useMemo(() => groupByDeadline(tasks, today), [tasks, today]);
   const name = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const [showNone, setShowNone] = useState(true);

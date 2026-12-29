@@ -31,7 +31,7 @@ import {
   summarize,
   TaskStore,
 } from "@/lib/client-store";
-import { deadlineBucket, localYmd } from "@/lib/dates";
+import { deadlineBucket } from "@/lib/dates";
 import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, filtersToParams, isFinished, type TaskFilters } from "@/lib/filters";
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
@@ -47,7 +47,7 @@ import { MarkdownEditor, MarkdownView } from "./Markdown";
 import { SearchView } from "./SearchView";
 import { DecisionsSection, FilesSection, LinksSection, NotesSection } from "./Sections";
 import { TaskPanel } from "./TaskPanel";
-import { Assignees, deadlineInfo, Dot, Empty, PriorityBadge, TASK_STATUS_LABEL, ToastProvider, useToast } from "./ui";
+import { Assignees, deadlineInfo, Dot, Empty, PriorityBadge, TASK_STATUS_LABEL, ToastProvider, useToast, useToday } from "./ui";
 import { AssignmentsView, DeadlinesView } from "./Views";
 
 const TABS = ["tasks", "notes", "decisions", "links", "files"] as const;
@@ -145,6 +145,10 @@ function WorkspaceInner() {
   const [deepLink, setDeepLink] = useState<DeepLink | null>(null);
   // The keyboard cursor follows a TASK (by id), not a row number, across list changes.
   const [cursorId, setCursorId] = useState<string | null>(null);
+  // Bumped by j/k: the highlighted row then takes keyboard focus (its open button), so Enter —
+  // handled natively by the focused button — opens the task you see highlighted, wherever focus
+  // was before (a sidebar or filter button). Clicks and Tab move focus on their own.
+  const [cursorMoves, setCursorMoves] = useState(0);
   const [storeRev, bump] = useReducer((x: number) => x + 1, 0);
   const store = useRef(new TaskStore()).current;
   const patchQueue = useRef(new KeyedSerialQueue()).current;
@@ -158,7 +162,7 @@ function WorkspaceInner() {
   const newProjectRef = useRef<HTMLInputElement>(null);
   const newTaskRef = useRef<HTMLInputElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
-  const today = localYmd();
+  const today = useToday(); // moves on at local midnight: buckets, due filters, overdue badge
 
   // The selection RIGHT NOW, for async callbacks that outlive the render that created them.
   const selectedRef = useRef(selectedId);
@@ -178,20 +182,23 @@ function WorkspaceInner() {
   const openTask = useCallback((t: Task) => nav({ p: t.projectId, task: t.id }), [nav]);
   const closeTask = useCallback(() => nav({ task: null }), [nav]);
 
-  const loadProjects = useCallback(async () => {
+  /** Resolves true when THIS load's answer was applied (a newer load superseding it: false). */
+  const loadProjects = useCallback(async (): Promise<boolean> => {
     const load = projectLoads.next();
     setProjectsStatus("loading");
     try {
       const list = await api.projects();
-      if (!projectLoads.isCurrent(load)) return;
+      if (!projectLoads.isCurrent(load)) return false;
       setProjects(list);
       setOffline(false);
       setProjectsStatus("ok");
+      return true;
     } catch {
-      if (!projectLoads.isCurrent(load)) return;
+      if (!projectLoads.isCurrent(load)) return false;
       setOffline(true);
       setProjects((p) => p ?? []);
       setProjectsStatus("failed");
+      return false;
     }
   }, [projectLoads]);
 
@@ -200,29 +207,31 @@ function WorkspaceInner() {
    * an old project's save refreshes the project on screen, never the old one). Its answer is
    * applied only if it's still the latest load and the project is still selected.
    */
-  const loadCtx = useCallback(async () => {
+  const loadCtx = useCallback(async (): Promise<boolean> => {
     const ticket = ctxLoads.start();
-    if (!ticket.projectId) return (setCtx(null), setCtxLoading(false));
+    if (!ticket.projectId) return (setCtx(null), setCtxLoading(false), true);
     setCtxLoading(true);
     try {
       const next = await api.project(ticket.projectId);
-      if (!ctxLoads.accept(ticket)) return;
+      if (!ctxLoads.accept(ticket)) return false;
       setCtxLoading(false);
       store.ingest(next.tasks);
       setCtx(next);
       setCtxFailed(null);
+      return true;
     } catch (e) {
-      if (!ctxLoads.accept(ticket)) return;
+      if (!ctxLoads.accept(ticket)) return false;
       setCtxLoading(false);
       if (contextFailure(e) === "gone") {
         setCtx(null);
         setCtxFailed(null);
         nav({ p: null, task: null });
-        return;
+        return true;
       }
       // A transient failure (offline, 503): keep the loaded context — and every editor open
       // on it — on screen, and say so with a Retry.
       setCtxFailed(ticket.projectId);
+      return false;
     }
   }, [nav, ctxLoads, store]);
 
@@ -289,14 +298,33 @@ function WorkspaceInner() {
   useEffect(() => overviews.current!.subscribe(bump), []);
   // An import replaced the workspace (here, from the CLI or another tab): its records came back
   // with older timestamps, so start the newest-copy stores over and reload what's on screen.
+  // Until the restored workspace's project list and selected project have loaded, what's on
+  // screen is the OLD workspace's: say so, and keep writes blocked (client.ts) — even if the
+  // reload fails; Retry tries again. The cross-project index is dropped outright (it reloads).
+  const [staleData, setStaleData] = useState(false);
+  const loadProjectsRef = useRef(loadProjects);
+  loadProjectsRef.current = loadProjects;
+  const loadCtxRef = useRef(loadCtx);
+  loadCtxRef.current = loadCtx;
+  const reloadReplaced = useCallback(async () => {
+    const gen = workspaceEpoch.generation;
+    setIndexRev((r) => r + 1);
+    const [projectsOk, ctxOk] = await Promise.all([loadProjectsRef.current(), loadCtxRef.current()]);
+    if (projectsOk && ctxOk && workspaceEpoch.generation === gen) {
+      workspaceEpoch.settle(gen);
+      setStaleData(false);
+    }
+  }, []);
   useEffect(
     () =>
       workspaceEpoch.subscribe(() => {
         store.reset();
         overviews.current!.reset();
-        refreshRef.current();
+        setIndex(EMPTY_INDEX_STATE); // old rounds' answers no longer match: ignored
+        setStaleData(true);
+        void reloadReplaced();
       }),
-    [store],
+    [store, reloadReplaced],
   );
   useEffect(() => {
     loadProjects();
@@ -584,11 +612,11 @@ function WorkspaceInner() {
           break;
         case "j":
         case "ArrowDown":
-          if (listMode) (e.preventDefault(), setCursorId(moveCursor(visibleTasks, cursorId, 1)));
+          if (listMode) (e.preventDefault(), setCursorId(moveCursor(visibleTasks, cursorId, 1)), setCursorMoves((n) => n + 1));
           break;
         case "k":
         case "ArrowUp":
-          if (listMode) (e.preventDefault(), setCursorId(moveCursor(visibleTasks, cursorId, -1)));
+          if (listMode) (e.preventDefault(), setCursorId(moveCursor(visibleTasks, cursorId, -1)), setCursorMoves((n) => n + 1));
           break;
         case "Enter":
           // A focused button, link, checkbox… handles its own Enter: never also open a task.
@@ -787,6 +815,11 @@ function WorkspaceInner() {
 
       {/* ---- main ---- */}
       <main className="flex min-w-0 flex-1 flex-col">
+        {staleData && (
+          <div className="px-8 pt-4">
+            <ReplacedNotice onRetry={() => void reloadReplaced()} />
+          </div>
+        )}
         {view !== "project" ? (
           <>
             <header className="border-b border-line px-8 pb-4 pt-6">
@@ -983,7 +1016,7 @@ function WorkspaceInner() {
                         )}
                         <ul className="space-y-1.5">
                           {visibleTasks.map((t, i) => (
-                            <TaskRow key={t.id} task={t} active={i === cursor} onOpen={() => (setCursorId(t.id), openTask(t))} onToggle={() => patchTask(t, { status: t.status === "done" ? "todo" : "done" })} />
+                            <TaskRow key={t.id} task={t} active={i === cursor} focusKey={i === cursor ? cursorMoves : 0} onOpen={() => (setCursorId(t.id), openTask(t))} onToggle={() => patchTask(t, { status: t.status === "done" ? "todo" : "done" })} />
                           ))}
                         </ul>
                       </>
@@ -1034,6 +1067,18 @@ function LoadError({ message, onRetry }: { message: string; onRetry: () => void 
       <span className="size-1.5 rounded-full bg-amber" />
       {message}
       <button className="btn ml-auto py-0.5 text-[12px]" onClick={onRetry}>
+        Retry
+      </button>
+    </div>
+  );
+}
+
+/** The workspace was restored while open: the data shown is old until it reloads. */
+function ReplacedNotice({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div role="status" className="flex items-center gap-3 rounded-lg border border-amber/30 bg-amber/5 px-4 py-2.5 text-[13px] text-amber">
+      <span className="flex-1">This workspace was just restored from a backup. Loading its current data — changes are paused until then.</span>
+      <button className="btn py-1 text-[12px]" onClick={onRetry}>
         Retry
       </button>
     </div>
@@ -1101,11 +1146,16 @@ function Onboarding({ onCreate, onSample }: { onCreate: () => void; onSample: ()
   );
 }
 
-function TaskRow({ task, active, onOpen, onToggle }: { task: Task; active: boolean; onOpen: () => void; onToggle: () => void }) {
+function TaskRow({ task, active, focusKey, onOpen, onToggle }: { task: Task; active: boolean; focusKey: number; onOpen: () => void; onToggle: () => void }) {
   const ref = useRef<HTMLLIElement>(null);
+  const openRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: "nearest" });
   }, [active]);
+  // The cursor moved here by keyboard (focusKey > 0, new on each move): focus follows it.
+  useEffect(() => {
+    if (active && focusKey > 0) openRef.current?.focus({ preventScroll: true });
+  }, [active, focusKey]);
   const dl = deadlineInfo(task.deadline);
   const finished = isFinished(task.status);
   return (
@@ -1123,7 +1173,7 @@ function TaskRow({ task, active, onOpen, onToggle }: { task: Task; active: boole
       >
         <Dot status={task.status} />
       </button>
-      <button onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+      <button ref={openRef} onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left">
         <span className={`min-w-0 flex-1 truncate text-sm ${finished ? "text-muted line-through" : ""}`}>{task.title}</span>
         {task.status === "blocked" && <span className="text-[11px] text-danger">{TASK_STATUS_LABEL.blocked}</span>}
         <Assignees assignees={task.assignees} />
@@ -1177,6 +1227,7 @@ function ProjectDescription({
   const tickInPreview = (text: string) => dispatch({ t: "edit", patch: { text } });
   const open = (restore?: string) => {
     typed.current = false;
+    closing.current = false;
     dispatch({ t: "open", base: { text: shown } });
     if (restore !== undefined) dispatch({ t: "edit", patch: { text: restore } });
     setRestoring(restore !== undefined);
@@ -1184,18 +1235,31 @@ function ProjectDescription({
   };
   const toggle = onToggle;
   const commit = () => {
+    closing.current = true;
     const text = overviewToSend(d, restoring);
     setEditing(false);
     if (restoring) onDiscard();
     if (text !== undefined) onSave(text, editorChange(typed.current, restoring));
   };
-  const cancel = () => setEditing(false);
+  // Closing (cancel or save) is decided: a blur as the editor unmounts must not commit again.
+  const closing = useRef(false);
+  const cancel = () => {
+    closing.current = true;
+    setEditing(false);
+  };
+  // The whole editor, not just its textarea: Escape / ⌘S from the Split/Preview buttons or a
+  // preview checkbox must cancel or save too (focus there, the textarea never sees the key).
+  const onEditorKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") (e.stopPropagation(), e.preventDefault(), cancel());
+    else if ((e.metaKey || e.ctrlKey) && (e.key === "Enter" || e.key === "s")) (e.preventDefault(), commit());
+  };
   if (editing) {
     return (
       <div
         className="mt-3 space-y-2"
         // Save when focus leaves the editor entirely (toolbar and mode buttons stay inside).
-        onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && commit()}
+        onBlur={(e) => !closing.current && !e.currentTarget.contains(e.relatedTarget as Node | null) && commit()}
+        onKeyDown={onEditorKey}
       >
         <MarkdownEditor
           autoFocus
@@ -1205,10 +1269,6 @@ function ProjectDescription({
           onChange={setValue}
           onToggleTask={tickInPreview}
           placeholder="Project overview (Markdown) — goals, constraints, where things live…"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") (e.stopPropagation(), cancel());
-            if ((e.metaKey || e.ctrlKey) && (e.key === "Enter" || e.key === "s")) (e.preventDefault(), commit());
-          }}
         />
         <div className="flex gap-2 text-[11px]">
           <button className="btn-accent py-1 text-[12px]" onMouseDown={(e) => e.preventDefault()} onClick={commit}>

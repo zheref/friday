@@ -82,17 +82,47 @@ function link({ text, start, end }: Edit): Edit {
     : { text: text.slice(0, start) + out + text.slice(end), start: start + 1, end: start + 1 + label.length };
 }
 
+/** The longest run of backticks in `s` (0 if none). */
+const longestTicks = (s: string) => Math.max(0, ...(s.match(/`+/g) ?? []).map((r) => r.length));
+
+/**
+ * Inline code that keeps the selection's own backticks: the delimiter is one backtick longer
+ * than the longest run inside, and a space pads both sides when the text starts or ends with a
+ * backtick (or has a space at both ends — one of each is stripped when read back). A selection
+ * that is exactly one such code span is unwrapped.
+ */
+function inlineCode(e: Edit): Edit {
+  const sel = e.text.slice(e.start, e.end);
+  const spaced = sel.length > 1 && sel.startsWith(" ") && sel.endsWith(" ") && !!sel.trim();
+  if (!sel.includes("`") && !spaced) return wrap(e, "`", PLACEHOLDER.code);
+  const open = /^`+/.exec(sel)?.[0];
+  if (open && sel.length > open.length * 2 && sel.endsWith(open) && !sel.endsWith("`" + open)) {
+    let inner = sel.slice(open.length, -open.length);
+    const runs = inner.match(/`+/g) ?? [];
+    if (!runs.some((r) => r.length === open.length)) {
+      if (inner.length > 1 && inner.startsWith(" ") && inner.endsWith(" ") && inner.trim()) inner = inner.slice(1, -1);
+      return { text: e.text.slice(0, e.start) + inner + e.text.slice(e.end), start: e.start, end: e.start + inner.length };
+    }
+  }
+  const fence = "`".repeat(longestTicks(sel) + 1);
+  const pad = /^`|`$/.test(sel) || spaced ? " " : "";
+  const at = e.start + fence.length + pad.length;
+  return { text: e.text.slice(0, e.start) + fence + pad + sel + pad + fence + e.text.slice(e.end), start: at, end: at + sel.length };
+}
+
 function code(e: Edit): Edit {
   const sel = e.text.slice(e.start, e.end);
-  if (!sel.includes("\n")) return wrap(e, "`", PLACEHOLDER.code);
+  if (!sel.includes("\n")) return inlineCode(e);
   // Multi-line → fenced block on its own lines.
   const before = e.text.slice(0, e.start);
   const after = e.text.slice(e.end);
   const lead = before === "" || before.endsWith("\n") ? "" : "\n";
   const trail = after === "" || after.startsWith("\n") ? "" : "\n";
   const body = sel.replace(/\n$/, "");
-  const block = `${lead}\`\`\`\n${body}\n\`\`\`${trail}`;
-  const at = e.start + lead.length + 4;
+  // Longer than any backtick run inside, so a ``` line in the selection can't close it early.
+  const fence = "`".repeat(Math.max(3, longestTicks(body) + 1));
+  const block = `${lead}${fence}\n${body}\n${fence}${trail}`;
+  const at = e.start + lead.length + fence.length + 1;
   return { text: before + block + after, start: at, end: at + body.length };
 }
 

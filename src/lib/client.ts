@@ -29,7 +29,13 @@ export function redirectToUnlock() {
   window.location.assign(`/unlock?next=${encodeURIComponent(next)}`);
 }
 
+/** Writes still allowed while the restored workspace's data loads: restore again, sign out. */
+const ALLOWED_WHILE_STALE = /^\/(backup|auth)(\/|\?|$)/;
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (init.method && init.method !== "GET" && workspaceEpoch.stale && !ALLOWED_WHILE_STALE.test(path)) {
+    throw new ApiError(409, "The workspace was just restored from a backup — wait for it to load, then try again");
+  }
   const res = await fetch(`/api/v1${path}`, {
     ...init,
     credentials: "same-origin",

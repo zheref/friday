@@ -39,6 +39,17 @@ export class WorkspaceEpoch extends Emitter {
   private highest: number | null = null;
   /** Bumped on every replacement seen: work begun under an older generation is stale. */
   generation = 0;
+  /**
+   * Since the last replacement, the data on screen is the OLD workspace's until the app has
+   * reloaded it (settle): writes are refused meanwhile — they'd act on records that may not
+   * exist, or exist differently, in the restored workspace.
+   */
+  stale = false;
+
+  /** The app reloaded its data under generation `gen`: unblock writes if nothing newer came. */
+  settle(gen: number) {
+    if (gen === this.generation) this.stale = false;
+  }
 
   /** The highest epoch seen (what writes are sent for), or null before any response. */
   get current(): string | null {
@@ -57,6 +68,7 @@ export class WorkspaceEpoch extends Emitter {
     if (e > this.highest) {
       this.highest = e;
       this.generation++;
+      this.stale = true;
       this.emit();
     }
     return true;

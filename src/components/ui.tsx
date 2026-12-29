@@ -1,8 +1,9 @@
 "use client";
 
-import { createContext, useCallback, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
-import { deadlineLabel, localYmd } from "@/lib/dates";
+import { deadlineLabel } from "@/lib/dates";
+import { todayClock } from "@/lib/today";
 import type { Assignee, AssigneeKind, ProjectStatus, TaskPriority, TaskStatus } from "@/lib/storage/types";
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
@@ -48,9 +49,14 @@ export function Empty({ children }: { children: React.ReactNode }) {
   return <div className="rounded-lg border border-dashed border-line px-6 py-10 text-center text-sm text-muted">{children}</div>;
 }
 
+/** The local calendar day, kept current across midnight (lib/today.ts): re-renders when it changes. */
+export function useToday(): string {
+  return useSyncExternalStore(todayClock.subscribe, todayClock.get, todayClock.get);
+}
+
 /** Deadline label relative to the user's local today (shared logic: lib/dates.ts). */
 export function deadlineInfo(deadline: string | null): { text: string; tone: string } | null {
-  return deadlineLabel(deadline, localYmd());
+  return deadlineLabel(deadline, todayClock.get()); // the shared day (callers re-render via useToday)
 }
 
 const ASSIGNEE_TONE: Record<AssigneeKind, string> = { agent: "text-cyan/80", self: "text-amber/80", person: "text-ink-2" };

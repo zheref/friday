@@ -17,6 +17,7 @@ import {
   UnsupportedStorageAdapterError,
   getStorage,
 } from "./storage";
+import { forWorkspace, STALE_WRITE_MESSAGE } from "./storage/write-context";
 
 export class HttpError extends Error {
   readonly status: number;
@@ -74,6 +75,7 @@ export function handle<P = Record<string, never>>(fn: (req: Request, params: P) 
   return async (req: Request, ctx: Ctx<P>) => {
     let res: Response;
     let epoch: string | null = null;
+    let sentFor: string | null = null;
     try {
       assertSameOrigin(req);
       if (!opts.public) assertAccess(req);
@@ -84,13 +86,15 @@ export function handle<P = Record<string, never>>(fn: (req: Request, params: P) 
       if (!opts.public) {
         epoch = await readEpoch();
         // A write made for an older workspace (queued or in flight across an import) must not
-        // land on the restored records that reuse its ids.
-        const sentFor = req.headers.get("x-friday-epoch");
-        if (epoch && sentFor && req.method !== "GET" && req.method !== "HEAD" && Number(sentFor) < Number(epoch)) {
-          throw new HttpError(409, "The workspace was replaced (restored from a backup) — reload to continue");
-        }
+        // land on the restored records that reuse its ids. Refused here early, and — what makes
+        // it airtight — re-checked inside the storage transaction that writes (write-context):
+        // an import can still run while this request's body is being read.
+        const isWrite = req.method !== "GET" && req.method !== "HEAD";
+        sentFor = isWrite && /^\d+$/.test(req.headers.get("x-friday-epoch") ?? "") ? req.headers.get("x-friday-epoch") : null;
+        if (epoch && sentFor && Number(sentFor) < Number(epoch)) throw new HttpError(409, STALE_WRITE_MESSAGE);
       }
-      res = await fn(req, (await ctx?.params) ?? ({} as P));
+      const params = (await ctx?.params) ?? ({} as P);
+      res = await forWorkspace(sentFor, () => fn(req, params));
     } catch (err) {
       res = errorResponse(err);
     }

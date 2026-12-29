@@ -32,6 +32,9 @@ export interface AssignmentGroup<T> {
 export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignees">>(tasks: T[], { includeCancelled = false } = {}): AssignmentGroup<T>[] {
   const groups = ASSIGNMENT_GROUPS.map((key) => ({ key, buckets: new Map<string, AssigneeBucket<T>>(), ids: { open: new Set<string>(), done: new Set<string>() } }));
   const byKey = new Map(groups.map((g) => [g.key, g]));
+  // A task is listed once per bucket even if it names the same person twice ("me" and "Me"):
+  // a Set, not bucket.includes() — that scan made grouping quadratic in a bucket's size.
+  const member = new Set<string>();
   const place = (key: AssignmentGroupKey, name: string, t: T) => {
     const g = byKey.get(key)!;
     // "self" is one person however their name was typed ("me", "Sergio"…).
@@ -42,7 +45,8 @@ export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignee
     let b = g.buckets.get(folded);
     if (!b) g.buckets.set(folded, (b = { name: bucketName, open: [], done: [] }));
     const side = isFinished(t.status) ? "done" : "open";
-    if (!b[side].includes(t)) b[side].push(t);
+    const k = `${key}\u0000${folded}\u0000${t.id}`;
+    if (!member.has(k)) (member.add(k), b[side].push(t));
     g.ids[side].add(t.id);
   };
   for (const t of tasks) {

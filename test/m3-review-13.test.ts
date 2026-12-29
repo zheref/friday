@@ -172,8 +172,8 @@ describe("pass 13 · 6: /projects loads are latest-only and count toward the sea
   test("Workspace.tsx applies only the latest /projects answer (list and status)", () => {
     const src = read("components/Workspace.tsx");
     const fn = src.slice(src.indexOf("const loadProjects = useCallback("), src.indexOf("}, [projectLoads]);"));
-    assert.equal((fn.match(/if \(!projectLoads\.isCurrent\(load\)\) return;/g) ?? []).length, 2, "success and failure");
-    assert.ok(fn.indexOf("isCurrent(load)) return;") < fn.indexOf("setProjects(list);"));
+    assert.equal((fn.match(/if \(!projectLoads\.isCurrent\(load\)\) return false;/g) ?? []).length, 2, "success and failure");
+    assert.ok(fn.indexOf("isCurrent(load)) return false;") < fn.indexOf("setProjects(list);"));
   });
 });
 

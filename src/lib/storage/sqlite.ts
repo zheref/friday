@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { laterThan } from "./clock";
+import { expectedEpoch, STALE_WRITE_MESSAGE } from "./write-context";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -199,9 +200,19 @@ export class SqliteStorageAdapter implements StorageAdapter {
     }
   }
 
+  /**
+   * One write transaction. Every mutation runs in one, so its statements (an insert and the
+   * project touch, say) commit or roll back together, and the workspace epoch a request's write
+   * was made for (write-context.ts) is checked under the same lock as the write itself.
+   */
   private tx<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      const expected = expectedEpoch();
+      if (expected !== undefined) {
+        const cur = Number(this.get("SELECT value FROM meta WHERE key = 'epoch'")?.value ?? 0);
+        if (cur > Number(expected)) throw new StorageError(STALE_WRITE_MESSAGE, "conflict");
+      }
       const out = fn();
       this.db.exec("COMMIT");
       return out;
@@ -284,17 +295,19 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const ts = now();
     const id = newId("prj");
     this.guard(() =>
-      this.run(
-        `INSERT INTO projects (id, name, description, status, metadata, created_at, updated_at)
-         VALUES ($id, $name, $description, $status, $metadata, $ts, $ts)`,
-        {
-          id,
-          name: input.name,
-          description: input.description ?? "",
-          status: input.status ?? "active",
-          metadata: JSON.stringify(input.metadata ?? {}),
-          ts,
-        },
+      this.tx(() =>
+        this.run(
+          `INSERT INTO projects (id, name, description, status, metadata, created_at, updated_at)
+           VALUES ($id, $name, $description, $status, $metadata, $ts, $ts)`,
+          {
+            id,
+            name: input.name,
+            description: input.description ?? "",
+            status: input.status ?? "active",
+            metadata: JSON.stringify(input.metadata ?? {}),
+            ts,
+          },
+        ),
       ),
     );
     return (await this.getProject(id))!;
@@ -320,10 +333,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async deleteProject(id: string): Promise<boolean> {
-    const files = this.all("SELECT id FROM attachments WHERE project_id = $id", { id }).map((r) => String(r.id));
-    const res = this.run("DELETE FROM projects WHERE id = $id", { id });
-    if (res.changes) files.forEach((f) => this.removeBlob(f));
-    return res.changes > 0;
+    const { files, changes } = this.tx(() => ({
+      files: this.all("SELECT id FROM attachments WHERE project_id = $id", { id }).map((r) => String(r.id)),
+      changes: this.run("DELETE FROM projects WHERE id = $id", { id }).changes,
+    }));
+    if (changes) files.forEach((f) => this.removeBlob(f)); // only once the delete committed
+    return changes > 0;
   }
 
   private touchProject(id: string) {
@@ -495,7 +510,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async deleteTask(id: string): Promise<boolean> {
-    return this.run("DELETE FROM tasks WHERE id = $id", { id }).changes > 0;
+    return this.tx(() => this.run("DELETE FROM tasks WHERE id = $id", { id }).changes > 0);
   }
 
   // ---- notes ----------------------------------------------------------------
@@ -528,16 +543,20 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createNote(input: NoteCreate): Promise<Note> {
-    this.requireProject(input.projectId);
     const id = newId("note");
     const ts = now();
+    // The insert and the project touch together: a touch refused (the project's stamp at the
+    // year-9999 ceiling) rolls the insert back — no orphan note for a retry to duplicate.
     this.guard(() =>
-      this.run(
-        "INSERT INTO notes (id, project_id, title, body, created_at, updated_at) VALUES ($id, $p, $title, $body, $ts, $ts)",
-        { id, p: input.projectId, title: input.title, body: input.body ?? "", ts },
-      ),
+      this.tx(() => {
+        this.requireProject(input.projectId);
+        this.run(
+          "INSERT INTO notes (id, project_id, title, body, created_at, updated_at) VALUES ($id, $p, $title, $body, $ts, $ts)",
+          { id, p: input.projectId, title: input.title, body: input.body ?? "", ts },
+        );
+        this.touchProject(input.projectId);
+      }),
     );
-    this.touchProject(input.projectId);
     return (await this.getNote(id))!;
   }
 
@@ -560,7 +579,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async deleteNote(id: string): Promise<boolean> {
-    return this.run("DELETE FROM notes WHERE id = $id", { id }).changes > 0;
+    return this.tx(() => this.run("DELETE FROM notes WHERE id = $id", { id }).changes > 0);
   }
 
   // ---- decisions ------------------------------------------------------------
@@ -598,28 +617,30 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createDecision(input: DecisionCreate): Promise<Decision> {
-    this.requireProject(input.projectId);
     const id = newId("dec");
     const ts = now();
     const status = input.status ?? "accepted";
     this.guard(() =>
-      this.run(
-        `INSERT INTO decisions (id, project_id, title, status, context, decision, consequences, decided_at, created_at, updated_at)
-         VALUES ($id, $p, $title, $status, $context, $decision, $consequences, $decidedAt, $ts, $ts)`,
-        {
-          id,
-          p: input.projectId,
-          title: input.title,
-          status,
-          context: input.context ?? "",
-          decision: input.decision ?? "",
-          consequences: input.consequences ?? "",
-          decidedAt: input.decidedAt ?? (status === "accepted" ? ts : null),
-          ts,
-        },
-      ),
+      this.tx(() => {
+        this.requireProject(input.projectId);
+        this.run(
+          `INSERT INTO decisions (id, project_id, title, status, context, decision, consequences, decided_at, created_at, updated_at)
+           VALUES ($id, $p, $title, $status, $context, $decision, $consequences, $decidedAt, $ts, $ts)`,
+          {
+            id,
+            p: input.projectId,
+            title: input.title,
+            status,
+            context: input.context ?? "",
+            decision: input.decision ?? "",
+            consequences: input.consequences ?? "",
+            decidedAt: input.decidedAt ?? (status === "accepted" ? ts : null),
+            ts,
+          },
+        );
+        this.touchProject(input.projectId); // with the insert (see createNote)
+      }),
     );
-    this.touchProject(input.projectId);
     return (await this.getDecision(id))!;
   }
 
@@ -651,7 +672,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async deleteDecision(id: string): Promise<boolean> {
-    return this.run("DELETE FROM decisions WHERE id = $id", { id }).changes > 0;
+    return this.tx(() => this.run("DELETE FROM decisions WHERE id = $id", { id }).changes > 0);
   }
 
   // ---- links ----------------------------------------------------------------
@@ -683,20 +704,22 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   async createLink(input: LinkCreate): Promise<ProjectLink> {
     if (input.fromProjectId === input.toProjectId) throw new StorageError("A project cannot link to itself", "invalid");
-    this.requireProject(input.fromProjectId);
-    this.requireProject(input.toProjectId);
     const id = newId("lnk");
     this.guard(() =>
-      this.run(
-        "INSERT INTO project_links (id, from_project_id, to_project_id, kind, note, created_at) VALUES ($id, $f, $t, $kind, $note, $ts)",
-        { id, f: input.fromProjectId, t: input.toProjectId, kind: input.kind ?? "relates_to", note: input.note ?? "", ts: now() },
-      ),
+      this.tx(() => {
+        this.requireProject(input.fromProjectId);
+        this.requireProject(input.toProjectId);
+        this.run(
+          "INSERT INTO project_links (id, from_project_id, to_project_id, kind, note, created_at) VALUES ($id, $f, $t, $kind, $note, $ts)",
+          { id, f: input.fromProjectId, t: input.toProjectId, kind: input.kind ?? "relates_to", note: input.note ?? "", ts: now() },
+        );
+      }),
     );
     return (await this.getLink(id))!;
   }
 
   async deleteLink(id: string): Promise<boolean> {
-    return this.run("DELETE FROM project_links WHERE id = $id", { id }).changes > 0;
+    return this.tx(() => this.run("DELETE FROM project_links WHERE id = $id", { id }).changes > 0);
   }
 
   // ---- attachments ----------------------------------------------------------
@@ -773,31 +796,33 @@ export class SqliteStorageAdapter implements StorageAdapter {
     fs.writeFileSync(target, input.data, { mode: 0o600 });
     try {
       this.guard(() =>
-        this.run(
-          `INSERT INTO attachments (id, project_id, task_id, filename, mime_type, size, sha256, created_at)
-           VALUES ($id, $p, $t, $filename, $mime, $size, $sha, $ts)`,
-          {
-            id,
-            p: input.projectId,
-            t: input.taskId ?? null,
-            filename,
-            mime: input.mimeType || "application/octet-stream",
-            size: input.data.byteLength,
-            sha: sha256,
-            ts: now(),
-          },
-        ),
+        this.tx(() => {
+          this.run(
+            `INSERT INTO attachments (id, project_id, task_id, filename, mime_type, size, sha256, created_at)
+             VALUES ($id, $p, $t, $filename, $mime, $size, $sha, $ts)`,
+            {
+              id,
+              p: input.projectId,
+              t: input.taskId ?? null,
+              filename,
+              mime: input.mimeType || "application/octet-stream",
+              size: input.data.byteLength,
+              sha: sha256,
+              ts: now(),
+            },
+          );
+          this.touchProject(input.projectId); // with the insert: a refused touch leaves no row
+        }),
       );
     } catch (err) {
       this.removeBlob(id);
       throw err;
     }
-    this.touchProject(input.projectId);
     return (await this.getAttachment(id))!;
   }
 
   async deleteAttachment(id: string): Promise<boolean> {
-    const ok = this.run("DELETE FROM attachments WHERE id = $id", { id }).changes > 0;
+    const ok = this.tx(() => this.run("DELETE FROM attachments WHERE id = $id", { id }).changes > 0);
     if (ok) this.removeBlob(id);
     return ok;
   }
