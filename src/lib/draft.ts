@@ -1,0 +1,91 @@
+// An editor's draft with per-field edit revisions. Pure: components keep one in a reducer.
+//
+//   value  what the editor shows
+//   base   the newest SERVER copy the draft is measured against
+//   revs   for each field the user has touched, how many times it has been edited
+//
+// A field is "touched" from the user's first edit to it until a save confirms exactly that
+// revision. Newer server copies (rebase) replace only untouched fields. Comparing values with
+// the base can't tell "untouched" from "changed back to the original"; revisions can, so a
+// correction typed while a save is in flight survives that save's confirmation.
+
+export type Revs<T> = Partial<Record<keyof T, number>>;
+
+export interface Draft<T extends object> {
+  value: T;
+  base: T;
+  revs: Revs<T>;
+}
+
+export const openDraft = <T extends object>(base: T): Draft<T> => ({ value: base, base, revs: {} });
+
+/** The user edited these fields. */
+export function editDraft<T extends object>(d: Draft<T>, patch: Partial<T>): Draft<T> {
+  const revs = { ...d.revs };
+  for (const k of Object.keys(patch) as (keyof T)[]) revs[k] = (revs[k] ?? 0) + 1;
+  return { ...d, value: { ...d.value, ...patch }, revs };
+}
+
+/** A newer server copy arrived: untouched fields follow it; touched ones keep the user's value. */
+export function rebaseDraft<T extends object>(d: Draft<T>, incoming: T): Draft<T> {
+  const value = { ...incoming };
+  for (const k of Object.keys(d.revs) as (keyof T)[]) value[k] = d.value[k];
+  return { value, base: incoming, revs: d.revs };
+}
+
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * What a save should send: the touched fields (of `fields`) whose value differs from the base.
+ * Fields the user never touched are never sent, so a save can't revert someone else's change.
+ * `norm` maps a field's value before comparing and sending (e.g. "" → null).
+ */
+export function draftChanges<T extends object>(
+  d: Draft<T>,
+  fields: readonly (keyof T)[],
+  norm: (k: keyof T, v: unknown) => unknown = (_k, v) => v,
+): Partial<T> {
+  const out: Partial<T> = {};
+  for (const k of fields) {
+    if (!(k in d.revs)) continue;
+    const v = norm(k, d.value[k]);
+    if (!same(v, norm(k, d.base[k]))) out[k] = v as T[keyof T];
+  }
+  return out;
+}
+
+/**
+ * A save of the revisions in `sent` succeeded (and `rebaseDraft` has applied the saved copy).
+ * Fields not edited again since are untouched once more; fields edited while the save was in
+ * flight stay touched — their newer value is still the user's.
+ */
+export function confirmDraft<T extends object>(d: Draft<T>, sent: Revs<T>): Draft<T> {
+  const revs = { ...d.revs };
+  for (const k of Object.keys(sent) as (keyof T)[]) if (revs[k] === sent[k]) delete revs[k];
+  return { ...d, revs };
+}
+
+export type DraftAction<T extends object> =
+  | { t: "open"; base: T }
+  | { t: "edit"; patch: Partial<T> }
+  | { t: "rebase"; incoming: T }
+  | { t: "confirm"; sent: Revs<T> };
+
+/** The draft as a React reducer. */
+export function draftReducer<T extends object>(d: Draft<T>, a: DraftAction<T>): Draft<T> {
+  switch (a.t) {
+    case "open":
+      return openDraft(a.base);
+    case "edit":
+      return editDraft(d, a.patch);
+    case "rebase":
+      return rebaseDraft(d, a.incoming);
+    case "confirm":
+      return confirmDraft(d, a.sent);
+  }
+}
+
+/** The newer of two copies of a record, by version (updatedAt). */
+export function newer<T extends { updatedAt: string }>(a: T, b: T | null | undefined): T {
+  return b && b.updatedAt > a.updatedAt ? b : a;
+}

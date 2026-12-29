@@ -338,7 +338,25 @@ interface Line {
   n: number;
 }
 
-const FENCE = /^( {0,3})(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/;
+/**
+ * An opening code fence: up to 3 spaces, 3+ backticks or tildes, then an info string with no
+ * backtick; its first word is the language. A plain scan, not a regex: the old pattern's
+ * overlapping repetitions backtracked quadratically on a long unmatched fence-like line.
+ */
+function matchFence(s: string): { indent: number; marks: string; lang: string } | null {
+  let i = 0;
+  while (i < 3 && s[i] === " ") i++;
+  const ch = s[i];
+  if (ch !== "`" && ch !== "~") return null;
+  let j = i;
+  while (s[j] === ch) j++;
+  if (j - i < 3 || s.indexOf("`", j) !== -1) return null;
+  let k = j;
+  while (s[k] === " " || s[k] === "\t") k++;
+  let e = k;
+  while (e < s.length && !/\s/.test(s[e])) e++;
+  return { indent: i, marks: s.slice(i, j), lang: s.slice(k, e) };
+}
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const QUOTE = /^ {0,3}> ?/;
@@ -376,7 +394,7 @@ function isTableStart(lines: Line[], i: number): boolean {
 
 function startsBlock(lines: Line[], i: number): boolean {
   const s = lines[i].s;
-  return FENCE.test(s) || HEADING.test(s) || HR.test(s) || QUOTE.test(s) || LIST_ITEM.test(s) || isTableStart(lines, i);
+  return matchFence(s) !== null || HEADING.test(s) || HR.test(s) || QUOTE.test(s) || LIST_ITEM.test(s) || isTableStart(lines, i);
 }
 
 /**
@@ -403,9 +421,9 @@ function parseBlocks(lines: Line[], depth: number): Block[] {
     }
 
     budget.blocks--;
-    const fence = FENCE.exec(s);
+    const fence = matchFence(s);
     if (fence) {
-      const [, ind, marks, lang] = fence;
+      const { indent, marks, lang } = fence;
       const body: string[] = [];
       i++;
       while (i < lines.length) {
@@ -414,7 +432,7 @@ function parseBlocks(lines: Line[], depth: number): Block[] {
           i++;
           break;
         }
-        body.push(lines[i].s.slice(Math.min(ind.length, indentOf(lines[i].s))));
+        body.push(lines[i].s.slice(Math.min(indent, indentOf(lines[i].s))));
         i++;
       }
       out.push({ t: "code", lang: lang.slice(0, 32), v: body.join("\n") });

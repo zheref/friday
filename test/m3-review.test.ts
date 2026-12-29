@@ -15,7 +15,8 @@ import { parseTaskQueryExtras, QueryError } from "../src/lib/query-params.ts";
 import type { Decision, Note, Task } from "../src/lib/storage/types.ts";
 import { EMPTY_INDEX_STATE, OverviewSaves, ProjectLoads, settlePart, startRound, summarize, TaskStore } from "../src/lib/client-store.ts";
 import type { Project } from "../src/lib/storage/types.ts";
-import { cursorIndex, editedFields, filterKey, moveCursor, rebaseDraft, resolveDeepLink } from "../src/lib/workspace-state.ts";
+import { editDraft, openDraft, rebaseDraft } from "../src/lib/draft.ts";
+import { cursorIndex, filterKey, moveCursor, resolveDeepLink, taskChanges } from "../src/lib/workspace-state.ts";
 
 const TS = "2026-12-01T10:00:00.000Z";
 let n = 0;
@@ -81,18 +82,18 @@ describe("finding 3: stale project context never overwrites newer task data", ()
   test("Save sends ONLY the fields the user edited (the agent's change survives)", () => {
     const startedFrom = task({ title: "t", body: "agent text v1", priority: "low" });
     const agentUpdate = { ...startedFrom, body: "agent text v2", updatedAt: "2026-12-29T10:00:00.000Z" };
-    let draft: Task = { ...startedFrom, priority: "urgent" }; // the user changes priority only
-    draft = rebaseDraft(draft, startedFrom, agentUpdate); // the agent's edit arrives
-    assert.equal(draft.body, "agent text v2", "untouched field follows the newer copy");
-    assert.equal(draft.priority, "urgent", "the user's edit is kept");
-    assert.deepEqual(editedFields(draft, agentUpdate), { priority: "urgent" });
+    let d = editDraft(openDraft(startedFrom), { priority: "urgent" }); // the user changes priority only
+    d = rebaseDraft(d, agentUpdate); // the agent's edit arrives
+    assert.equal(d.value.body, "agent text v2", "untouched field follows the newer copy");
+    assert.equal(d.value.priority, "urgent", "the user's edit is kept");
+    assert.deepEqual(taskChanges(d), { priority: "urgent" });
   });
 
   test("an edit that matches the latest copy sends nothing; an emptied deadline sends null", () => {
     const t = task({ deadline: "2027-01-01" });
-    assert.deepEqual(editedFields({ ...t }, t), {});
-    assert.deepEqual(editedFields({ ...t, deadline: "" as unknown as null }, t), { deadline: null });
-    assert.deepEqual(editedFields({ ...t, assignees: [{ kind: "agent", name: "x" }] }, t), { assignees: [{ kind: "agent", name: "x" }] });
+    assert.deepEqual(taskChanges(editDraft(openDraft(t), { deadline: "2027-01-01" })), {});
+    assert.deepEqual(taskChanges(editDraft(openDraft(t), { deadline: "" as unknown as null })), { deadline: null });
+    assert.deepEqual(taskChanges(editDraft(openDraft(t), { assignees: [{ kind: "agent", name: "x" }] })), { assignees: [{ kind: "agent", name: "x" }] });
   });
 });
 

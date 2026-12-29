@@ -58,6 +58,7 @@ src/lib/filters.ts          task filters (status, priority, assignee type, deadl
 src/lib/dates.ts            deadline buckets (overdue / today / upcoming 7d / later / none)
 src/lib/board.ts            board columns + per-task request serializer
 src/lib/client-store.ts     task store (versioned server copies + pending patches), overview saves, index parts
+src/lib/draft.ts            editor drafts with per-field edit revisions (task panel, notes, decisions, overview)
 src/lib/assignments.ts      Assignments view grouping + quick reassignment
 src/lib/query-params.ts     validation for GET /tasks ?priority ?due ?today ?assignee=none and GET /search
 src/lib/api.ts              route helpers: validation, uniform errors, cross-origin write guard

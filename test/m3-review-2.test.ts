@@ -10,9 +10,6 @@ import {
   EMPTY_INDEX_STATE,
   type IndexState,
   indexHint,
-  overviewCommit,
-  type OverviewEditor,
-  overviewEditor,
   OverviewSaves,
   ProjectLoads,
   settlePart,
@@ -25,7 +22,8 @@ import { MAX_INLINES, parseMarkdown, type Inline } from "../src/lib/md-parse.ts"
 import { renderMarkdown } from "../src/lib/md-render.ts";
 import { laterThan } from "../src/lib/storage/clock.ts";
 import type { Decision, Note, Project, Task } from "../src/lib/storage/types.ts";
-import { changedFields, editedFields, rebaseDraft, resolveDeepLink } from "../src/lib/workspace-state.ts";
+import { confirmDraft, type Draft, draftChanges, editDraft, openDraft, rebaseDraft } from "../src/lib/draft.ts";
+import { resolveDeepLink, taskChanges } from "../src/lib/workspace-state.ts";
 
 const V1 = "2026-12-29T10:00:00.000Z";
 const V2 = "2026-12-29T10:00:00.001Z";
@@ -48,34 +46,36 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 /**
  * The task panel, as TaskPanel.tsx runs it: `task` is the store's newest SERVER copy, the draft
- * rebases when that copy changes, and Save sends editedFields() through the optimistic path.
+ * (draft.ts) rebases when that copy changes, Save sends taskChanges() through the optimistic
+ * path and, on success, confirms the revisions it sent.
  */
 function panel(store: TaskStore, raw: Task) {
   let task = store.confirmedCopy(raw);
-  let draft: Task = { ...task };
+  let d: Draft<Task> = openDraft(task);
   const sync = () => {
     const next = store.confirmedCopy(raw);
-    if (next !== task) draft = rebaseDraft(draft, task, next);
+    if (next !== task) d = rebaseDraft(d, next);
     task = next;
   };
   return {
-    edit: (patch: Partial<Task>) => (draft = { ...draft, ...patch }),
+    edit: (patch: Partial<Task>) => (d = editDraft(d, patch)),
     /** Start a save; resolve it later with the server's answer. */
     save() {
-      const edits = editedFields(draft, task);
+      const edits = taskChanges(d);
+      const sent = { ...d.revs };
       const seq = store.begin(task, edits);
       sync();
       return {
         edits,
         fail: () => (store.fail(raw.id, seq), sync()),
-        succeed: (saved: Task) => (store.succeed(raw.id, seq, saved), sync()),
+        succeed: (saved: Task) => (store.succeed(raw.id, seq, saved), sync(), (d = confirmDraft(d, sent))),
       };
     },
     get draft() {
-      return draft;
+      return d.value;
     },
     get dirty() {
-      return Object.keys(editedFields(draft, task)).length > 0;
+      return Object.keys(taskChanges(d)).length > 0;
     },
     get shown() {
       return store.view(task);
@@ -230,10 +230,12 @@ describe("pass 2 · 5: a search jump opens the fetched record, even in the same 
   });
 
   test("saving sends only the edited fields, so an agent's change to the other survives", () => {
-    assert.deepEqual(changedFields({ title: "Plan (renamed)", body: fetched.body }, fetched), { title: "Plan (renamed)" });
-    const d = { title: "D", status: "proposed", context: "c", decision: "x", consequences: "" } as Decision;
-    assert.deepEqual(changedFields<Decision>({ ...d, status: "accepted" }, d), { status: "accepted" });
-    assert.deepEqual(changedFields({ ...d }, d), {});
+    const form = { title: fetched.title, body: fetched.body };
+    assert.deepEqual(draftChanges(editDraft(openDraft(form), { title: "Plan (renamed)" }), ["title", "body"]), { title: "Plan (renamed)" });
+    const d = { title: "D", status: "proposed", context: "c", decision: "x", consequences: "" } as Pick<Decision, "title" | "status" | "context" | "decision" | "consequences">;
+    const keys = Object.keys(d) as (keyof typeof d)[];
+    assert.deepEqual(draftChanges(editDraft(openDraft(d), { status: "accepted" }), keys), { status: "accepted" });
+    assert.deepEqual(draftChanges(openDraft(d), keys), {});
   });
 });
 
@@ -269,23 +271,19 @@ describe("pass 2 · 6: an overview refresh can't erase edits in progress", () =>
     const loaded = project("- [ ] a");
     void h.saves.push(loaded, "- [x] a");
     await h.answer();
-    let ed: OverviewEditor = { editing: false, value: "" };
-    ed = overviewEditor(ed, { t: "open", shown: h.saves.shown(loaded) });
-    ed = overviewEditor(ed, { t: "type", value: "- [x] a\n\nnew notes being written" });
+    let ed = openDraft({ text: h.saves.shown(loaded) });
+    ed = editDraft(ed, { text: "- [x] a\n\nnew notes being written" });
     // The refresh arrives: the project as loaded changes, and with it what's shown…
     const refreshed = project("- [x] a", "2026-12-29T11:00:00.001Z");
     assert.equal(h.saves.shown(refreshed), "- [x] a");
-    // …but nothing in the editor's state machine takes it: only open/type change the draft.
-    assert.equal(ed.value, "- [x] a\n\nnew notes being written");
-    assert.equal(overviewCommit(ed, h.saves.shown(refreshed)), "- [x] a\n\nnew notes being written");
+    ed = rebaseDraft(ed, { text: h.saves.shown(refreshed) });
+    // …but a touched draft keeps the user's text, and committing saves it.
+    assert.equal(ed.value.text, "- [x] a\n\nnew notes being written");
+    assert.deepEqual(draftChanges(ed, ["text"]), { text: "- [x] a\n\nnew notes being written" });
   });
 
-  test("typing outside the editor is ignored; committing unchanged text saves nothing", () => {
-    let ed: OverviewEditor = { editing: false, value: "x" };
-    ed = overviewEditor(ed, { t: "type", value: "y" });
-    assert.equal(ed.value, "x");
-    ed = overviewEditor(ed, { t: "open", shown: "same" });
-    assert.equal(overviewCommit(ed, "same"), null);
+  test("committing an unchanged editor saves nothing", () => {
+    assert.deepEqual(draftChanges(openDraft({ text: "same" }), ["text"]), {});
   });
 });
 

@@ -99,6 +99,21 @@ export class TaskStore extends Emitter {
   }
 }
 
+/**
+ * A project's task list as shown: each task's current view, minus tasks whose newest copy says
+ * they now belong to another project (an agent moved them; the context is older than that).
+ */
+export function projectTaskList(tasks: readonly Task[], projectId: string, view: (t: Task) => Task): Task[] {
+  return tasks.map(view).filter((t) => t.projectId === projectId);
+}
+
+/** Tasks per status, for the project header: computed from the same list the views render. */
+export function statusCounts(tasks: readonly Task[]): Record<Task["status"], number> {
+  const out = { todo: 0, in_progress: 0, blocked: 0, done: 0, cancelled: 0 };
+  for (const t of tasks) out[t.status]++;
+  return out;
+}
+
 // ---- project overviews ----------------------------------------------------------------------------
 
 interface OverviewState {
@@ -108,6 +123,8 @@ interface OverviewState {
   server: { value: string; updatedAt: string } | null;
   inflight: boolean;
   queued: string | null;
+  /** The newest text the user asked for when a save failed; kept until retried or discarded. */
+  failed: string | null;
 }
 
 /**
@@ -118,6 +135,10 @@ interface OverviewState {
  * every save sends the whole latest text, so quick checkbox ticks can't undo one another. What
  * to show is shown(project): the pending local text while there is one, else the newer of the
  * server version we saved and the project as loaded.
+ *
+ * A failed save shows the server's text again, but nothing the user wrote is lost: the newest
+ * text they asked for (including anything queued behind the failed request) is kept as
+ * failedDraft(project) until they retry, edit or discard it.
  */
 export class OverviewSaves extends Emitter {
   private states = new Map<string, OverviewState>();
@@ -132,7 +153,7 @@ export class OverviewSaves extends Emitter {
 
   private state(id: string): OverviewState {
     let s = this.states.get(id);
-    if (!s) this.states.set(id, (s = { local: null, server: null, inflight: false, queued: null }));
+    if (!s) this.states.set(id, (s = { local: null, server: null, inflight: false, queued: null, failed: null }));
     return s;
   }
 
@@ -142,6 +163,27 @@ export class OverviewSaves extends Emitter {
     if (!s) return project.description;
     if (s.local !== null) return s.local;
     return s.server && s.server.updatedAt > project.updatedAt ? s.server.value : project.description;
+  }
+
+  /** The text of the last failed save (the user's newest), or null. */
+  failedDraft(projectId: string): string | null {
+    return this.states.get(projectId)?.failed ?? null;
+  }
+
+  /** Forget a failed draft (after the user retried it in the editor, or discarded it). */
+  discard(projectId: string) {
+    const s = this.states.get(projectId);
+    if (s?.failed == null) return;
+    s.failed = null;
+    this.emit();
+  }
+
+  /** Send the failed draft again. */
+  retry(project: Pick<Project, "id" | "description" | "updatedAt">): Promise<void> {
+    const v = this.failedDraft(project.id);
+    if (v === null) return Promise.resolve();
+    this.state(project.id).failed = null;
+    return this.push(project, v);
   }
 
   busy(projectId: string): boolean {
@@ -171,7 +213,9 @@ export class OverviewSaves extends Emitter {
         const saved = await this.save(id, v);
         if (!s.server || saved.updatedAt > s.server.updatedAt) s.server = { value: saved.description, updatedAt: saved.updatedAt };
       } catch (err) {
-        // Anything queued was built on the failed text: drop it and show the server's again.
+        // Show the server's text again, but keep the user's newest text (s.local already holds
+        // anything queued) so it can be retried or restored.
+        s.failed = s.local;
         s.queued = null;
         s.local = null;
         s.inflight = false;
@@ -209,29 +253,28 @@ export class ProjectLoads {
   }
 }
 
-// ---- overview editor ------------------------------------------------------------------------------
+/**
+ * What a failed context load means: "gone" (404 — the project was deleted: leave it) or
+ * "transient" (offline, 5xx…: keep what is loaded, and every editor open on it, and offer Retry).
+ */
+export const contextFailure = (err: unknown): "gone" | "transient" => ((err as { status?: number } | null)?.status === 404 ? "gone" : "transient");
 
-export interface OverviewEditor {
-  editing: boolean;
-  /** The user's draft. Only opening the editor and typing change it — never a refresh. */
-  value: string;
-}
+// ---- navigation generations ------------------------------------------------------------------
 
-export type OverviewEditorAction = { t: "open"; shown: string } | { t: "type"; value: string } | { t: "close" };
-
-export function overviewEditor(s: OverviewEditor, a: OverviewEditorAction): OverviewEditor {
-  switch (a.t) {
-    case "open":
-      return { editing: true, value: a.shown };
-    case "type":
-      return s.editing ? { ...s, value: a.value } : s;
-    case "close":
-      return { ...s, editing: false };
+/**
+ * Every navigation starts a new generation. An async lookup started for one navigation (a search
+ * jump fetching its note first) acts only if no navigation has happened since — a late answer
+ * can't drag the user back from wherever they went in the meantime.
+ */
+export class NavGeneration {
+  private n = 0;
+  next(): number {
+    return ++this.n;
+  }
+  isCurrent(g: number): boolean {
+    return g === this.n;
   }
 }
-
-/** What committing the editor should save (null: nothing changed). */
-export const overviewCommit = (s: OverviewEditor, shown: string): string | null => (s.editing && s.value !== shown ? s.value : null);
 
 // ---- cross-project index -----------------------------------------------------------------------------
 

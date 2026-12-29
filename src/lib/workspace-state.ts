@@ -3,6 +3,7 @@
 // directly. (Server data, optimistic state and the index live in client-store.ts.)
 
 import { filtersFromParams, filtersToParams } from "./filters";
+import { type Draft, draftChanges } from "./draft";
 import type { Decision, Note, Task } from "./storage/types";
 
 // ---- edits ------------------------------------------------------------------------------------
@@ -11,28 +12,14 @@ export const TASK_EDIT_FIELDS = ["title", "body", "status", "priority", "deadlin
 type EditField = (typeof TASK_EDIT_FIELDS)[number];
 export type TaskEdit = Partial<Pick<Task, EditField>>;
 
-const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
-const norm = (f: EditField, v: unknown) => (f === "deadline" ? v || null : v);
+const norm = (f: keyof Task, v: unknown) => (f === "deadline" ? v || null : v);
 
 /**
- * Only the fields the user actually changed, relative to the copy the editor STARTED from (not
- * the copy now on screen). Saving then never re-sends — and so never reverts — a field someone
- * else (an agent via the CLI, another tab) changed meanwhile.
+ * What the task panel's Save sends: only fields the user touched (draft.ts revisions) that differ
+ * from the newest server copy. Never a field someone else (an agent, another tab) changed.
  */
-export function editedFields(draft: Pick<Task, EditField>, original: Pick<Task, EditField>): TaskEdit {
-  const out: Record<string, unknown> = {};
-  for (const f of TASK_EDIT_FIELDS) if (!same(norm(f, draft[f]), norm(f, original[f]))) out[f] = norm(f, draft[f]);
-  return out as TaskEdit;
-}
-
-/**
- * Rebase an open editor onto a newer copy of its task: fields the user hasn't touched take the
- * new value; fields they edited keep the edit. Returns the new draft.
- */
-export function rebaseDraft<T extends Pick<Task, EditField>>(draft: T, startedFrom: Pick<Task, EditField>, incoming: T): T {
-  const next = { ...incoming };
-  for (const f of TASK_EDIT_FIELDS) if (!same(norm(f, draft[f]), norm(f, startedFrom[f]))) (next as Record<string, unknown>)[f] = draft[f];
-  return next;
+export function taskChanges(d: Draft<Task>): TaskEdit {
+  return draftChanges(d, TASK_EDIT_FIELDS, norm) as TaskEdit;
 }
 
 // ---- deep links --------------------------------------------------------------------------------
@@ -55,13 +42,6 @@ export function resolveDeepLink<T extends Note | Decision>(link: DeepLink | null
   return link.item as T;
 }
 
-/** Only the fields of a note/decision form that differ from the copy the editor opened. */
-export function changedFields<T extends object>(form: T, opened: Partial<T>): Partial<T> {
-  const out: Partial<T> = {};
-  for (const k of Object.keys(form) as (keyof T)[]) if (form[k] !== opened[k]) out[k] = form[k];
-  return out;
-}
-
 // ---- keyboard cursor ------------------------------------------------------------------------------
 
 /** The row the cursor is on: the selected task's row, else the first. */
@@ -82,4 +62,3 @@ export function moveCursor(list: { id: string }[], selectedId: string | null, de
 export function filterKey(params: URLSearchParams): string {
   return filtersToParams(filtersFromParams(params)).toString();
 }
-

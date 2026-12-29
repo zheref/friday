@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 
 import { api, copyText } from "@/lib/client";
 import {
@@ -15,7 +15,8 @@ import {
 
 import type { TaskPatch } from "@/lib/board";
 import { deadlineDay } from "@/lib/dates";
-import { editedFields, rebaseDraft } from "@/lib/workspace-state";
+import { draftReducer, openDraft } from "@/lib/draft";
+import { taskChanges } from "@/lib/workspace-state";
 
 import { MarkdownEditor } from "./Markdown";
 import { TASK_STATUS_LABEL, useToast } from "./ui";
@@ -38,7 +39,9 @@ type Props = {
 
 export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, onPatch }: Props) {
   const toast = useToast();
-  const [draft, setDraft] = useState(task);
+  const [d, dispatch] = useReducer(draftReducer<Task>, task, openDraft);
+  const draft = d.value;
+  const edit = (patch: Partial<Task>) => dispatch({ t: "edit", patch });
   const [kind, setKind] = useState<AssigneeKind>("agent");
   const [who, setWho] = useState("");
   const [saving, setSaving] = useState(false);
@@ -48,16 +51,11 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
   // A newer server copy (a confirmed save, a refresh, an agent's CLI edit) updates every field
   // the user hasn't touched; edited fields keep the user's value until they are saved — a save
   // that fails leaves them in the draft, Save enabled, ready to retry.
-  const base = useRef(task);
-  useEffect(() => {
-    const prev = base.current;
-    base.current = task;
-    if (prev !== task) setDraft((d) => rebaseDraft(d, prev, task));
-  }, [task]);
+  useEffect(() => dispatch({ t: "rebase", incoming: task }), [task]);
 
-  // Only what the user changed, measured against the newest copy: Save never re-sends (and so
-  // never reverts) a field someone else changed while the panel was open.
-  const edits = editedFields(draft, task);
+  // Only fields the user touched that differ from the newest server copy: Save never re-sends
+  // (and so never reverts) a field someone else changed while the panel was open.
+  const edits = taskChanges(d);
   const dirty = Object.keys(edits).length > 0;
 
   async function save() {
@@ -66,9 +64,15 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
     setSaving(true);
     // Same optimistic, per-task serialized path as board moves (the failure toast comes from it).
     // The draft is untouched either way: on success the confirmed copy catches up with it.
+    // On success, only the field REVISIONS that were sent become untouched again: a field the
+    // user edited while the save was in flight keeps their newer value (and stays dirty).
+    const sent = { ...d.revs };
     const ok = await onPatch(edits);
     setSaving(false);
-    if (ok) toast("Task saved");
+    if (ok) {
+      dispatch({ t: "confirm", sent });
+      toast("Task saved");
+    }
   }
 
   async function quickStatus(status: Task["status"]) {
@@ -106,7 +110,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
     if (!name) return;
     const a: Assignee = { kind, name };
     if (!draft.assignees.some((x) => x.kind === a.kind && x.name === a.name)) {
-      setDraft((d) => ({ ...d, assignees: [...d.assignees, a] }));
+      edit({ assignees: [...draft.assignees, a] });
     }
     setWho("");
   }
@@ -144,7 +148,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
           autoFocus
           className="w-full bg-transparent text-lg font-semibold tracking-tight text-ink outline-none placeholder:text-muted"
           value={draft.title}
-          onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+          onChange={(e) => edit({ title: e.target.value })}
           aria-label="Title"
         />
 
@@ -168,7 +172,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
             <select
               className="field"
               value={draft.priority}
-              onChange={(e) => setDraft({ ...draft, priority: e.target.value as Task["priority"] })}
+              onChange={(e) => edit({ priority: e.target.value as Task["priority"] })}
             >
               {TASK_PRIORITIES.map((p) => (
                 <option key={p}>{p}</option>
@@ -182,7 +186,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
               className="field"
               // The day the deadline falls on HERE (a datetime deadline can be another UTC day).
               value={deadlineDay(draft.deadline) ?? ""}
-              onChange={(e) => setDraft({ ...draft, deadline: e.target.value || null })}
+              onChange={(e) => edit({ deadline: e.target.value || null })}
             />
           </label>
         </div>
@@ -197,7 +201,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
                 <button
                   className="rounded-full px-1 text-muted hover:text-danger"
                   aria-label={`Remove ${a.name}`}
-                  onClick={() => setDraft((d) => ({ ...d, assignees: d.assignees.filter((x) => x !== a) }))}
+                  onClick={() => edit({ assignees: draft.assignees.filter((x) => x !== a) })}
                 >
                   ×
                 </button>
@@ -228,7 +232,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
           label="Body"
           value={draft.body}
           placeholder="Context, acceptance criteria, - [ ] checklists, links…"
-          onChange={(body) => setDraft((d) => ({ ...d, body }))}
+          onChange={(body) => edit({ body })}
         />
 
         <div className="space-y-2">

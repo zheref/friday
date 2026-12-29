@@ -10,11 +10,13 @@ import {
   EMPTY_INDEX_STATE,
   type IndexPart,
   type IndexState,
-  overviewCommit,
-  overviewEditor,
+  contextFailure,
+  NavGeneration,
   OverviewSaves,
   ProjectLoads,
+  projectTaskList,
   settlePart,
+  statusCounts,
   startRound,
   summarize,
   TaskStore,
@@ -24,6 +26,7 @@ import { activeFilterCount, filterTasks, filtersFromParams, filtersToParams, isF
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
+import { draftChanges, draftReducer, openDraft } from "@/lib/draft";
 import { cursorIndex, type DeepLink, filterKey, moveCursor } from "@/lib/workspace-state";
 
 import { Board } from "./Board";
@@ -75,15 +78,18 @@ function WorkspaceInner() {
   const fKey = filterKey(params);
   const filters = useMemo(() => filtersFromParams(new URLSearchParams(fKey)), [fKey]);
 
+  // Bumped by every navigation: async lookups started earlier (search jumps) then stand down.
+  const navGen = useRef(new NavGeneration()).current;
   /** Merge `patch` into the current URL (null removes a key). Replace, not push: no history spam. */
   const nav = useCallback(
     (patch: Record<string, string | null>) => {
+      navGen.next();
       const next = new URLSearchParams(window.location.search);
       for (const [k, v] of Object.entries(patch)) (v === null || v === "" ? next.delete(k) : next.set(k, v));
       const qs = next.toString();
       router.replace(qs ? `/?${qs}` : "/", { scroll: false });
     },
-    [router],
+    [router, navGen],
   );
   const setFilters = useCallback(
     (f: TaskFilters) => {
@@ -101,6 +107,8 @@ function WorkspaceInner() {
   // patches in flight; views render store.view(task). See lib/client-store.ts.
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [ctxState, setCtx] = useState<ProjectContext | null>(null);
+  /** The project whose last context load failed (not 404): what's loaded stays on screen. */
+  const [ctxFailed, setCtxFailed] = useState<string | null>(null);
   const [index, setIndex] = useState<IndexState>(EMPTY_INDEX_STATE);
   const [indexRev, setIndexRev] = useState(0);
   const [tab, setTab] = useState<Tab>("tasks");
@@ -163,10 +171,18 @@ function WorkspaceInner() {
       if (!ctxLoads.accept(ticket)) return;
       store.ingest(next.tasks);
       setCtx(next);
+      setCtxFailed(null);
     } catch (e) {
       if (!ctxLoads.accept(ticket)) return;
-      setCtx(null);
-      if ((e as { status?: number }).status === 404) nav({ p: null, task: null });
+      if (contextFailure(e) === "gone") {
+        setCtx(null);
+        setCtxFailed(null);
+        nav({ p: null, task: null });
+        return;
+      }
+      // A transient failure (offline, 503): keep the loaded context — and every editor open
+      // on it — on screen, and say so with a Retry.
+      setCtxFailed(ticket.projectId);
     }
   }, [nav, ctxLoads, store]);
 
@@ -276,7 +292,12 @@ function WorkspaceInner() {
   const indexTasks = index.data.tasks as Task[] | null;
   // storeRev is in the deps on purpose: re-derive whenever the task store changes.
   const allTasks = useMemo(() => (indexTasks ?? []).map(store.view), [indexTasks, store, storeRev]);
-  const projectTasks = useMemo(() => (ctx?.tasks ?? []).map(store.view), [ctx, store, storeRev]);
+  // Membership is reconciled too: a task an agent moved to another project (seen in a newer
+  // copy from the index) leaves this list at once, instead of staying actionable here.
+  const projectTasks = useMemo(
+    () => (ctx ? projectTaskList(ctx.tasks, ctx.project.id, store.view) : []),
+    [ctx, store, storeRev],
+  );
   const visibleTasks = useMemo(
     () => (board ? filterTasks(projectTasks, { ...filters, status: [], done: true }, today) : filterTasks(projectTasks, filters, today)),
     [projectTasks, filters, board, today],
@@ -348,22 +369,28 @@ function WorkspaceInner() {
         // Fetch the record itself: the search index or the loaded context may hold an older
         // copy (or none, for a note an agent just created). The section opens THIS copy once
         // its project's context is on screen.
+        // A navigation of its own: any later one (another pick, a task opened, a project
+        // selected) makes this lookup stand down when it answers.
         const kind = doc.type;
+        const gen = navGen.next();
         (kind === "note" ? api.note(doc.id) : api.decision(doc.id)).then(
           (item: Note | Decision) => {
+            if (!navGen.isCurrent(gen)) return;
             setTab(kind === "note" ? "notes" : "decisions");
             setDeepLink({ kind, item, projectId: item.projectId });
             if (item.projectId === selectedRef.current) void loadCtx();
             nav({ view: null, p: item.projectId, task: null });
           },
-          (e: { status?: number; message?: string }) => toast(e.status === 404 ? "That item no longer exists" : `Couldn’t open it — ${e.message}`, "error"),
+          (e: { status?: number; message?: string }) =>
+            navGen.isCurrent(gen) &&
+            toast(e.status === 404 ? "That item no longer exists" : `Couldn’t open it — ${e.message}`, "error"),
         );
       } else {
         setTab("links");
         nav({ view: null, p: doc.projectId, task: null });
       }
     },
-    [nav, loadCtx, toast],
+    [nav, loadCtx, toast, navGen],
   );
   const clearDeepLink = useCallback(() => setDeepLink(null), []);
 
@@ -549,7 +576,9 @@ function WorkspaceInner() {
     }
   }
 
-  const counts = (status: TaskStatus) => ctx?.tasks.filter((t) => t.status === status).length ?? 0;
+  // The header counts what the list and board show (server copies + pending changes).
+  const statusTally = useMemo(() => statusCounts(projectTasks), [projectTasks]);
+  const counts = (status: TaskStatus) => statusTally[status];
   const filterProps = { filters, onChange: setFilters, owner, open: filtersOpen, onOpenChange: setFiltersOpen, searchRef: filterRef };
   const crossTasks = (f: TaskFilters) => filterTasks(allTasks, f, today);
 
@@ -711,13 +740,20 @@ function WorkspaceInner() {
           <div className="grid flex-1 place-items-center p-10">
             {projects && !projects.length && !offline ? (
               <Onboarding onCreate={() => newProjectRef.current?.focus()} onSample={loadSample} />
+            ) : selectedId && ctxFailed === selectedId ? (
+              <LoadError message={offline ? "Offline — reconnect to load this project." : "Couldn’t load this project."} onRetry={loadCtx} />
             ) : (
-              <Empty>{projects === null ? "Loading…" : offline ? "Offline — reconnect to load your workspace." : "Select a project."}</Empty>
+              <Empty>{projects === null || selectedId ? "Loading…" : offline ? "Offline — reconnect to load your workspace." : "Select a project."}</Empty>
             )}
           </div>
         ) : (
           <>
             <header className="border-b border-line px-8 pb-0 pt-6">
+              {ctxFailed === ctx.project.id && (
+                <div className="mb-3">
+                  <LoadError message="Couldn’t refresh this project — showing what was loaded. Your open edits are kept." onRetry={loadCtx} />
+                </div>
+              )}
               <div className="flex items-start gap-4">
                 <div className="min-w-0 flex-1">
                   <input
@@ -758,7 +794,10 @@ function WorkspaceInner() {
               <ProjectDescription
                 key={`desc-${ctx.project.id}`}
                 shown={overviews.current!.shown(ctx.project)}
+                failed={overviews.current!.failedDraft(ctx.project.id)}
                 onSave={(description) => void overviews.current!.push(ctx.project, description)}
+                onRetry={() => void overviews.current!.retry(ctx.project)}
+                onDiscard={() => overviews.current!.discard(ctx.project.id)}
               />
 
               <div className="mt-4 flex gap-1" role="tablist">
@@ -887,6 +926,18 @@ function WorkspaceInner() {
   );
 }
 
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex items-center gap-3 rounded-lg border border-amber/30 bg-amber/5 px-4 py-2.5 text-[13px] text-ink-2">
+      <span className="size-1.5 rounded-full bg-amber" />
+      {message}
+      <button className="btn ml-auto py-0.5 text-[12px]" onClick={onRetry}>
+        Retry
+      </button>
+    </div>
+  );
+}
+
 function IndexError({ offline, onRetry, partial = false }: { offline: boolean; onRetry: () => void; partial?: boolean }) {
   return (
     <div role="alert" className="flex items-center gap-3 rounded-lg border border-amber/30 bg-amber/5 px-4 py-2.5 text-[13px] text-ink-2">
@@ -986,18 +1037,46 @@ function TaskRow({ task, active, onOpen, onToggle }: { task: Task; active: boole
  * survive this component unmounting. The editor's draft is the user's alone: it starts from
  * what's shown when Edit is opened and nothing (a refresh, a finished save) replaces it.
  */
-function ProjectDescription({ shown, onSave }: { shown: string; onSave: (v: string) => void }) {
-  const [ed, dispatch] = useReducer(overviewEditor, { editing: false, value: shown });
-  const { editing, value } = ed;
-  const setValue = (v: string) => dispatch({ t: "type", value: v });
-  const open = () => dispatch({ t: "open", shown });
+function ProjectDescription({
+  shown,
+  failed,
+  onSave,
+  onRetry,
+  onDiscard,
+}: {
+  shown: string;
+  /** The user's text from a save that failed (kept so it is never lost), or null. */
+  failed: string | null;
+  onSave: (v: string) => void;
+  onRetry: () => void;
+  onDiscard: () => void;
+}) {
+  // The editor's draft remembers what it opened from and whether the user typed (draft.ts): a
+  // newer overview arriving while it's open replaces an untouched draft, and leaving an
+  // untouched editor saves nothing — it can never revert someone else's newer text.
+  const [editing, setEditing] = useState(false);
+  // Editing the failed text: it stays kept (cancel loses nothing) until this editor saves.
+  const [restoring, setRestoring] = useState(false);
+  const [d, dispatch] = useReducer(draftReducer<{ text: string }>, { text: shown }, openDraft);
+  useEffect(() => {
+    if (editing) dispatch({ t: "rebase", incoming: { text: shown } });
+  }, [shown, editing]);
+  const value = d.value.text;
+  const setValue = (text: string) => dispatch({ t: "edit", patch: { text } });
+  const open = (restore?: string) => {
+    dispatch({ t: "open", base: { text: shown } });
+    if (restore !== undefined) dispatch({ t: "edit", patch: { text: restore } });
+    setRestoring(restore !== undefined);
+    setEditing(true);
+  };
   const toggle = onSave;
   const commit = () => {
-    const v = overviewCommit(ed, shown);
-    dispatch({ t: "close" });
-    if (v !== null) onSave(v);
+    const { text } = draftChanges(d, ["text"]);
+    setEditing(false);
+    if (restoring) onDiscard();
+    if (text !== undefined) onSave(text);
   };
-  const cancel = () => dispatch({ t: "close" });
+  const cancel = () => setEditing(false);
   if (editing) {
     return (
       <div
@@ -1033,17 +1112,31 @@ function ProjectDescription({ shown, onSave }: { shown: string; onSave: (v: stri
   }
   return (
     <div className="group relative mt-3">
+      {failed !== null && (
+        <div role="alert" className="mb-2 flex items-center gap-2 rounded-md border border-amber/30 bg-amber/5 px-3 py-1.5 text-[12px] text-ink-2">
+          Your overview changes couldn’t be saved.
+          <button className="btn ml-auto py-0.5 text-[11px]" onClick={onRetry}>
+            Retry
+          </button>
+          <button className="btn py-0.5 text-[11px]" onClick={() => open(failed)}>
+            Edit
+          </button>
+          <button className="btn-ghost py-0.5 text-[11px]" onClick={onDiscard}>
+            Discard
+          </button>
+        </div>
+      )}
       {shown ? (
         <div className="max-h-28 overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]">
           <MarkdownView source={shown} className="text-[13px]" onToggleTask={toggle} />
         </div>
       ) : (
-        <button onClick={open} className="text-sm text-muted hover:text-ink">
+        <button onClick={() => open()} className="text-sm text-muted hover:text-ink">
           + Add an overview…
         </button>
       )}
       {shown && (
-        <button onClick={open} className="btn-ghost absolute right-0 top-0 py-0.5 text-[11px] opacity-0 group-hover:opacity-100 focus:opacity-100">
+        <button onClick={() => open()} className="btn-ghost absolute right-0 top-0 py-0.5 text-[11px] opacity-0 group-hover:opacity-100 focus:opacity-100">
           Edit
         </button>
       )}

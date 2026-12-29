@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { api } from "@/lib/client";
 import {
@@ -13,7 +13,8 @@ import {
   type ProjectContext,
 } from "@/lib/storage/types";
 
-import { changedFields, type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
+import { type Draft, draftChanges, draftReducer, newer, openDraft } from "@/lib/draft";
+import { type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
 
 import { MarkdownEditor } from "./Markdown";
 import { Empty, useToast } from "./ui";
@@ -27,38 +28,72 @@ type DeepLinkProps = { deepLink?: DeepLink | null; onOpened?: () => void };
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
 
+/**
+ * An open editor for one record of a project's list (a note, a decision). It opens the NEWER of
+ * the copy it was given (e.g. freshly fetched by a search jump) and the list's copy; while open,
+ * a newer copy arriving in the list updates every field the user hasn't touched; Save sends only
+ * touched fields. So an agent's change is neither hidden from the editor nor reverted by it.
+ */
+function useRecordEditor<R extends { id: string; updatedAt: string }, F extends object>(list: readonly R[], toForm: (r: R) => F, empty: F) {
+  const [open, setOpen] = useState<{ record: R | null } | null>(null); // record null = new
+  const [draft, dispatch] = useReducer(draftReducer<F>, empty, openDraft);
+  const toFormRef = useRef(toForm);
+  toFormRef.current = toForm;
+
+  const start = useCallback(
+    (r: R | "new") => {
+      const record = r === "new" ? null : newer(r, list.find((x) => x.id === r.id));
+      setOpen({ record });
+      dispatch({ t: "open", base: record ? toFormRef.current(record) : empty });
+    },
+    [list, empty],
+  );
+  useEffect(() => {
+    const cur = open?.record;
+    if (!cur) return;
+    const fresh = list.find((x) => x.id === cur.id);
+    if (fresh && fresh.updatedAt > cur.updatedAt) {
+      setOpen({ record: fresh });
+      dispatch({ t: "rebase", incoming: toFormRef.current(fresh) });
+    }
+  }, [list, open]);
+
+  return {
+    open,
+    draft,
+    form: draft.value,
+    start,
+    close: () => setOpen(null),
+    edit: (patch: Partial<F>) => dispatch({ t: "edit", patch }),
+  };
+}
+
+const changes = <F extends object>(d: Draft<F>) => draftChanges(d, Object.keys(d.base) as (keyof F)[]);
+
 // ---- Notes ------------------------------------------------------------------
 
 export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps & DeepLinkProps) {
   const toast = useToast();
-  const [editing, setEditing] = useState<Note | "new" | null>(null);
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-
-  function open(n: Note | "new") {
-    setEditing(n);
-    setTitle(n === "new" ? "" : n.title);
-    setBody(n === "new" ? "" : n.body);
-  }
+  const ed = useRecordEditor(ctx.notes, noteForm, EMPTY_NOTE);
+  const { open, start } = ed;
+  const { title, body } = ed.form;
 
   useEffect(() => {
     const n = resolveDeepLink<Note>(deepLink ?? null, ctx.project.id, "note");
     if (!n) return;
-    open(n);
+    start(n);
     onOpened?.();
-  }, [deepLink, ctx.project.id, onOpened]);
+  }, [deepLink, ctx.project.id, onOpened, start]);
 
   async function save() {
     if (!title.trim()) return toast("Title required", "error");
     try {
-      if (editing === "new") await api.createNote({ projectId: ctx.project.id, title, body });
-      else if (editing) {
-        // Only what changed since this editor opened: never re-send (revert) an agent's edit
-        // to the other field.
-        const patch = changedFields({ title, body }, editing);
-        if (Object.keys(patch).length) await api.updateNote(editing.id, patch);
+      if (!open?.record) await api.createNote({ projectId: ctx.project.id, title, body });
+      else {
+        const patch = changes(ed.draft);
+        if (Object.keys(patch).length) await api.updateNote(open.record.id, patch);
       }
-      setEditing(null);
+      ed.close();
       refresh();
     } catch (e) {
       toast((e as Error).message, "error");
@@ -68,24 +103,24 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps 
   async function remove(n: Note) {
     if (!window.confirm(`Delete note “${n.title}”?`)) return;
     await api.deleteNote(n.id);
-    setEditing(null);
+    ed.close();
     refresh();
   }
 
-  if (editing) {
+  if (open) {
     return (
       <div className="space-y-3" onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "s" && (e.preventDefault(), save())}>
-        <input autoFocus className="field text-base font-medium" placeholder="Note title" value={title} onChange={(e) => setTitle(e.target.value)} />
-        <MarkdownEditor value={body} onChange={setBody} placeholder="Markdown — headings, lists, - [ ] checklists, tables, code…" minHeight="min-h-80" />
+        <input autoFocus className="field text-base font-medium" placeholder="Note title" value={title} onChange={(e) => ed.edit({ title: e.target.value })} />
+        <MarkdownEditor value={body} onChange={(v) => ed.edit({ body: v })} placeholder="Markdown — headings, lists, - [ ] checklists, tables, code…" minHeight="min-h-80" />
         <div className="flex gap-2">
           <button className="btn-accent" onClick={save}>
             Save note
           </button>
-          <button className="btn" onClick={() => setEditing(null)}>
+          <button className="btn" onClick={ed.close}>
             Cancel
           </button>
-          {editing !== "new" && (
-            <button className="btn-ghost ml-auto text-danger/80" onClick={() => remove(editing)}>
+          {open.record && (
+            <button className="btn-ghost ml-auto text-danger/80" onClick={() => remove(open.record!)}>
               Delete
             </button>
           )}
@@ -96,14 +131,14 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps 
 
   return (
     <div className="space-y-3">
-      <button className="btn" onClick={() => open("new")}>
+      <button className="btn" onClick={() => start("new")}>
         + New note
       </button>
       {!ctx.notes.length && <Empty>Notes hold the project’s working memory — research, meeting notes, scratch.</Empty>}
       {ctx.notes.map((n) => (
         <button
           key={n.id}
-          onClick={() => open(n)}
+          onClick={() => start(n)}
           className="block w-full rounded-lg border border-line bg-surface/60 px-4 py-3 text-left transition-colors hover:border-line-strong"
         >
           <div className="flex items-baseline justify-between gap-3">
@@ -119,68 +154,67 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened }: SectionProps 
 
 // ---- Decisions --------------------------------------------------------------
 
+const EMPTY_NOTE = { title: "", body: "" };
+const noteForm = (n: Note) => ({ title: n.title, body: n.body });
+
 const EMPTY_DECISION = { title: "", status: "accepted" as Decision["status"], context: "", decision: "", consequences: "" };
+const decisionForm = (d: Decision) => ({ title: d.title, status: d.status, context: d.context, decision: d.decision, consequences: d.consequences });
 
 export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionProps & DeepLinkProps) {
   const toast = useToast();
-  const [editing, setEditing] = useState<Decision | "new" | null>(null);
-  const [form, setForm] = useState(EMPTY_DECISION);
-
-  function open(d: Decision | "new") {
-    setEditing(d);
-    setForm(d === "new" ? EMPTY_DECISION : { title: d.title, status: d.status, context: d.context, decision: d.decision, consequences: d.consequences });
-  }
+  const ed = useRecordEditor(ctx.decisions, decisionForm, EMPTY_DECISION);
+  const { open, start, form } = ed;
 
   useEffect(() => {
     const d = resolveDeepLink<Decision>(deepLink ?? null, ctx.project.id, "decision");
     if (!d) return;
-    open(d);
+    start(d);
     onOpened?.();
-  }, [deepLink, ctx.project.id, onOpened]);
+  }, [deepLink, ctx.project.id, onOpened, start]);
 
   async function save() {
     if (!form.title.trim()) return toast("Title required", "error");
     try {
-      if (editing === "new") await api.createDecision({ projectId: ctx.project.id, ...form });
-      else if (editing) {
-        const patch = changedFields(form, editing);
-        if (Object.keys(patch).length) await api.updateDecision(editing.id, patch);
+      if (!open?.record) await api.createDecision({ projectId: ctx.project.id, ...form });
+      else {
+        const patch = changes(ed.draft);
+        if (Object.keys(patch).length) await api.updateDecision(open.record.id, patch);
       }
-      setEditing(null);
+      ed.close();
       refresh();
     } catch (e) {
       toast((e as Error).message, "error");
     }
   }
 
-  if (editing) {
+  if (open) {
     return (
       <div className="space-y-3" onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "s" && (e.preventDefault(), save())}>
         <div className="flex gap-2">
-          <input autoFocus className="field text-base font-medium" placeholder="Decision title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
-          <select className="field w-36" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as Decision["status"] })}>
+          <input autoFocus className="field text-base font-medium" placeholder="Decision title" value={form.title} onChange={(e) => ed.edit({ title: e.target.value })} />
+          <select className="field w-36" value={form.status} onChange={(e) => ed.edit({ status: e.target.value as Decision["status"] })}>
             {DECISION_STATUSES.map((s) => (
               <option key={s}>{s}</option>
             ))}
           </select>
         </div>
         {(["context", "decision", "consequences"] as const).map((k) => (
-          <MarkdownEditor key={k} label={k} value={form[k]} onChange={(v) => setForm((f) => ({ ...f, [k]: v }))} minHeight="min-h-24" />
+          <MarkdownEditor key={k} label={k} value={form[k]} onChange={(v) => ed.edit({ [k]: v })} minHeight="min-h-24" />
         ))}
         <div className="flex gap-2">
           <button className="btn-accent" onClick={save}>
             Save decision
           </button>
-          <button className="btn" onClick={() => setEditing(null)}>
+          <button className="btn" onClick={ed.close}>
             Cancel
           </button>
-          {editing !== "new" && (
+          {open.record && (
             <button
               className="btn-ghost ml-auto text-danger/80"
               onClick={async () => {
                 if (!window.confirm("Delete this decision?")) return;
-                await api.deleteDecision(editing.id);
-                setEditing(null);
+                await api.deleteDecision(open.record!.id);
+                ed.close();
                 refresh();
               }}
             >
@@ -194,7 +228,7 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionPr
 
   return (
     <div className="space-y-3">
-      <button className="btn" onClick={() => open("new")}>
+      <button className="btn" onClick={() => start("new")}>
         + Log decision
       </button>
       {!ctx.decisions.length && <Empty>A decisions log keeps the “why” — so you and your agents don’t relitigate it.</Empty>}
@@ -206,7 +240,7 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened }: SectionPr
                 d.status === "accepted" ? "bg-cyan" : d.status === "proposed" ? "bg-amber" : "bg-line-strong"
               }`}
             />
-            <button onClick={() => open(d)} className="block w-full rounded-lg border border-line bg-surface/60 px-4 py-3 text-left hover:border-line-strong">
+            <button onClick={() => start(d)} className="block w-full rounded-lg border border-line bg-surface/60 px-4 py-3 text-left hover:border-line-strong">
               <div className="flex items-baseline justify-between gap-3">
                 <span className={`font-medium ${d.status === "superseded" || d.status === "rejected" ? "text-muted line-through" : ""}`}>{d.title}</span>
                 <span className="font-mono text-[11px] text-muted">

@@ -248,6 +248,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async getProject(id: string): Promise<Project | null> {
+    return this.readProject(id);
+  }
+
+  private readProject(id: string): Project | null {
     const r = this.get("SELECT * FROM projects WHERE id = $id", { id });
     return r ? this.toProject(r) : null;
   }
@@ -272,17 +276,23 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return (await this.getProject(id))!;
   }
 
+  // Every update below reads, merges, stamps and writes in ONE synchronous transaction: no
+  // await between the read and the write, so two concurrent PATCHes can't both start from the
+  // same row (one losing its change) or get the same updatedAt (the version clients compare).
+
   async updateProject(id: string, input: ProjectUpdate): Promise<Project | null> {
-    const cur = await this.getProject(id);
-    if (!cur) return null;
-    const next = { ...cur, ...stripUndefined(input) };
-    this.guard(() =>
-      this.run(
-        `UPDATE projects SET name=$name, description=$description, status=$status, metadata=$metadata, updated_at=$ts WHERE id=$id`,
-        { id, name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: laterThan(cur.updatedAt) },
-      ),
+    return this.guard(() =>
+      this.tx(() => {
+        const cur = this.readProject(id);
+        if (!cur) return null;
+        const next = { ...cur, ...stripUndefined(input) };
+        this.run(
+          `UPDATE projects SET name=$name, description=$description, status=$status, metadata=$metadata, updated_at=$ts WHERE id=$id`,
+          { id, name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: laterThan(cur.updatedAt) },
+        );
+        return this.readProject(id);
+      }),
     );
-    return this.getProject(id);
   }
 
   async deleteProject(id: string): Promise<boolean> {
@@ -392,6 +402,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async getTask(id: string): Promise<Task | null> {
+    return this.readTask(id);
+  }
+
+  private readTask(id: string): Task | null {
     const r = this.get("SELECT * FROM tasks WHERE id = $id", { id });
     return r ? this.toTasks([r])[0] : null;
   }
@@ -424,12 +438,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async updateTask(id: string, input: TaskUpdate): Promise<Task | null> {
-    const cur = await this.getTask(id);
-    if (!cur) return null;
-    if (input.projectId && input.projectId !== cur.projectId) this.requireProject(input.projectId);
-    const next = { ...cur, ...stripUndefined(input) };
-    this.guard(() =>
+    return this.guard(() =>
       this.tx(() => {
+        const cur = this.readTask(id);
+        if (!cur) return null;
+        if (input.projectId && input.projectId !== cur.projectId) this.requireProject(input.projectId);
+        const next = { ...cur, ...stripUndefined(input) };
         this.run(
           `UPDATE tasks SET project_id=$projectId, title=$title, body=$body, status=$status, priority=$priority,
              deadline=$deadline, updated_at=$ts WHERE id=$id`,
@@ -451,9 +465,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
           this.touchProject(cur.projectId);
         }
         this.touchProject(next.projectId);
+        return this.readTask(id);
       }),
     );
-    return this.getTask(id);
   }
 
   async deleteTask(id: string): Promise<boolean> {
@@ -481,6 +495,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async getNote(id: string): Promise<Note | null> {
+    return this.readNote(id);
+  }
+
+  private readNote(id: string): Note | null {
     const r = this.get("SELECT * FROM notes WHERE id = $id", { id });
     return r ? this.toNote(r) : null;
   }
@@ -500,17 +518,21 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async updateNote(id: string, input: NoteUpdate): Promise<Note | null> {
-    const cur = await this.getNote(id);
-    if (!cur) return null;
-    const next = { ...cur, ...stripUndefined(input) };
-    this.run("UPDATE notes SET title=$title, body=$body, updated_at=$ts WHERE id=$id", {
-      id,
-      title: next.title,
-      body: next.body,
-      ts: laterThan(cur.updatedAt),
-    });
-    this.touchProject(cur.projectId);
-    return this.getNote(id);
+    return this.guard(() =>
+      this.tx(() => {
+        const cur = this.readNote(id);
+        if (!cur) return null;
+        const next = { ...cur, ...stripUndefined(input) };
+        this.run("UPDATE notes SET title=$title, body=$body, updated_at=$ts WHERE id=$id", {
+          id,
+          title: next.title,
+          body: next.body,
+          ts: laterThan(cur.updatedAt),
+        });
+        this.touchProject(cur.projectId);
+        return this.readNote(id);
+      }),
+    );
   }
 
   async deleteNote(id: string): Promise<boolean> {
@@ -543,6 +565,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async getDecision(id: string): Promise<Decision | null> {
+    return this.readDecision(id);
+  }
+
+  private readDecision(id: string): Decision | null {
     const r = this.get("SELECT * FROM decisions WHERE id = $id", { id });
     return r ? this.toDecision(r) : null;
   }
@@ -574,28 +600,30 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async updateDecision(id: string, input: DecisionUpdate): Promise<Decision | null> {
-    const cur = await this.getDecision(id);
-    if (!cur) return null;
-    const next = { ...cur, ...stripUndefined(input) };
-    if (input.status === "accepted" && !cur.decidedAt && input.decidedAt === undefined) next.decidedAt = now();
-    this.guard(() =>
-      this.run(
-        `UPDATE decisions SET title=$title, status=$status, context=$context, decision=$decision,
-           consequences=$consequences, decided_at=$decidedAt, updated_at=$ts WHERE id=$id`,
-        {
-          id,
-          title: next.title,
-          status: next.status,
-          context: next.context,
-          decision: next.decision,
-          consequences: next.consequences,
-          decidedAt: next.decidedAt ?? null,
-          ts: laterThan(cur.updatedAt),
-        },
-      ),
+    return this.guard(() =>
+      this.tx(() => {
+        const cur = this.readDecision(id);
+        if (!cur) return null;
+        const next = { ...cur, ...stripUndefined(input) };
+        if (input.status === "accepted" && !cur.decidedAt && input.decidedAt === undefined) next.decidedAt = now();
+        this.run(
+          `UPDATE decisions SET title=$title, status=$status, context=$context, decision=$decision,
+             consequences=$consequences, decided_at=$decidedAt, updated_at=$ts WHERE id=$id`,
+          {
+            id,
+            title: next.title,
+            status: next.status,
+            context: next.context,
+            decision: next.decision,
+            consequences: next.consequences,
+            decidedAt: next.decidedAt ?? null,
+            ts: laterThan(cur.updatedAt),
+          },
+        );
+        this.touchProject(cur.projectId);
+        return this.readDecision(id);
+      }),
     );
-    this.touchProject(cur.projectId);
-    return this.getDecision(id);
   }
 
   async deleteDecision(id: string): Promise<boolean> {
