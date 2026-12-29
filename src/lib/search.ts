@@ -10,21 +10,35 @@
 import type { Decision, Note, Project, ProjectLink, Task } from "./storage/types";
 
 /** Case- and accent-insensitive form of one character (keeps a 1:1 index mapping for highlights). */
-function foldChar(c: string): string {
+function foldCharUncached(c: string): string {
   const base = c.normalize("NFKD").replace(/\p{M}/gu, "");
   return (base[0] ?? c).toLowerCase();
+}
+// Per code unit: at most 65,536 entries, so bounded. Normalizing each char was most of the
+// cost of folding non-Latin text (CJK bodies).
+const charFolds = new Map<string, string>();
+function foldChar(c: string): string {
+  let f = charFolds.get(c);
+  if (f === undefined) charFolds.set(c, (f = foldCharUncached(c)));
+  return f;
 }
 
 /** Fold a string for matching. Same length as the input, so match indices map back onto it. */
 export function fold(s: string): string {
   // Fast path: ASCII folds to plain lowercase (also length-preserving).
   if (/^[\x00-\x7f]*$/.test(s)) return s.toLowerCase();
-  let out = "";
+  // Build from parts and join once: `out += char` per char leaves a rope of one-char pieces
+  // (tens of bytes per char) that a cache then retains — 500 × 8 KB bodies held ~220 MB.
+  const parts: string[] = [];
+  let run = 0; // start of the pending ASCII run
   for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    out += c.charCodeAt(0) < 128 ? c.toLowerCase() : foldChar(c);
+    if (s.charCodeAt(i) < 128) continue;
+    if (run < i) parts.push(s.slice(run, i).toLowerCase());
+    parts.push(foldChar(s[i]));
+    run = i + 1;
   }
-  return out;
+  if (run < s.length) parts.push(s.slice(run).toLowerCase());
+  return parts.join("");
 }
 
 // Folded long texts (document bodies), so each keystroke doesn't re-fold every document. Keyed by
@@ -35,6 +49,10 @@ export function fold(s: string): string {
 // for twice the documents, every live body stays; stale texts (from edits) age out first.
 const foldCache = new Map<string, string>();
 const FOLD_CACHE_MIN = 4_000;
+// Also bounded by weight (characters held, key + folded value): a few huge bodies must not pin
+// unbounded memory just because the entry count is small. 16M chars ≈ 32 MB of UTF-16.
+const FOLD_CACHE_MAX_CHARS = 16_000_000;
+let foldCacheChars = 0;
 let foldCacheMax = FOLD_CACHE_MIN;
 // Each user of the cache (search ranking, task filtering) reserves room for its own set, so
 // one never evicts the other's working set when they alternate on a keystroke.
@@ -49,6 +67,8 @@ export function reserveFoldCache(user: string, n: number) {
 }
 /** Folds computed (cache misses) since start: lets tests prove warm searches re-fold nothing. */
 export const foldStats = { misses: 0 };
+/** What the fold cache holds now (entries, and characters counting key + value). */
+export const foldCacheSize = () => ({ entries: foldCache.size, chars: foldCacheChars });
 
 export function foldCached(s: string): string {
   if (s.length < 256) return fold(s);
@@ -60,8 +80,15 @@ export function foldCached(s: string): string {
   }
   foldStats.misses++;
   f = fold(s);
-  while (foldCache.size >= foldCacheMax) foldCache.delete(foldCache.keys().next().value!);
+  const weight = 2 * s.length;
+  if (weight > FOLD_CACHE_MAX_CHARS / 4) return f; // one text that big isn't worth evicting for
+  while (foldCache.size && (foldCache.size >= foldCacheMax || foldCacheChars + weight > FOLD_CACHE_MAX_CHARS)) {
+    const old = foldCache.keys().next().value!;
+    foldCacheChars -= 2 * old.length;
+    foldCache.delete(old);
+  }
   foldCache.set(s, f);
+  foldCacheChars += weight;
   return f;
 }
 

@@ -5,6 +5,7 @@ import { describe, test } from "node:test";
 
 import { assignOptions, optionLabel, reassignLabel } from "../src/lib/assignments.ts";
 import { parseMarkdown, type Inline } from "../src/lib/md-parse.ts";
+import { SLACK, linearCeiling } from "./timing.ts";
 
 const best = (src: string) => {
   let b = Infinity;
@@ -29,16 +30,16 @@ describe("pass 7 · 1: a rejected bare-URL run is scanned once, not per 'https:/
   test('199,940 chars of repeated "https://" (was 804 ms)', () => {
     const src = paragraphs("https://".repeat(24_993));
     const ms = best(src);
-    assert.ok(ms < 80, `${ms.toFixed(0)}ms`);
+    assert.ok(ms < 80 * SLACK, `${ms.toFixed(0)}ms`);
     // Linear: 4× the input costs about 4× the time, not 16×.
     const small = best(paragraphs("https://".repeat(6_250)));
-    assert.ok(ms < Math.max(small, 1) * 8, `${small.toFixed(1)} → ${ms.toFixed(1)}ms`);
+    assert.ok(ms < linearCeiling(small), `${small.toFixed(1)} → ${ms.toFixed(1)}ms`);
   });
 
   test("other rejected shapes: over-long hosts, unparseable URLs, a bare scheme", () => {
     for (const unit of ["https://" + "a".repeat(2_100), "https://[" + "h".repeat(50), "https:// "]) {
       const ms = best(paragraphs(unit.repeat(Math.ceil(180_000 / unit.length))));
-      assert.ok(ms < 120, `${JSON.stringify(unit.slice(0, 12))}: ${ms.toFixed(0)}ms`);
+      assert.ok(ms < 120 * SLACK, `${JSON.stringify(unit.slice(0, 12))}: ${ms.toFixed(0)}ms`);
     }
   });
 

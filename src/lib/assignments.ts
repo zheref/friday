@@ -66,13 +66,21 @@ export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignee
  */
 export type DoneRows = "folded" | "open" | "forced";
 
-/** The Assignments view's options for a filter: how done rows show, and whether cancelled count. */
+/**
+ * The Assignments view's options for a filter: how done rows show, and whether cancelled tasks
+ * are shown. Cancelled tasks show whenever the filter's results include them — an explicit
+ * "cancelled" status, or "Include done" with no explicit status (filterTasks then matches every
+ * finished task, and the summary counts them) — so the groups never disagree with the count.
+ */
 export function assignmentsDisplay(f: { done: boolean; status: readonly Task["status"][] }): { doneRows: DoneRows; includeCancelled: boolean } {
   return {
     doneRows: f.status.some(isFinished) ? "forced" : f.done ? "open" : "folded",
-    includeCancelled: f.status.includes("cancelled"),
+    includeCancelled: f.status.length ? f.status.includes("cancelled") : f.done,
   };
 }
+
+/** Whether grouping left anything to show (else the view shows its empty state). */
+export const hasAssignments = (groups: readonly { openCount: number; doneCount: number }[]) => groups.some((g) => g.openCount > 0 || g.doneCount > 0);
 
 export function bucketRows<T>(b: AssigneeBucket<T>, mode: DoneRows, toggled: boolean | undefined): { list: T[]; showingDone: boolean; canToggle: boolean } {
   const showingDone = mode === "forced" || (toggled ?? mode === "open");

@@ -42,17 +42,24 @@ export function matchesWho(task: Pick<Task, "assignees">, who: WhoFilter): boole
 const queryWords = (q: string) => fold(q).split(/\s+/).filter(Boolean);
 
 /**
- * Every query word appears in the title, the body or an assignee ("@name kind"). Each part is
+ * Every query word appears in the title, an assignee ("@name kind") or the body. Each part is
  * folded on its own (a word has no whitespace, so it can't span parts) and the body's fold is
  * cached by its text (search.ts's foldCached): a keystroke re-folds only what changed, not
  * every task body — 500 × 8 KB of CJK text was ~690 ms per query.
  */
 function matchesWords(task: Pick<Task, "title" | "body" | "assignees">, words: string[]): boolean {
   if (!words.length) return true;
+  // Cheapest first; the body is folded only for a word neither the title nor an assignee has
+  // ("task" matching every "Task 12" title must not fold 500 × 8 KB bodies).
   const title = fold(task.title);
-  const body = foldCached(task.body);
   let who: string | null = null;
-  return words.every((w) => title.includes(w) || body.includes(w) || (who ??= fold(task.assignees.map((a) => `@${a.name} ${a.kind}`).join("\n"))).includes(w));
+  let body: string | null = null;
+  return words.every(
+    (w) =>
+      title.includes(w) ||
+      (who ??= fold(task.assignees.map((a) => `@${a.name} ${a.kind}`).join("\n"))).includes(w) ||
+      (body ??= foldCached(task.body)).includes(w),
+  );
 }
 
 export function matchesText(task: Pick<Task, "title" | "body" | "assignees">, q: string): boolean {

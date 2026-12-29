@@ -62,3 +62,10 @@ export function moveCursor(list: { id: string }[], selectedId: string | null, de
 export function filterKey(params: URLSearchParams): string {
   return filtersToParams(filtersFromParams(params)).toString();
 }
+
+/**
+ * The URL patch for the palette's "See all results": the Search view with this query and NO
+ * type filter. The palette searched every type; keeping a stale ?types= from an earlier visit
+ * (Notes only, say) would show "no matches" for the task the palette just found.
+ */
+export const seeAllResults = (s: string) => ({ view: "search", s, task: null, types: null }) as const;

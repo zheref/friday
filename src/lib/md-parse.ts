@@ -110,26 +110,32 @@ const isBlankChar = (c: string | undefined) => c === " " || c === "\t";
 const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c);
 
 /**
- * Closer searches for one inline run, linear in total. Unmatched openers ("*" × 100k, "[" × 100k,
- * "``" then text) used to each rescan an overlapping SCAN_WINDOW: O(n × window).
+ * Closer searches for one inline run, linear in total: no opener rescans a window another one
+ * already scanned. (Unmatched openers — "*" × 100k, "[" × 100k, "[](" × 5k, "``" of every
+ * width — each used to rescan an overlapping window: O(n × window).)
  *
- * - Emphasis and code-span closers: whether position j closes `delim` depends only on j's
- *   neighbours, never on the opener. So after a search from `from` finds nothing below `upTo`,
- *   a later opener inside that range resumes at `upTo` — each position is examined O(1) times
- *   per delimiter kind.
- * - Brackets: a later "[" CAN match inside a range an earlier one failed on, so there's no such
- *   shortcut. An exact fast path (no "]" in the window: no match) handles runs of "[", and the
- *   total bracket scanning is budgeted at a few times the run's length; past it, the remaining
- *   unmatched "[" are text (real links match quickly and barely touch the budget).
+ * - Emphasis closers: whether position j closes `delim` depends only on j's neighbours, never on
+ *   the opener, so after a search from `from` finds nothing below `upTo`, a later opener in
+ *   that range resumes at `upTo` (dead-range memo).
+ * - Code spans: every maximal backtick run is indexed by length once; an opener of n backticks
+ *   binary-searches the runs of exactly n.
+ * - Brackets and link-destination parens: whether a char is escaped depends only on the
+ *   backslashes right before it (odd count = escaped), and those always lie after the opener
+ *   (it's "[" or "("), so escapes are opener-independent. With a running depth P over the run,
+ *   an opener's match is the first point where P drops below its level: "next smaller value",
+ *   computed for every position in one right-to-left pass.
  */
 class InlineScan {
+  private s: string;
   private dead = new Map<string, { from: number; upTo: number }>();
   private nextAt = new Map<string, { q: number; r: number }>();
-  private bracketWork: number;
-  private s: string;
+  private escaped?: Uint8Array;
+  private runs?: Map<number, number[]>;
+  private bracketDrop?: Int32Array;
+  private parenDrop?: Int32Array;
+  private spaceAt?: Int32Array;
   constructor(s: string) {
     this.s = s;
-    this.bracketWork = 4 * s.length + 4 * SCAN_WINDOW;
   }
 
   /** s.indexOf(tok, f), memoized for forward-moving queries. */
@@ -141,94 +147,162 @@ class InlineScan {
     return r;
   }
 
-  /**
-   * The first j in [from, limit) that `ok(j)` accepts among occurrences of `tok`, or -1.
-   * `ok` must depend on j only. `key` names the (tok, ok) pair for the dead-range memo.
-   */
-  private closer(key: string, tok: string, from: number, limit: number, ok: (j: number) => boolean): number {
-    const d = this.dead.get(key);
-    let start = from;
-    if (d && d.from <= from && from < d.upTo) start = d.upTo;
-    for (let j = start < limit ? this.next(tok, start) : -1; j !== -1 && j < limit; j = this.next(tok, j + 1)) if (ok(j)) return j;
-    this.dead.set(key, { from, upTo: Math.max(limit, start) });
-    return -1;
-  }
-
   /** The closing `delim` for an opener whose content starts at `from` (flanking rules). */
   emphasisCloser(delim: string, from: number): number {
     const s = this.s;
     const limit = Math.min(s.length, from + SCAN_WINDOW);
     // j === from (empty) is the only opener-dependent rule: skip it by starting one later.
-    return this.closer(`e${delim}`, delim, from + 1, limit, (j) => {
-      if (isSpace(s[j - 1])) return false; // closer must not follow whitespace
-      if (delim[0] === "_" && isAlnum(s[j + delim.length])) return false; // snake_case_words
-      return s[j - 1] !== "\\";
-    });
+    const d = this.dead.get(delim);
+    let start = from + 1;
+    if (d && d.from <= start && start < d.upTo) start = d.upTo;
+    for (let j = start < limit ? this.next(delim, start) : -1; j !== -1 && j < limit; j = this.next(delim, j + 1)) {
+      if (isSpace(s[j - 1])) continue; // closer must not follow whitespace
+      if (delim[0] === "_" && isAlnum(s[j + delim.length])) continue; // snake_case_words
+      if (s[j - 1] === "\\") continue;
+      return j;
+    }
+    this.dead.set(delim, { from: from + 1, upTo: Math.max(limit, start) });
+    return -1;
   }
 
   /** The closing run of exactly `n` backticks for a code span whose content starts at `from`. */
   codeCloser(n: number, from: number): number {
     const s = this.s;
-    const limit = Math.min(s.length, from + SCAN_WINDOW * 5);
-    return this.closer(`c${n}`, "`".repeat(n), from, limit, (j) => s[j + n] !== "`" && s[j - 1] !== "`");
+    if (!this.runs) {
+      this.runs = new Map();
+      for (let i = 0; i < s.length; ) {
+        if (s[i] !== "`") {
+          i++;
+          continue;
+        }
+        let k = i;
+        while (s[k] === "`") k++;
+        let list = this.runs.get(k - i);
+        if (!list) this.runs.set(k - i, (list = []));
+        list.push(i);
+        i = k;
+      }
+    }
+    const list = this.runs.get(n);
+    if (!list) return -1;
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid] < from) lo = mid + 1;
+      else hi = mid;
+    }
+    const j = list[lo];
+    return j !== undefined && j < Math.min(s.length, from + SCAN_WINDOW * 5) ? j : -1;
   }
 
-  /** Index of the "]" matching the "[" at `open`, or -1. */
+  /** escaped[y]: s[y] follows an odd run of backslashes. */
+  private esc(): Uint8Array {
+    if (!this.escaped) {
+      const s = this.s;
+      const e = new Uint8Array(s.length + 1);
+      let run = 0;
+      for (let y = 0; y < s.length; y++) {
+        e[y] = run & 1;
+        run = s[y] === "\\" ? run + 1 : 0;
+      }
+      this.escaped = e;
+    }
+    return this.escaped;
+  }
+
+  /**
+   * For a depth step per char (+1, -1 or 0), drop[x] = the first q > x whose depth P(q) is
+   * below P(x), or -1. Right to left with a stack of increasing P: O(n).
+   */
+  private static drops(n: number, step: (y: number) => number): Int32Array {
+    const P = new Int32Array(n + 1);
+    for (let y = 0; y < n; y++) P[y + 1] = P[y] + step(y);
+    const drop = new Int32Array(n + 1).fill(-1);
+    const stack: number[] = [];
+    for (let x = n; x >= 0; x--) {
+      while (stack.length && P[stack[stack.length - 1]] >= P[x]) stack.pop();
+      if (stack.length) drop[x] = stack[stack.length - 1];
+      stack.push(x);
+    }
+    return drop;
+  }
+
+  /**
+   * Index of the "]" matching the "[" at `open` (within SCAN_WINDOW), or -1. Escaped brackets
+   * and brackets inside code spans (as this run's own code-span rules find them, left to right)
+   * don't count.
+   */
   bracket(open: number): number {
     const s = this.s;
-    const limit = Math.min(s.length, open + SCAN_WINDOW);
-    const firstClose = this.next("]", open);
-    if (firstClose === -1 || firstClose >= limit || this.bracketWork <= 0) return -1;
-    let depth = 0;
-    let j = open;
-    for (; j < limit; j++) {
-      const c = s[j];
-      if (c === "\\") j++;
-      else if (c === "`") {
-        const close = this.next("`", j + 1);
-        if (close !== -1 && close < limit) j = close;
-      } else if (c === "[") depth++;
-      else if (c === "]" && --depth === 0) break;
+    if (!this.bracketDrop) {
+      const e = this.esc();
+      const inCode = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; ) {
+        if (s[i] === "\\" && i + 1 < s.length && (s[i + 1] === "\n" || ESCAPABLE.test(s[i + 1]))) i += 2;
+        else if (s[i] === "`") {
+          let n = 0;
+          while (s[i + n] === "`") n++;
+          const close = this.codeCloser(n, i + n);
+          if (close === -1) i += n;
+          else {
+            inCode.fill(1, i, close + n);
+            i = close + n;
+          }
+        } else i++;
+      }
+      this.bracketDrop = InlineScan.drops(s.length, (y) => (inCode[y] || e[y] ? 0 : s[y] === "[" ? 1 : s[y] === "]" ? -1 : 0));
     }
-    this.bracketWork -= j - open + 1;
-    return j < limit ? j : -1;
+    // The opener counts whatever its own escape/code state: depth is 1 just after it, and the
+    // match is the first "]" taking the depth from P(open + 1) one lower.
+    const q = this.bracketDrop[open + 1];
+    return q !== -1 && q - 1 < open + SCAN_WINDOW ? q - 1 : -1;
   }
-}
 
-/** Parse "(url)" or "(url "title")" starting at `open` (the "("). Returns url and end index. */
-function parseLinkDest(s: string, open: number): { url: string; end: number } | null {
-  let j = open + 1;
-  while (s[j] === " ") j++;
-  let url = "";
-  if (s[j] === "<") {
-    const close = s.indexOf(">", j + 1);
-    if (close === -1 || close - j > 2048) return null;
-    url = s.slice(j + 1, close);
-    j = close + 1;
-  } else {
-    let depth = 0;
-    const start = j;
-    const limit = Math.min(s.length, j + 2048);
-    for (; j < limit; j++) {
-      const c = s[j];
-      if (c === "\\") j++;
-      else if (c === "(") depth++;
-      else if (c === ")") {
-        if (depth === 0) break;
-        depth--;
-      } else if (/\s/.test(c)) break;
-    }
-    url = s.slice(start, j);
-  }
-  while (s[j] === " ") j++;
-  if (s[j] === '"' || s[j] === "'") {
-    const close = s.indexOf(s[j], j + 1);
-    if (close === -1) return null;
-    j = close + 1;
+  /** Parse "(url)" or "(url "title")" starting at `open` (the "("). Returns url and end index. */
+  linkDest(open: number): { url: string; end: number } | null {
+    const s = this.s;
+    let j = open + 1;
     while (s[j] === " ") j++;
+    let url = "";
+    if (s[j] === "<") {
+      const close = this.next(">", j + 1);
+      if (close === -1 || close - j > 2048) return null;
+      url = s.slice(j + 1, close);
+      j = close + 1;
+    } else {
+      const e = this.esc();
+      if (!this.parenDrop) {
+        this.parenDrop = InlineScan.drops(s.length, (y) => (e[y] ? 0 : s[y] === "(" ? 1 : s[y] === ")" ? -1 : 0));
+        const sp = new Int32Array(s.length + 1).fill(-1);
+        for (let y = s.length - 1; y >= 0; y--) sp[y] = !e[y] && /\s/.test(s[y]) ? y : sp[y + 1];
+        this.spaceAt = sp;
+      }
+      // Scanning from `start`, the destination ends at the first of: the ")" taking the paren
+      // depth below its starting level, an unescaped blank, or the 2,048-char window.
+      const start = j;
+      const limit = Math.min(s.length, start + 2048);
+      const q = this.parenDrop[start];
+      const blank = this.spaceAt![start];
+      let stop = Math.min(q === -1 ? Infinity : q - 1, blank === -1 ? Infinity : blank);
+      if (stop >= limit) {
+        // The window ends first. (A backslash at its last char skips one more, as a scan would.)
+        stop = limit;
+        if (limit - 1 >= start && s[limit - 1] === "\\" && !e[limit - 1]) stop = limit + 1;
+      }
+      j = stop;
+      url = s.slice(start, j);
+    }
+    while (s[j] === " ") j++;
+    if (s[j] === '"' || s[j] === "'") {
+      const close = this.next(s[j], j + 1);
+      if (close === -1) return null;
+      j = close + 1;
+      while (s[j] === " ") j++;
+    }
+    if (s[j] !== ")") return null;
+    return { url: url.replace(/\\(.)/g, "$1"), end: j + 1 };
   }
-  if (s[j] !== ")") return null;
-  return { url: url.replace(/\\(.)/g, "$1"), end: j + 1 };
 }
 
 const MAX_BARE_URL = 2050;
@@ -371,7 +445,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
       const open = image ? i + 1 : i;
       const close = scan.bracket(open);
       if (close !== -1 && s[close + 1] === "(") {
-        const dest = parseLinkDest(s, close + 1);
+        const dest = scan.linkDest(close + 1);
         if (dest) {
           const label = s.slice(open + 1, close);
           const href = safeHref(dest.url);

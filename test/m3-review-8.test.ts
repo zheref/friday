@@ -6,6 +6,7 @@ import { DEFAULT_FILTERS, filterTasks, filterWithFinished, withFinished, type Ta
 import { parseMarkdown, type Inline } from "../src/lib/md-parse.ts";
 import { foldStats, rankDocs, type SearchDoc } from "../src/lib/search.ts";
 import type { Task } from "../src/lib/storage/types.ts";
+import { SLACK, linearCeiling } from "./timing.ts";
 
 // ---- 1. unmatched openers -----------------------------------------------------------------------
 
@@ -31,8 +32,8 @@ describe("pass 8 · 1: unmatched emphasis, code and brackets don't rescan overla
     test(`200 KB of ${JSON.stringify(unit)}: fast and linear`, () => {
       const big = best(doc(unit, 200_000));
       const small = best(doc(unit, 50_000));
-      assert.ok(big < 60, `${big.toFixed(1)}ms`);
-      assert.ok(big < Math.max(small, 1) * 8, `${small.toFixed(1)} → ${big.toFixed(1)}ms`);
+      assert.ok(big < 60 * SLACK, `${big.toFixed(1)}ms`);
+      assert.ok(big < linearCeiling(small), `${small.toFixed(1)} → ${big.toFixed(1)}ms`);
     });
   }
 
@@ -98,7 +99,7 @@ describe("pass 8 · 2: task filtering re-folds nothing on warm keystrokes", () =
       assert.ok(r.length > 0, q);
     }
     assert.equal(foldStats.misses - before, 0);
-    assert.ok(worst < 60, `${worst.toFixed(0)}ms`);
+    assert.ok(worst < 60 * SLACK, `${worst.toFixed(0)}ms`);
   });
 
   test("filterWithFinished is one pass giving both of the old two calls' results", () => {

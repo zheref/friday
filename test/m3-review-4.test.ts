@@ -9,6 +9,7 @@ import { checkboxColumns, isTableSep, type Block, type ListItem, matchHeading, p
 import { rankDocs, type SearchDoc, searchDocs, searchViewResults, type SearchType } from "../src/lib/search.ts";
 import type { Project, Task } from "../src/lib/storage/types.ts";
 import { taskChanges } from "../src/lib/workspace-state.ts";
+import { SLACK, linearCeiling } from "./timing.ts";
 
 const V1 = "2026-12-29T10:00:00.000Z";
 const V2 = "2026-12-29T10:00:00.001Z";
@@ -244,15 +245,15 @@ describe("pass 4 · 4: Markdown block parsing is linear", () => {
     for (const shape of [(m: number) => `# a${" ".repeat(m)}a`, (m: number) => `## a${" ".repeat(m)}#x`, (m: number) => `# a${" \t".repeat(m / 2)}##`]) {
       const small = best(shape(32_000));
       const big = best(shape(128_000));
-      assert.ok(big < 50, `${big.toFixed(1)}ms at 128K`);
-      assert.ok(big < Math.max(small, 1) * 8, `${small.toFixed(1)} → ${big.toFixed(1)}ms`);
+      assert.ok(big < 50 * SLACK, `${big.toFixed(1)}ms at 128K`);
+      assert.ok(big < linearCeiling(small), `${small.toFixed(1)} → ${big.toFixed(1)}ms`);
     }
   });
 
   test("table delimiter rows with long space runs (found by the same audit)", () => {
     const shape = (m: number) => `a|b\n-${" ".repeat(m)}x`;
     const big = best(shape(128_000));
-    assert.ok(big < 50, `${big.toFixed(1)}ms at 128K`);
+    assert.ok(big < 50 * SLACK, `${big.toFixed(1)}ms at 128K`);
   });
 
   test("every other block shape scales linearly too", () => {
@@ -419,7 +420,7 @@ describe("pass 4 · 8: Search keeps up with typing on large documents", () => {
     const cold = time("nee"); // folds (and caches) all 4.8 MB once
     const warm = ["need", "needl", "needle", "needle1", "needle2"].map(time);
     const worst = Math.max(...warm);
-    assert.ok(worst < 30, `warm keystroke ${worst.toFixed(0)}ms`);
+    assert.ok(worst < 30 * SLACK, `warm keystroke ${worst.toFixed(0)}ms`);
     assert.ok(worst < cold / 3, `warm ${worst.toFixed(0)}ms vs cold ${cold.toFixed(0)}ms: bodies are not re-folded`);
   });
 

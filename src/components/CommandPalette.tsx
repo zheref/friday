@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { indexHint, type IndexSummary } from "@/lib/client-store";
+import { FocusReturn } from "@/lib/focus-return";
 import { fold, highlightRuns, matchToken, type SearchDoc, searchDocs, type SearchHit, tokenize } from "@/lib/search";
 
 export interface PaletteAction {
@@ -85,12 +86,14 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLUListElement>(null);
-  const restore = useRef<HTMLElement | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  // Captured during the first render, before the input takes focus (FocusReturn).
+  const [ret] = useState(() => new FocusReturn<HTMLElement>(typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null)));
 
   useEffect(() => {
-    restore.current = document.activeElement as HTMLElement | null;
-    return () => restore.current?.focus?.();
-  }, []);
+    input.current?.focus();
+    return () => ret.restore();
+  }, [ret]);
 
   const items = useMemo<Item[]>(() => {
     const acts = rankActions(actions, q);
@@ -121,7 +124,7 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
   function run(item: Item | undefined) {
     if (!item) return;
     // Close first: an action may move focus (e.g. into the new-task field).
-    restore.current = null;
+    ret.cancel();
     onClose();
     if (item.kind === "action") item.action.run();
     else if (item.kind === "hit") onPick(item.hit.doc);
@@ -171,7 +174,7 @@ export function CommandPalette({ onClose, docs, index, onRetry, actions, onPick,
             ⌘
           </span>
           <input
-            autoFocus
+            ref={input}
             role="combobox"
             aria-expanded="true"
             aria-controls="palette-list"

@@ -12,6 +12,7 @@ import {
   currentChoice,
   type DoneRows,
   groupByAssignee,
+  hasAssignments,
   optionLabel,
   reassignLabel,
 } from "@/lib/assignments";
@@ -226,7 +227,8 @@ export function AssignmentsView({
   const name = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const [showDone, setShowDone] = useState<Record<string, boolean>>({});
   const label = GROUP_LABEL(owner);
-  if (!tasks.length) return <Empty>Nothing matches. Who’s doing what — you, your agents, your people — shows up here.</Empty>;
+  // Empty when nothing is RENDERED (e.g. only cancelled tasks, which this filter doesn't show).
+  if (!hasAssignments(groups)) return <Empty>Nothing matches. Who’s doing what — you, your agents, your people — shows up here.</Empty>;
   return (
     <div className="space-y-7">
       {ASSIGNMENT_GROUPS.map((key) => {

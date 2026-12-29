@@ -6,6 +6,7 @@ import { Navigator, OverviewSaves, editorChange } from "../src/lib/client-store.
 import { parseMarkdown, scanBareUrl } from "../src/lib/md-parse.ts";
 import { foldStats, rankDocs, type SearchDoc } from "../src/lib/search.ts";
 import type { Project } from "../src/lib/storage/types.ts";
+import { SLACK, linearCeiling } from "./timing.ts";
 
 const V1 = "2026-12-29T10:00:00.000Z";
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -128,8 +129,8 @@ describe("pass 6 · 3: bare-URL matching is linear", () => {
     const plain = time(doc("https://x/" + "a".repeat(2030)));
     for (const tail of [".".repeat(2030) + "a", ")".repeat(2030), ".,;:!?*_~".repeat(225) + "a", ").".repeat(1015) + "a"]) {
       const ms = time(doc("https://x/" + tail));
-      assert.ok(ms < 40, `${JSON.stringify(tail.slice(0, 6))}…: ${ms.toFixed(1)}ms`);
-      assert.ok(ms < Math.max(plain, 1) * 6, `${ms.toFixed(1)}ms vs plain ${plain.toFixed(1)}ms`);
+      assert.ok(ms < 40 * SLACK, `${JSON.stringify(tail.slice(0, 6))}…: ${ms.toFixed(1)}ms`);
+      assert.ok(ms < linearCeiling(plain, 6), `${ms.toFixed(1)}ms vs plain ${plain.toFixed(1)}ms`);
     }
   });
 

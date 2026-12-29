@@ -121,3 +121,60 @@ export class SaveGate {
     this.inFlight = false;
   }
 }
+
+/**
+ * Saves an open record's draft so the LATEST desired state always lands. While a save is in
+ * flight the draft's base is still the copy it opened from, so diffing a second save against
+ * it is wrong: B in flight, the user reverts to A and saves — "A vs base A" is empty, the
+ * editor would close, and the database would keep B. Instead a save requested mid-flight is
+ * queued; when the first answers, the draft is rebased on the saved copy (base = B) and the
+ * queued save diffs against THAT, sending A.
+ *
+ * After a save: clean → `done` (close the editor); still dirty without a new request → stays
+ * open (the newer edits are the user's, unsaved). `alive` false (the editor closed or another
+ * record opened) stops it before any further request.
+ */
+export class DraftSaver<T extends object> {
+  private running = false;
+  private again = false;
+  private o: {
+    draft: () => Draft<T>;
+    send: (patch: Partial<T>) => Promise<T>;
+    applied: (saved: T, sent: Revs<T>) => void;
+    alive: () => boolean;
+  };
+  constructor(o: DraftSaver<T>["o"]) {
+    this.o = o;
+  }
+  get busy(): boolean {
+    return this.running;
+  }
+
+  /** Resolves "done" (clean: close), "dirty" (newer unsaved edits: keep open), "queued" or "stale". */
+  async save(): Promise<"done" | "dirty" | "queued" | "stale"> {
+    if (this.running) {
+      this.again = true;
+      return "queued";
+    }
+    this.running = true;
+    try {
+      for (;;) {
+        this.again = false;
+        if (!this.o.alive()) return "stale";
+        const d = this.o.draft();
+        const patch = draftChanges(d, Object.keys(d.base) as (keyof T)[]);
+        if (!Object.keys(patch).length) return "done";
+        const sent = submittedRevs(d, patch);
+        const saved = await this.o.send(patch);
+        if (!this.o.alive()) return "stale";
+        this.o.applied(saved, sent);
+        const after = confirmDraft(rebaseDraft(this.o.draft(), saved), sent);
+        if (this.again) continue; // saved again mid-flight: send the latest (against base = saved)
+        return Object.keys(draftChanges(after, Object.keys(after.base) as (keyof T)[])).length ? "dirty" : "done";
+      }
+    } finally {
+      this.running = false;
+      this.again = false;
+    }
+  }
+}

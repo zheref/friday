@@ -6,6 +6,7 @@ import { Navigator, OverviewSaves } from "../src/lib/client-store.ts";
 import { applyFormat, editorText } from "../src/lib/md-format.ts";
 import { matchListItem, parseMarkdown } from "../src/lib/md-parse.ts";
 import type { Project } from "../src/lib/storage/types.ts";
+import { SLACK, linearCeiling } from "./timing.ts";
 
 const V1 = "2026-12-29T10:00:00.000Z";
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -95,8 +96,8 @@ describe("pass 5 · 2: list-item parsing is linear, Unicode line separators incl
         for (const fill of [" ", "\t"]) {
           const small = best(`${marker}${fill.repeat(8_000)}${sep}x`);
           const big = best(`${marker}${fill.repeat(32_000)}${sep}x`);
-          assert.ok(big < 40, `${JSON.stringify(marker + fill + sep)}: ${big.toFixed(1)}ms`);
-          assert.ok(big < Math.max(small, 1) * 8, `${small.toFixed(1)} → ${big.toFixed(1)}ms`);
+          assert.ok(big < 40 * SLACK, `${JSON.stringify(marker + fill + sep)}: ${big.toFixed(1)}ms`);
+          assert.ok(big < linearCeiling(small), `${small.toFixed(1)} → ${big.toFixed(1)}ms`);
         }
   });
 

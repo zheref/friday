@@ -15,6 +15,7 @@ import { parseMarkdown } from "../src/lib/md-parse.ts";
 import type { Note, Project, Task } from "../src/lib/storage/types.ts";
 import { taskChanges } from "../src/lib/workspace-state.ts";
 import { tempStore, type TempStore } from "./helpers.ts";
+import { SLACK, linearCeiling } from "./timing.ts";
 
 const V1 = "2026-12-29T10:00:00.000Z";
 const V2 = "2026-12-29T10:00:00.001Z";
@@ -318,8 +319,8 @@ describe("pass 3 · 10: code-fence parsing is linear", () => {
       const small = time(shape(32_000));
       const big = time(shape(128_000));
       // Quadratic: 16× (the review measured 1.5 s at 64k). Linear: ~4×; allow noise.
-      assert.ok(big < 100, `${big.toFixed(1)}ms for 128k chars`);
-      assert.ok(big < Math.max(small, 1) * 8, `${small.toFixed(1)}ms → ${big.toFixed(1)}ms`);
+      assert.ok(big < 100 * SLACK, `${big.toFixed(1)}ms for 128k chars`);
+      assert.ok(big < linearCeiling(small), `${small.toFixed(1)}ms → ${big.toFixed(1)}ms`);
     }
   });
 

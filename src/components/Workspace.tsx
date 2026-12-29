@@ -29,7 +29,7 @@ import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
 import { draftChanges, draftReducer, openDraft } from "@/lib/draft";
-import { cursorIndex, type DeepLink, filterKey, moveCursor } from "@/lib/workspace-state";
+import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
 
 import { Board } from "./Board";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
@@ -940,7 +940,7 @@ function WorkspaceInner() {
           onRetry={retryIndex}
           actions={actions}
           onPick={pick}
-          onSeeAll={(s) => nav({ view: "search", s, task: null })}
+          onSeeAll={(s) => nav(seeAllResults(s))}
         />
       )}
       {help && <HelpOverlay onClose={() => setHelp(false)} />}
