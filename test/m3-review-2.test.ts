@@ -269,7 +269,7 @@ describe("pass 2 · 6: an overview refresh can't erase edits in progress", () =>
   test("tick → save succeeds → open Edit and type → the delayed refresh lands: the text survives", async () => {
     const h = overviewHarness();
     const loaded = project("- [ ] a");
-    void h.saves.push(loaded, "- [x] a");
+    void h.saves.push(loaded, "- [x] a", "toggle");
     await h.answer();
     let ed = openDraft({ text: h.saves.shown(loaded) });
     ed = editDraft(ed, { text: "- [x] a\n\nnew notes being written" });
@@ -291,11 +291,11 @@ describe("pass 2 · 7: overview saves survive the overview remounting", () => {
   test("tick A → leave the view → come back before the refresh → tick B: saves serialize, B carries A", async () => {
     const h = overviewHarness();
     const loaded = project("- [ ] A\n- [ ] B"); // the stale context the remounted view gets
-    void h.saves.push(loaded, "- [x] A\n- [ ] B"); // first mount; in flight
+    void h.saves.push(loaded, "- [x] A\n- [ ] B", "toggle"); // first mount; in flight
     // Unmount + remount: the new component reads what to show from the workspace-level store.
     const shownAfterRemount = h.saves.shown(loaded);
     assert.equal(shownAfterRemount, "- [x] A\n- [ ] B", "not the stale context");
-    void h.saves.push(loaded, shownAfterRemount.replace("- [ ] B", "- [x] B"));
+    void h.saves.push(loaded, shownAfterRemount.replace("- [ ] B", "- [x] B"), "toggle");
     assert.deepEqual(h.sent, ["- [x] A\n- [ ] B"], "the second waits for the first");
     await h.answer();
     await h.answer();

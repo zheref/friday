@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { applyFormat, type Format } from "@/lib/md-format";
+import { applyFormat, editorText, type Format } from "@/lib/md-format";
 import { setTaskChecked } from "@/lib/md-parse";
 import { renderMarkdown } from "@/lib/md-render";
 
@@ -63,7 +63,9 @@ interface EditorProps {
 }
 
 /** Markdown editor: Write / Split / Preview, a quiet formatting toolbar, and shortcuts. */
-export function MarkdownEditor({ value, onChange, placeholder, label, minHeight = "min-h-64", autoFocus, onBlur, onKeyDown }: EditorProps) {
+export function MarkdownEditor({ value: raw, onChange, placeholder, label, minHeight = "min-h-64", autoFocus, onBlur, onKeyDown }: EditorProps) {
+  // Work on the text as the textarea holds it (LF only): its selection offsets count in it.
+  const value = useMemo(() => editorText(raw), [raw]);
   const [mode, setMode] = useEditorMode();
   const ta = useRef<HTMLTextAreaElement>(null);
   const pending = useRef<[number, number] | null>(null);

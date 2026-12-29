@@ -222,8 +222,8 @@ describe("pass 3 · 6: a failed overview save keeps the queued text", () => {
   test("tick pending → typed text queued → the first request fails: the text is kept", async () => {
     const h = harness();
     const loaded = project("old");
-    void h.saves.push(loaded, "tick");
-    void h.saves.push(loaded, "tick + new text");
+    void h.saves.push(loaded, "tick", "toggle");
+    void h.saves.push(loaded, "tick + new text", "edit");
     await h.answer();
     assert.deepEqual(h.sent, ["tick"], "the queued text was not sent on top of a failure");
     assert.equal(h.saves.shown(loaded), "old", "the server's text is shown again");
@@ -234,7 +234,7 @@ describe("pass 3 · 6: a failed overview save keeps the queued text", () => {
   test("Retry sends the kept text; Discard forgets it", async () => {
     const h = harness();
     const loaded = project("old");
-    void h.saves.push(loaded, "tick + new text");
+    void h.saves.push(loaded, "tick + new text", "edit");
     await h.answer();
     void h.saves.retry(loaded);
     assert.equal(h.saves.failedDraft(loaded.id), null);
@@ -243,7 +243,7 @@ describe("pass 3 · 6: a failed overview save keeps the queued text", () => {
     assert.equal(h.saves.shown(loaded), "tick + new text");
 
     const h2 = harness();
-    void h2.saves.push(loaded, "x");
+    void h2.saves.push(loaded, "x", "edit");
     await h2.answer();
     h2.saves.discard(loaded.id);
     assert.equal(h2.saves.failedDraft(loaded.id), null);
@@ -252,9 +252,9 @@ describe("pass 3 · 6: a failed overview save keeps the queued text", () => {
   test("a later tick doesn't silently drop the kept text", async () => {
     const h = harness();
     const loaded = project("old");
-    void h.saves.push(loaded, "mine");
+    void h.saves.push(loaded, "mine", "edit");
     await h.answer();
-    void h.saves.push(loaded, "old ticked");
+    void h.saves.push(loaded, "old ticked", "toggle");
     await h.answer();
     assert.equal(h.saves.failedDraft(loaded.id), "mine");
   });

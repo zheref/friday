@@ -96,6 +96,14 @@ function code(e: Edit): Edit {
   return { text: before + block + after, start: at, end: at + body.length };
 }
 
+/**
+ * The text exactly as a <textarea> holds it: the DOM normalizes CRLF and CR to LF in
+ * textarea.value, and selectionStart/End count in THAT text. Every editor operation (formatting,
+ * list continuation, preview toggles) must run on this, never on raw CRLF source — or offsets
+ * drift by one per earlier line ("a\r\nbc" + select "bc" → "a\r**\nb**c").
+ */
+export const editorText = (raw: string): string => raw.replace(/\r\n?/g, "\n");
+
 export function applyFormat(kind: Format, e: Edit): Edit {
   const start = Math.max(0, Math.min(e.start, e.end, e.text.length));
   const end = Math.min(e.text.length, Math.max(e.start, e.end));

@@ -11,8 +11,7 @@ import {
   type IndexPart,
   type IndexState,
   contextFailure,
-  Generation,
-  isNavigation,
+  Navigator,
   OverviewSaves,
   ProjectLoads,
   projectTaskList,
@@ -81,11 +80,11 @@ function WorkspaceInner() {
 
   // Bumped by every navigation (not a query-only sync): async lookups started earlier (search
   // jumps) then stand down.
-  const navGen = useRef(new Generation()).current;
+  const navGen = useRef(new Navigator()).current;
   /** Merge `patch` into the current URL (null removes a key). Replace, not push: no history spam. */
   const nav = useCallback(
     (patch: Record<string, string | null>) => {
-      if (isNavigation(patch)) navGen.next();
+      navGen.url(patch);
       const next = new URLSearchParams(window.location.search);
       for (const [k, v] of Object.entries(patch)) (v === null || v === "" ? next.delete(k) : next.set(k, v));
       const qs = next.toString();
@@ -113,7 +112,16 @@ function WorkspaceInner() {
   const [ctxFailed, setCtxFailed] = useState<string | null>(null);
   const [index, setIndex] = useState<IndexState>(EMPTY_INDEX_STATE);
   const [indexRev, setIndexRev] = useState(0);
-  const [tab, setTab] = useState<Tab>("tasks");
+  const [tab, setTabState] = useState<Tab>("tasks");
+  // Switching tabs moves the user: a search jump's lookup still pending must not then open its
+  // editor over the tab they went to (Navigator.tab).
+  const setTab = useCallback(
+    (t: Tab) => {
+      navGen.tab();
+      setTabState(t);
+    },
+    [navGen],
+  );
   const [deepLink, setDeepLink] = useState<DeepLink | null>(null);
   // The keyboard cursor follows a TASK (by id), not a row number, across list changes.
   const [cursorId, setCursorId] = useState<string | null>(null);
@@ -374,11 +382,11 @@ function WorkspaceInner() {
         // A navigation of its own: any later one (another pick, a task opened, a project
         // selected) makes this lookup stand down when it answers.
         const kind = doc.type;
-        const gen = navGen.next();
+        const gen = navGen.lookup();
         (kind === "note" ? api.note(doc.id) : api.decision(doc.id)).then(
           (item: Note | Decision) => {
             if (!navGen.isCurrent(gen)) return;
-            setTab(kind === "note" ? "notes" : "decisions");
+            setTabState(kind === "note" ? "notes" : "decisions"); // the jump itself: no bump
             setDeepLink({ kind, item, projectId: item.projectId });
             if (item.projectId === selectedRef.current) void loadCtx();
             nav({ view: null, p: item.projectId, task: null });
@@ -797,7 +805,8 @@ function WorkspaceInner() {
                 key={`desc-${ctx.project.id}`}
                 shown={overviews.current!.shown(ctx.project)}
                 failed={overviews.current!.failedDraft(ctx.project.id)}
-                onSave={(description) => void overviews.current!.push(ctx.project, description)}
+                onSave={(description) => void overviews.current!.push(ctx.project, description, "edit")}
+                onToggle={(description) => void overviews.current!.push(ctx.project, description, "toggle")}
                 onRetry={() => void overviews.current!.retry(ctx.project)}
                 onDiscard={() => overviews.current!.discard(ctx.project.id)}
               />
@@ -1043,13 +1052,17 @@ function ProjectDescription({
   shown,
   failed,
   onSave,
+  onToggle,
   onRetry,
   onDiscard,
 }: {
   shown: string;
   /** The user's text from a save that failed (kept so it is never lost), or null. */
   failed: string | null;
+  /** Text written in the editor. */
   onSave: (v: string) => void;
+  /** A checkbox ticked in the rendered overview. */
+  onToggle: (v: string) => void;
   onRetry: () => void;
   onDiscard: () => void;
 }) {
@@ -1071,7 +1084,7 @@ function ProjectDescription({
     setRestoring(restore !== undefined);
     setEditing(true);
   };
-  const toggle = onSave;
+  const toggle = onToggle;
   const commit = () => {
     const { text } = draftChanges(d, ["text"]);
     setEditing(false);

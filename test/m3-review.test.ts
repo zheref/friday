@@ -127,9 +127,9 @@ describe("finding 4: overview saves coalesce, never lose a tick", () => {
 
   test("two ticks before the first save finishes: the second save carries BOTH", async () => {
     const h = harness();
-    void h.saves.push(project, "[x] a [ ] b [ ] c");
-    void h.saves.push(project, "[x] a [x] b [ ] c");
-    void h.saves.push(project, "[x] a [x] b [x] c"); // coalesces with the previous queued value
+    void h.saves.push(project, "[x] a [ ] b [ ] c", "toggle");
+    void h.saves.push(project, "[x] a [x] b [ ] c", "toggle");
+    void h.saves.push(project, "[x] a [x] b [x] c", "toggle"); // coalesces with the previous queued value
     assert.ok(h.saves.busy(project.id));
     assert.equal(h.saves.shown(project), "[x] a [x] b [x] c", "shown at once");
     await h.flush();
@@ -140,8 +140,8 @@ describe("finding 4: overview saves coalesce, never lose a tick", () => {
 
   test("a failed save restores the last confirmed value and drops what was built on it", async () => {
     const h = harness((v) => v === "[x] a [ ] b [ ] c");
-    void h.saves.push(project, "[x] a [ ] b [ ] c");
-    void h.saves.push(project, "[x] a [x] b [ ] c");
+    void h.saves.push(project, "[x] a [ ] b [ ] c", "toggle");
+    void h.saves.push(project, "[x] a [x] b [ ] c", "toggle");
     await h.flush();
     assert.deepEqual(h.errors, [project.id]);
     assert.deepEqual(h.sent, ["[x] a [ ] b [ ] c"]);
@@ -150,7 +150,7 @@ describe("finding 4: overview saves coalesce, never lose a tick", () => {
 
   test("re-sending the confirmed value is a no-op", async () => {
     const h = harness();
-    void h.saves.push(project, project.description);
+    void h.saves.push(project, project.description, "edit");
     await h.flush();
     assert.deepEqual(h.sent, []);
   });

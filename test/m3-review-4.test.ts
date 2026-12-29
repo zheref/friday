@@ -188,10 +188,10 @@ describe("pass 4 · 3: a later failure can't overwrite the recoverable overview 
       for (let k = 0; k < 5; k++) await tick();
     };
     const loaded = project("- [ ] a");
-    void saves.push(loaded, "- [ ] a\n\nmy long unsaved notes");
+    void saves.push(loaded, "- [ ] a\n\nmy long unsaved notes", "edit");
     await answer();
     assert.equal(saves.failedDraft(loaded.id), "- [ ] a\n\nmy long unsaved notes");
-    void saves.push(loaded, "- [x] a"); // the overview shows the server's text; the user ticks
+    void saves.push(loaded, "- [x] a", "toggle"); // the overview shows the server's text; the user ticks
     await answer();
     assert.equal(saves.failedDraft(loaded.id), "- [ ] a\n\nmy long unsaved notes", "not replaced by the older text");
   });
@@ -210,7 +210,7 @@ describe("pass 4 · 3: a later failure can't overwrite the recoverable overview 
       for (let k = 0; k < 5; k++) await tick();
     };
     const loaded = project("old");
-    void saves.push(loaded, "mine");
+    void saves.push(loaded, "mine", "edit");
     await answer();
     void saves.retry(loaded);
     await answer();

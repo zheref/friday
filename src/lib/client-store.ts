@@ -125,7 +125,16 @@ interface OverviewState {
   queued: string | null;
   /** The newest text the user asked for when a save failed; kept until retried or discarded. */
   failed: string | null;
+  /** Whether an explicit text edit (not just checkbox ticks) is among the saves since idle. */
+  edited: boolean;
 }
+
+/**
+ * What kind of change a save carries. "edit": text the user wrote in the editor (or a retried
+ * draft) — always the user's newest writing. "toggle": a checkbox tick, computed from whatever
+ * text was SHOWN (after a failure, the server's older text).
+ */
+export type OverviewChange = "edit" | "toggle";
 
 /**
  * Overview (project description) saves, kept PER PROJECT at the workspace level so they survive
@@ -153,7 +162,7 @@ export class OverviewSaves extends Emitter {
 
   private state(id: string): OverviewState {
     let s = this.states.get(id);
-    if (!s) this.states.set(id, (s = { local: null, server: null, inflight: false, queued: null, failed: null }));
+    if (!s) this.states.set(id, (s = { local: null, server: null, inflight: false, queued: null, failed: null, edited: false }));
     return s;
   }
 
@@ -183,7 +192,7 @@ export class OverviewSaves extends Emitter {
     const v = this.failedDraft(project.id);
     if (v === null) return Promise.resolve();
     this.state(project.id).failed = null;
-    return this.push(project, v);
+    return this.push(project, v, "edit");
   }
 
   busy(projectId: string): boolean {
@@ -191,8 +200,9 @@ export class OverviewSaves extends Emitter {
     return !!s && (s.inflight || s.queued !== null);
   }
 
-  push(project: Pick<Project, "id" | "description" | "updatedAt">, value: string): Promise<void> {
+  push(project: Pick<Project, "id" | "description" | "updatedAt">, value: string, change: OverviewChange): Promise<void> {
     const s = this.state(project.id);
+    if (change === "edit") s.edited = true;
     // The project as loaded may be newer than what we last saved (an agent edited it).
     if (!s.server || project.updatedAt > s.server.updatedAt) s.server = { value: project.description, updatedAt: project.updatedAt };
     s.local = value;
@@ -214,10 +224,11 @@ export class OverviewSaves extends Emitter {
         if (!s.server || saved.updatedAt > s.server.updatedAt) s.server = { value: saved.description, updatedAt: saved.updatedAt };
       } catch (err) {
         // Show the server's text again, but keep the user's text (s.local already holds
-        // anything queued) so it can be retried or restored. An existing failed draft is never
-        // replaced: a later failed tick was built on the server's (older) text, and would
-        // overwrite the user's unsaved writing with it. Only retry/discard clear it.
-        s.failed ??= s.local;
+        // anything queued) so it can be retried or restored. A failed batch that included an
+        // explicit edit is the user's newest writing: it replaces an older failed draft. A batch
+        // of ticks only was built on the shown (server's, older) text: it never replaces one.
+        if (s.edited || s.failed === null) s.failed = s.local;
+        s.edited = false;
         s.queued = null;
         s.local = null;
         s.inflight = false;
@@ -229,6 +240,7 @@ export class OverviewSaves extends Emitter {
     }
     // Idle: the server version is authoritative again (shown() still prefers it over an older GET).
     s.local = null;
+    s.edited = false;
     this.emit();
   }
 }
@@ -291,6 +303,28 @@ const QUERY_SYNC_KEYS = new Set(["s", "types"]);
  */
 export function isNavigation(patch: Record<string, string | null>): boolean {
   return Object.keys(patch).some((k) => !QUERY_SYNC_KEYS.has(k));
+}
+
+/**
+ * The workspace's navigation generation, with the rules for what moves the user in one place:
+ * a URL update (unless query-only), a tab switch, and an async lookup that will navigate when it
+ * lands (a search jump). A lookup acts only if nothing moved the user since it started.
+ */
+export class Navigator {
+  private gen = new Generation();
+  url(patch: Record<string, string | null>) {
+    if (isNavigation(patch)) this.gen.next();
+  }
+  /** Switching the project's tab (Tasks, Notes, Decisions…) moves the user too. */
+  tab() {
+    this.gen.next();
+  }
+  lookup(): number {
+    return this.gen.next();
+  }
+  isCurrent(g: number): boolean {
+    return this.gen.isCurrent(g);
+  }
 }
 
 // ---- cross-project index -----------------------------------------------------------------------------

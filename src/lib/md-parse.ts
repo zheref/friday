@@ -391,7 +391,27 @@ export function matchHeading(s: string): { level: number; text: string } | null 
 }
 const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const QUOTE = /^ {0,3}> ?/;
-const LIST_ITEM = /^( {0,32})([-*+]|\d{1,9}[.)])([ \t]+|$)(.*)$/;
+/**
+ * A list item line: up to 32 spaces, a marker (-, *, + or 1–9 digits then . or ) ), then the end
+ * or blanks and the item's text. Returns [line, indent, marker, gap, text] like the regex it
+ * replaces. A plain scan: that regex's `(.*)$` can't cross U+2028/U+2029 (JS line terminators),
+ * so a marker, a long blank run and such a character backtracked quadratically.
+ */
+export function matchListItem(s: string): [string, string, string, string, string] | null {
+  let i = 0;
+  while (i < 32 && s[i] === " ") i++;
+  let j = i;
+  if (s[j] === "-" || s[j] === "*" || s[j] === "+") j++;
+  else {
+    while (j - i < 9 && s[j] >= "0" && s[j] <= "9") j++;
+    if (j === i || (s[j] !== "." && s[j] !== ")")) return null;
+    j++;
+  }
+  let k = j;
+  while (isBlankChar(s[k])) k++;
+  if (k === j && j < s.length) return null; // the marker must be followed by blanks or the end
+  return [s, s.slice(0, i), s.slice(i, j), s.slice(j, k), s.slice(k)];
+}
 const SEP_CELL = /^:?-+:?$/;
 const trimBlank = (v: string) => {
   let a = 0;
@@ -447,7 +467,7 @@ function isTableStart(lines: Line[], i: number): boolean {
 
 function startsBlock(lines: Line[], i: number): boolean {
   const s = lines[i].s;
-  return matchFence(s) !== null || matchHeading(s) !== null || HR.test(s) || QUOTE.test(s) || LIST_ITEM.test(s) || isTableStart(lines, i);
+  return matchFence(s) !== null || matchHeading(s) !== null || HR.test(s) || QUOTE.test(s) || matchListItem(s) !== null || isTableStart(lines, i);
 }
 
 /**
@@ -536,7 +556,7 @@ function parseBlocks(lines: Line[], depth: number): Block[] {
       continue;
     }
 
-    const item = LIST_ITEM.exec(s);
+    const item = matchListItem(s);
     if (item) {
       const r = parseList(lines, i, depth);
       out.push(r.block);
@@ -557,7 +577,7 @@ function parseBlocks(lines: Line[], depth: number): Block[] {
 }
 
 function parseList(lines: Line[], start: number, depth: number): { block: Block; next: number } {
-  const first = LIST_ITEM.exec(lines[start].s)!;
+  const first = matchListItem(lines[start].s)!;
   const ordered = /\d/.test(first[2]);
   const kindOf = (marker: string) => (/\d/.test(marker) ? `o${marker.slice(-1)}` : `b${marker}`);
   const kind = kindOf(first[2]);
@@ -572,7 +592,7 @@ function parseList(lines: Line[], start: number, depth: number): { block: Block;
 
   while (i < lines.length) {
     const line = lines[i];
-    const m = LIST_ITEM.exec(line.s);
+    const m = matchListItem(line.s);
     // A sibling item: same list kind, indented less than the current item's content.
     if (m && kindOf(m[2]) === kind && (!cur || m[1].length < contentIndent)) {
       // Out of block budget: end the list here; the caller renders the rest as plain text.
@@ -606,7 +626,7 @@ function parseList(lines: Line[], start: number, depth: number): { block: Block;
       let j = i + 1;
       while (j < lines.length && isBlank(lines[j].s)) j++;
       const nextLine = lines[j];
-      const nm = nextLine && LIST_ITEM.exec(nextLine.s);
+      const nm = nextLine && matchListItem(nextLine.s);
       if (nextLine && (indentOf(nextLine.s) >= contentIndent || (nm && kindOf(nm[2]) === kind && nm[1].length < contentIndent))) {
         // One blank is enough to mark the gap (a loose item); the rest add nothing.
         (cur as { lines: Line[] }).lines.push({ s: "", n: line.n });
