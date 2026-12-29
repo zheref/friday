@@ -42,8 +42,8 @@ M6 also went beyond the backlog:
 | M5 | 0 | 5 | 0 | 5 |
 | M6 | 0 | 3 | 0 | 3 |
 | Post-v1: app icon | 0 | 1 | 0 | 1 |
-| M7 | 0 | 13 | 2 | 15 |
-| **Total** | **1** | **39** | **10** | **50** |
+| M7 | 0 | 14 | 2 | 16 |
+| **Total** | **1** | **40** | **10** | **51** |
 
 The one open P1 is the M3 convergence edge case: an older data directory copied over a newer one
 on disk, while a tab is open. It needs manual file surgery to trigger, and it stays tracked by its
@@ -206,3 +206,9 @@ Codex Pass 5 on `420bca2` found **2 P1** (denylist cache, Unicode case folding),
 
 - [ ] **[P2] Require absolute ticket URLs with an explicit authority** (`src/lib/tickets.ts:29-33`) — `new URL(v)` accepts values such as `https:tracker.example/browse/ABC-1`, stored and rendered unchanged, which the browser resolves relative to Friday's own origin. Require an explicit `http://` or `https://` authority, or persist the canonical URL, for ticket creation and backup restoration.
 - [ ] **[P2] Propagate failed corporate backup downloads** (`skills/friday-corporate/SKILL.md:248-249`) — The backup command's final cleanup `|| rm -f "$tmp"` returns success whenever cleanup succeeds, so a failed download can look successful. Preserve a nonzero exit status after cleanup.
+
+## M7 Convergence Backlog (Codex Pass 6)
+
+Codex Pass 6 on c6f3c2e found **0 P1**, plus one new P2. Its other findings were already logged above.
+
+- [ ] **[P2] Compare assignees structurally when recording changes** (src/lib/history.ts:48) — Comparing formatted display strings can miss an assignment change, for example replacing one person named Alice (person), Bob with two people named Alice and Bob. Compare the ordered kind/name pairs directly and use the formatted strings only for the event description.
