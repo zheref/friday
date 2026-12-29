@@ -291,7 +291,7 @@ function WorkspaceInner() {
         <div className="flex items-center justify-between border-t border-line px-4 py-2.5 text-[11px] text-muted">
           <span className="flex items-center gap-1.5">
             <span className={`size-1.5 rounded-full ${offline ? "bg-amber" : "bg-ok"}`} />
-            {offline ? "offline · cached" : "local · online"}
+            {offline ? "offline · reconnect to sync" : "local · online"}
           </span>
           <span className="flex items-center gap-3">
             {session?.authRequired && session.via === "session" && (
@@ -313,7 +313,7 @@ function WorkspaceInner() {
             {projects && !projects.length && !offline ? (
               <Onboarding onCreate={() => newProjectRef.current?.focus()} onSample={loadSample} />
             ) : (
-              <Empty>{projects === null ? "Loading…" : offline ? "Offline — no cached workspace yet." : "Select a project."}</Empty>
+              <Empty>{projects === null ? "Loading…" : offline ? "Offline — reconnect to load your workspace." : "Select a project."}</Empty>
             )}
           </div>
         ) : (

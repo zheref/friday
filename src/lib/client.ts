@@ -123,7 +123,10 @@ export function onLockedElsewhere(onLocked: () => void): () => void {
   return () => ch.close();
 }
 
-/** Forget every locally cached API read (page caches + the service worker's runtime cache). */
+/**
+ * The service worker never caches /api/* (network-only), so there are no live API caches. This
+ * still drops any LEGACY ones an older worker left behind, in case it hasn't been replaced yet.
+ */
 export async function clearLocalApiCaches() {
   try {
     navigator.serviceWorker?.controller?.postMessage({ type: "friday:clear-runtime" });
@@ -131,7 +134,9 @@ export async function clearLocalApiCaches() {
     /* no SW */
   }
   if (typeof caches !== "undefined") {
-    for (const k of await caches.keys()) if (k.includes("runtime")) await caches.delete(k);
+    for (const k of await caches.keys()) {
+      if (/^friday-/.test(k) && /(?:-api-|-runtime$|-gate$)/.test(k)) await caches.delete(k);
+    }
   }
 }
 

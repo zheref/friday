@@ -53,7 +53,7 @@ src/lib/markdown.ts         copy-paste-all exporters (task / full project contex
 src/lib/api.ts              route helpers: validation, uniform errors, cross-origin write guard
 src/app/api/v1/**           REST API
 src/components/**           workspace UI (calls the same REST API the CLI uses)
-public/sw.js                service worker: offline shell + last-known API reads
+public/sw.js                service worker: offline app shell + static assets; /api/* network-only
 bin/friday.mjs              zero-dependency CLI
 skills/friday/SKILL.md      teaches local agents to use Friday
 ```
@@ -75,7 +75,7 @@ skills/friday/SKILL.md      teaches local agents to use Friday
 - **The CLI** takes the token from `FRIDAY_ACCESS_TOKEN` or `--token` and exits with code 4 when authentication is missing or rejected.
 - **How loopback is detected:** `scripts/serve.mjs` stamps each request with the real socket address, overwriting anything the client sent, including `X-Forwarded-For`. It also sets a process-wide marker that no request can set, and the app only trusts that address when the marker is present. A request also counts as loopback only if its `Host` is a loopback name, which defeats DNS rebinding. Under bare `next start` or `next dev` there is no loopback exemption at all, so every client must authenticate.
 - **A misconfigured gate** refuses non-loopback access with a 503 instead of opening up. That covers an unreadable env file, an env file that doesn't define `FRIDAY_ACCESS_TOKEN` (empty, or a misspelled key), and a token shorter than 16 characters. `serve.mjs` reports the gate's real state at startup.
-- **No caching while gated:** every API response is sent `Cache-Control: private, no-store`. The service worker never stores `no-store` responses or anything under `/api/v1/auth/`. **Lock** clears local cached reads first, and tells you if the server couldn't be reached to end the session. Once locked, every other open tab drops the workspace it was showing and goes to `/unlock`. When a browser first sees the gate (any `/api/*` response marked `x-friday-auth: required`, or a 401, whatever the method, including navigations and auth endpoints), its service worker drops every API read it cached while the server was open. Static assets live in a separate cache and aren't affected. `serve.mjs` loads `.env*` files the same way Next.js does before reporting the gate at startup.
+- **Workspace data is never cached in the browser:** the service worker caches only the app shell and static assets. Every `/api/*` request is network-only, whatever its method: nothing is written to or served from CacheStorage, and offline API requests get a `503` JSON response. Workspace data therefore can't outlive a session, a lock or the access gate in this browser. Updating to this worker deletes the API caches older versions kept. Gated API responses are also sent `Cache-Control: private, no-store`. **Lock** tells you if the server couldn't be reached to end the session. Once locked, every other open tab drops the workspace it was showing and goes to `/unlock`. Offline, the app still opens but shows no workspace until it reconnects. `serve.mjs` loads `.env*` files the same way Next.js does before reporting the gate at startup.
 
 **Always on:**
 - Browser writes are refused unless they come from the same origin, which blocks CSRF against `127.0.0.1`.
