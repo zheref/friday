@@ -1,34 +1,41 @@
 import { HttpError, handle, ok, readTextLimited } from "@/lib/api";
 import { BackupValidationError, validateBackup } from "@/lib/backup";
 import { APP_VERSION } from "@/lib/config";
+import { maxBackupBytes } from "@/lib/limits";
 import { getStorage } from "@/lib/storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_BACKUP_BYTES = Number(process.env.FRIDAY_MAX_BACKUP_MB ?? 100) * 1024 * 1024;
+const MAX_BACKUP_BYTES = maxBackupBytes();
+
+const refuse = (message: string, issues?: string[]) =>
+  Response.json({ error: { message, ...(issues ? { issues } : {}) } }, { status: 422, headers: { "cache-control": "no-store" } });
 
 /** GET /api/v1/backup — full workspace JSON (attachment metadata only). ?download sets a filename. */
 export const GET = handle(async (req) => {
   const snap = await getStorage().exportWorkspace(APP_VERSION);
   // Never hand out a backup that POST would refuse: records written under older, looser rules
   // (e.g. M1 deadlines or assignee lists) are reported by id instead, so they can be fixed first.
+  // validateBackup never mutates its input, so the snapshot is checked in place (no clone).
   try {
-    validateBackup(structuredClone(snap));
+    validateBackup(snap);
   } catch (err) {
     if (!(err instanceof BackupValidationError)) throw err;
-    return Response.json(
-      {
-        error: {
-          message: "This workspace has records a backup could not restore; fix them, then export again",
-          issues: err.issues,
-        },
-      },
-      { status: 422, headers: { "cache-control": "no-store" } },
+    return refuse("This workspace has records a backup could not restore; fix them, then export again", err.issues);
+  }
+  // …and never produce a document larger than POST /backup will accept.
+  const body = JSON.stringify(snap, null, 2);
+  const bytes = Buffer.byteLength(body);
+  if (bytes > MAX_BACKUP_BYTES) {
+    const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+    return refuse(
+      `The backup would be ${mb(bytes)}, over this server's restore limit of ${mb(MAX_BACKUP_BYTES)}. ` +
+        `Raise FRIDAY_MAX_BACKUP_MB (on the server that will restore it too), or copy the data dir instead.`,
     );
   }
   const download = new URL(req.url).searchParams.has("download");
-  return new Response(JSON.stringify(snap, null, 2), {
+  return new Response(body, {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",

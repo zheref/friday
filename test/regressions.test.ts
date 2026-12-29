@@ -405,3 +405,217 @@ function findNode22(): string | null {
     return null;
   }
 }
+
+// ---- Codex pass 3 ----------------------------------------------------------------
+
+describe("pass 3 P1: the service worker purges every cached API read once the gate is seen", () => {
+  type Entry = { url: string; res: FakeRes };
+  type FakeRes = { ok: boolean; status: number; type: string; headers: Headers; clone(): FakeRes; body: string };
+  const res = (status: number, headers: Record<string, string> = {}, body = "{}"): FakeRes => {
+    const r: FakeRes = { ok: status >= 200 && status < 300, status, type: "basic", headers: new Headers(headers), body, clone: () => r };
+    return r;
+  };
+
+  async function harness(serverResponse: () => FakeRes | Promise<FakeRes>) {
+    const stores = new Map<string, Entry[]>();
+    const deleted: string[] = [];
+    const store = (name: string) => {
+      if (!stores.has(name)) stores.set(name, []);
+      const list = stores.get(name)!;
+      return {
+        put: async (req: { url: string }, r: FakeRes) => void list.push({ url: req.url, res: r }),
+        delete: async (req: { url: string }) => {
+          const i = list.findIndex((e) => e.url === req.url);
+          if (i >= 0) list.splice(i, 1);
+          return i >= 0;
+        },
+        match: async (req: { url: string }) => list.find((e) => e.url === req.url)?.res,
+      };
+    };
+    const caches = {
+      open: async (name: string) => store(name),
+      delete: async (name: string) => (deleted.push(name), stores.delete(name)),
+      keys: async () => [...stores.keys()],
+      match: async (req: { url: string }) => {
+        for (const list of stores.values()) {
+          const hit = list.find((e) => e.url === req.url);
+          if (hit) return hit.res;
+        }
+      },
+    };
+    const listeners: Record<string, (e: unknown) => void> = {};
+    const self = { location: { origin: "http://127.0.0.1:3000" }, addEventListener: (t: string, f: (e: unknown) => void) => (listeners[t] = f) };
+    const vm = await import("node:vm");
+    const ctx = vm.createContext({ self, caches, fetch: async () => serverResponse(), URL, Headers, Response, JSON, Promise });
+    vm.runInContext(fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8"), ctx);
+    const runtime = (vm.runInContext("RUNTIME", ctx) as string);
+    const get = async (p: string) => {
+      let pending: Promise<unknown> | undefined;
+      const url = `http://127.0.0.1:3000${p}`;
+      listeners.fetch({ request: { method: "GET", url, mode: "cors" }, respondWith: (pr: Promise<unknown>) => (pending = pr) });
+      return pending;
+    };
+    return { stores, deleted, runtime, get, prime: (p: string) => store(runtime).put({ url: `http://127.0.0.1:3000${p}` }, res(200)) };
+  }
+
+  for (const [label, reply] of [
+    ["a gated 200 (x-friday-auth: required)", () => res(200, { "x-friday-auth": "required", "cache-control": "private, no-store" })],
+    ["a 401", () => res(401, { "x-friday-auth": "required" })],
+  ] as const) {
+    test(`${label} drops other projects' cached contexts too`, async () => {
+      const h = await harness(reply);
+      await h.prime("/api/v1/projects/prj_other1/context");
+      await h.prime("/api/v1/tasks/tsk_other1/export");
+      await h.get("/api/v1/projects");
+      assert.ok(h.deleted.includes(h.runtime), "runtime cache deleted");
+      assert.equal(h.stores.get(h.runtime)?.length ?? 0, 0);
+    });
+  }
+
+  test("an open server still caches reads for offline use", async () => {
+    const h = await harness(() => res(200));
+    await h.get("/api/v1/projects");
+    assert.equal(h.deleted.length, 0);
+    assert.equal(h.stores.get(h.runtime)?.length, 1);
+  });
+
+  test("the cache version is bumped so existing installs purge on activate", () => {
+    assert.match(fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8"), /const VERSION = "friday-v3"/);
+  });
+});
+
+describe("pass 3 P1: replace-restore never deletes the file behind a restored attachment", () => {
+  const swapCase = (id: string) => {
+    const i = [...id].findIndex((c, k) => k > 4 && c.toLowerCase() !== c.toUpperCase());
+    return i < 0 ? null : id.slice(0, i) + (id[i] === id[i].toLowerCase() ? id[i].toUpperCase() : id[i].toLowerCase()) + id.slice(i + 1);
+  };
+
+  test("an id differing only by case (case-insensitive filesystems)", async () => {
+    const p = await t.store.createProject({ name: "P" });
+    const att = await t.store.createAttachment({ projectId: p.id, filename: "a.txt", data: new TextEncoder().encode("hello") });
+    const alias = swapCase(att.id);
+    if (!alias) return;
+    const snap = await t.store.exportWorkspace("x");
+    snap.attachments[0].id = alias;
+    const caseInsensitive = fs.existsSync(path.join(t.attachmentsDir, alias));
+    const report = await t.store.importWorkspace(validateBackup(snap), { replace: true });
+    if (caseInsensitive) {
+      assert.equal(report.imported.attachments, 1);
+      const back = await t.store.readAttachment(alias);
+      assert.ok(back, "restored attachment is readable (its file was not pruned)");
+      assert.equal(new TextDecoder().decode(back!.data), "hello");
+    } else {
+      assert.equal(report.imported.attachments, 0, "case-sensitive FS: no file under that id → skipped, never a dangling row");
+      assert.equal(report.skippedAttachments.length, 1);
+    }
+  });
+
+  test("a backup holding two ids that differ only by case is refused", async () => {
+    const p = await t.store.createProject({ name: "P" });
+    const att = await t.store.createAttachment({ projectId: p.id, filename: "a.txt", data: new Uint8Array([1]) });
+    const alias = swapCase(att.id);
+    if (!alias) return;
+    const snap = await t.store.exportWorkspace("x");
+    snap.attachments.push({ ...snap.attachments[0], id: alias });
+    assert.throws(() => validateBackup(snap), /differs only by case/);
+  });
+});
+
+describe("pass 3 P2: backup limits apply to referential issues and export size", () => {
+  test("well-formed rows with dangling references stop at the issue budget", async () => {
+    const { MAX_ISSUES } = await import("../src/lib/backup.ts");
+    const ts = "2026-01-01T00:00:00.000Z";
+    const tasks = Array.from({ length: 5_000 }, (_, i) => ({
+      id: `tsk_ghost${String(i).padStart(5, "0")}`, projectId: "prj_ghost0000", title: "t", body: "", status: "todo",
+      priority: "medium", deadline: null, assignees: [], createdAt: ts, updatedAt: ts,
+    }));
+    const snap = { format: "friday-backup", version: 1, exportedAt: ts, app: { name: "friday", version: "x", schemaVersion: 2 }, projects: [], tasks, notes: [], decisions: [], links: [], attachments: [] };
+    assert.throws(() => validateBackup(snap), (e: unknown) => {
+      assert.ok(e instanceof BackupValidationError);
+      assert.equal(e.issues.length, MAX_ISSUES + 1);
+      assert.match(e.issues[0], /references unknown project/);
+      return true;
+    });
+  });
+
+  test("export checks its own size against the restore limit, without cloning the snapshot", async () => {
+    const { maxBackupBytes } = await import("../src/lib/limits.ts");
+    assert.equal(maxBackupBytes({}), 100 * 1024 * 1024);
+    assert.equal(maxBackupBytes({ FRIDAY_MAX_BACKUP_MB: "2" }), 2 * 1024 * 1024);
+    assert.equal(maxBackupBytes({ FRIDAY_MAX_BACKUP_MB: "nonsense" }), 100 * 1024 * 1024);
+    const route = fs.readFileSync(path.join(ROOT, "src/app/api/v1/backup/route.ts"), "utf8");
+    assert.doesNotMatch(route, /structuredClone/);
+    assert.match(route, /Buffer\.byteLength\(body\)\s*;[\s\S]*bytes > MAX_BACKUP_BYTES/);
+  });
+
+  test("metadata nesting is bounded (API and restore), so no JSON walk can overflow", async () => {
+    const { MAX_METADATA_DEPTH, metadataDepth } = await import("../src/lib/limits.ts");
+    const nest = (n: number) => {
+      let o: Record<string, unknown> = {};
+      for (let i = 1; i < n; i++) o = { k: o };
+      return o;
+    };
+    assert.equal(metadataDepth(nest(MAX_METADATA_DEPTH)), MAX_METADATA_DEPTH);
+    assert.ok(metadataDepth(nest(20_000)) > MAX_METADATA_DEPTH, "iterative: no stack overflow on hostile depth");
+    await t.store.createProject({ name: "Deep", metadata: nest(MAX_METADATA_DEPTH) });
+    const snap = await t.store.exportWorkspace("x");
+    validateBackup(snap);
+    snap.projects[0].metadata = nest(MAX_METADATA_DEPTH + 1);
+    assert.throws(() => validateBackup(snap), /nests deeper than 32/);
+  });
+});
+
+describe("pass 3 P2: dates are real ISO calendar dates", () => {
+  test("isIsoDate rejects normalised and non-ISO dates", async () => {
+    const { isIsoDate, isIsoTimestamp } = await import("../src/lib/limits.ts");
+    for (const ok of ["2026-02-28", "2028-02-29", "2026-12-31T23:59", "2026-12-31T23:59:59.999Z", "2026-06-01T08:00:00+05:30"]) {
+      assert.equal(isIsoDate(ok), true, ok);
+    }
+    for (const bad of ["2026-02-30", "2026-02-29", "2026-04-31", "2026-13-01", "2026-00-10", "2026-01-00", "2026-01-01T24:00", "2026-01-01T12:60", "2026-01-01T12:00:60", "2026-01-01T12:00+25:00", "12/31/2026", "2026-1-1", "Dec 31 2026"]) {
+      assert.equal(isIsoDate(bad), false, bad);
+    }
+    assert.equal(isIsoTimestamp(new Date().toISOString()), true);
+    for (const bad of ["2026-12-31", "2026-12-31T10:00", "2026-12-31T10:00:00+01:00", "12/31/2026", "2026-02-30T00:00:00.000Z"]) {
+      assert.equal(isIsoTimestamp(bad), false, bad);
+    }
+  });
+
+  test("restore rejects non-ISO stored timestamps and decidedAt", async () => {
+    const p = await t.store.createProject({ name: "P" });
+    await t.store.createDecision({ projectId: p.id, title: "D" });
+    const snap = await t.store.exportWorkspace("x");
+    validateBackup(snap);
+    for (const mutate of [
+      (s: typeof snap) => (s.projects[0].createdAt = "12/31/2026"),
+      (s: typeof snap) => (s.projects[0].updatedAt = "2026-02-30T00:00:00.000Z"),
+      (s: typeof snap) => (s.decisions[0].decidedAt = "12/31/2026"),
+      (s: typeof snap) => ((s as { exportedAt: string }).exportedAt = "yesterday"),
+    ]) {
+      const s = structuredClone(snap);
+      mutate(s);
+      assert.throws(() => validateBackup(s), BackupValidationError, String(mutate));
+    }
+  });
+});
+
+describe("pass 3 P2: serve.mjs reports the gate from the same dotenv files Next.js loads", () => {
+  test("a token in .env.production is seen before the gate status is computed", () => {
+    const dir = fs.mkdtempSync(path.join(t.dir, "envdir-"));
+    fs.writeFileSync(path.join(dir, ".env.production"), "FRIDAY_ACCESS_TOKEN=from-dotenv-file-0123456789\nFRIDAY_AUTH_LOOPBACK=1\n");
+    const script = `
+      const { loadNextEnv } = await import(${JSON.stringify(path.join(ROOT, "scripts/lib/next-env.mjs"))});
+      const { loadAccessConfig } = await import(${JSON.stringify(path.join(ROOT, "src/lib/access-config.mjs"))});
+      loadNextEnv(${JSON.stringify(dir)});
+      const c = loadAccessConfig(process.env, undefined, true);
+      console.log(JSON.stringify({ token: c.token, authLoopback: c.authLoopback, error: c.error }));`;
+    const run = (env: Record<string, string>) => {
+      const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env } as unknown as NodeJS.ProcessEnv });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout.trim().split("\n").at(-1)!);
+    };
+    assert.deepEqual(run({}), { token: "from-dotenv-file-0123456789", authLoopback: true, error: null });
+    assert.equal(run({ FRIDAY_ACCESS_TOKEN: "real-environment-wins-0123" }).token, "real-environment-wins-0123");
+    const serve = fs.readFileSync(path.join(ROOT, "scripts/serve.mjs"), "utf8");
+    assert.ok(serve.indexOf("loadNextEnv(root)") > 0 && serve.indexOf("loadNextEnv(root)") < serve.indexOf("loadAccessConfig(process.env"));
+  });
+});

@@ -1,6 +1,16 @@
 // Workspace backup format + strict validation. Pure: no storage, no IO.
 
-import { isIsoDate, isSafeFilename, MAX_ASSIGNEE_NAME, MAX_ASSIGNEES, MAX_METADATA_BYTES, metadataBytes } from "./limits";
+import {
+  isIsoDate,
+  isIsoTimestamp,
+  isSafeFilename,
+  MAX_ASSIGNEE_NAME,
+  MAX_ASSIGNEES,
+  MAX_METADATA_BYTES,
+  MAX_METADATA_DEPTH,
+  metadataBytes,
+  metadataDepth,
+} from "./limits";
 import {
   ASSIGNEE_KINDS,
   type Attachment,
@@ -59,19 +69,23 @@ const id = (prefix: string): Check => (v) =>
   typeof v === "string" && ID.test(v) && v.startsWith(`${prefix}_`) ? null : `must be an id starting with "${prefix}_"`;
 const text = (max = MAX_TEXT, required = false): Check => (v) =>
   typeof v !== "string" ? "must be a string" : v.length > max ? `exceeds ${max} chars` : required && !v.trim() ? "must not be empty" : null;
-const iso: Check = (v) => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? null : "must be an ISO timestamp");
-const isoOrNull: Check = (v) => (v === null ? null : iso(v));
+/** Stored timestamps must be exactly what the storage layer writes (sorted as text by SQLite). */
+const iso: Check = (v) => (isIsoTimestamp(v) ? null : "must be an ISO-8601 UTC timestamp (YYYY-MM-DDTHH:MM:SS.sssZ)");
+/** Same rule as API writes of decidedAt / deadline (api.nullableDate). */
+const isoDateOrNull: Check = (v) =>
+  v === null || isIsoDate(v) ? null : "must be a date (YYYY-MM-DD), an ISO datetime, or null";
 const oneOf = (allowed: readonly string[]): Check => (v) =>
   typeof v === "string" && allowed.includes(v) ? null : `must be one of ${allowed.join("|")}`;
 const nullable = (c: Check): Check => (v) => (v === null ? null : c(v));
 const metadataCheck: Check = (v) =>
-  !isObj(v) ? "must be an object" : metadataBytes(v) > MAX_METADATA_BYTES ? `exceeds ${MAX_METADATA_BYTES} bytes` : null;
+  !isObj(v)
+    ? "must be an object"
+    : metadataDepth(v) > MAX_METADATA_DEPTH
+      ? `nests deeper than ${MAX_METADATA_DEPTH} levels`
+      : metadataBytes(v) > MAX_METADATA_BYTES ? `exceeds ${MAX_METADATA_BYTES} bytes` : null;
 const safeFilename: Check = (v) =>
   isSafeFilename(v) ? null : "must be a plain file name (no path separators, control characters, '.' or '..'; ≤255 chars)";
 const nonNegInt: Check = (v) => (Number.isInteger(v) && (v as number) >= 0 ? null : "must be a non-negative integer");
-/** Same rule as task writes (api.nullableDate): ISO-shaped date/datetime or null. */
-const deadlineCheck: Check = (v) =>
-  v === null || isIsoDate(v) ? null : "must be a date (YYYY-MM-DD), an ISO datetime, or null";
 const sha: Check = (v) => (typeof v === "string" && /^[a-f0-9]{64}$/.test(v) ? null : "must be a sha256 hex digest");
 const assigneesCheck: Check = (v) => {
   if (!Array.isArray(v)) return "must be an array";
@@ -90,12 +104,12 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
   },
   tasks: {
     id: id("tsk"), projectId: id("prj"), title: text(300, true), body: text(), status: oneOf(TASK_STATUSES),
-    priority: oneOf(TASK_PRIORITIES), deadline: deadlineCheck, assignees: assigneesCheck, createdAt: iso, updatedAt: iso,
+    priority: oneOf(TASK_PRIORITIES), deadline: isoDateOrNull, assignees: assigneesCheck, createdAt: iso, updatedAt: iso,
   },
   notes: { id: id("note"), projectId: id("prj"), title: text(300, true), body: text(), createdAt: iso, updatedAt: iso },
   decisions: {
     id: id("dec"), projectId: id("prj"), title: text(300, true), status: oneOf(DECISION_STATUSES), context: text(),
-    decision: text(), consequences: text(), decidedAt: isoOrNull, createdAt: iso, updatedAt: iso,
+    decision: text(), consequences: text(), decidedAt: isoDateOrNull, createdAt: iso, updatedAt: iso,
   },
   links: {
     id: id("lnk"), fromProjectId: id("prj"), toProjectId: id("prj"), kind: oneOf(LINK_KINDS), note: text(2000), createdAt: iso,
@@ -116,6 +130,7 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   if (!isObj(input)) throw new BackupValidationError(["backup must be a JSON object"]);
   if (input.format !== BACKUP_FORMAT) issues.push(`format must be "${BACKUP_FORMAT}"`);
   if (input.version !== BACKUP_VERSION) issues.push(`version ${String(input.version)} is not supported (expected ${BACKUP_VERSION})`);
+  if (!isIsoTimestamp(input.exportedAt)) issues.push("exportedAt must be an ISO-8601 UTC timestamp");
 
   // Size limits first and fatal: never walk an oversized collection.
   for (const collection of Object.keys(SCHEMAS)) {
@@ -162,11 +177,13 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   }
   if (issues.length) throw new BackupValidationError(issues);
 
-  // Referential integrity.
+  // Referential integrity — through the same bounded collector.
   const snap = input as unknown as WorkspaceSnapshot;
   const projectIds = new Set(snap.projects.map((p) => p.id));
   const taskProject = new Map(snap.tasks.map((t) => [t.id, t.projectId]));
-  const ref = (where: string, pid: string) => projectIds.has(pid) || issues.push(`${where} references unknown project ${pid}`);
+  const ref = (where: string, pid: string) => {
+    if (!projectIds.has(pid)) add(`${where} references unknown project ${pid}`);
+  };
   snap.tasks.forEach((t, i) => ref(`tasks[${i}]`, t.projectId));
   snap.notes.forEach((n, i) => ref(`notes[${i}]`, n.projectId));
   snap.decisions.forEach((d, i) => ref(`decisions[${i}]`, d.projectId));
@@ -174,18 +191,25 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   snap.links.forEach((l, i) => {
     ref(`links[${i}]`, l.fromProjectId);
     ref(`links[${i}]`, l.toProjectId);
-    if (l.fromProjectId === l.toProjectId) issues.push(`links[${i}] links a project to itself`);
+    if (l.fromProjectId === l.toProjectId) add(`links[${i}] links a project to itself`);
     const key = `${l.fromProjectId}|${l.toProjectId}|${l.kind}`;
-    if (linkKeys.has(key)) issues.push(`links[${i}] duplicates another link`);
+    if (linkKeys.has(key)) add(`links[${i}] duplicates another link`);
     linkKeys.add(key);
   });
+  // Attachment ids name files on disk; on a case-insensitive filesystem (macOS, Windows) two ids
+  // that differ only by case would be the same file.
+  const fileKeys = new Map<string, string>();
   snap.attachments.forEach((a, i) => {
     ref(`attachments[${i}]`, a.projectId);
     if (a.taskId) {
       const owner = taskProject.get(a.taskId);
-      if (!owner) issues.push(`attachments[${i}] references unknown task ${a.taskId}`);
-      else if (owner !== a.projectId) issues.push(`attachments[${i}] task belongs to a different project`);
+      if (!owner) add(`attachments[${i}] references unknown task ${a.taskId}`);
+      else if (owner !== a.projectId) add(`attachments[${i}] task belongs to a different project`);
     }
+    const fold = a.id.toLowerCase();
+    const other = fileKeys.get(fold);
+    if (other !== undefined && other !== a.id) add(`attachments[${i}].id "${a.id}" differs only by case from "${other}"`);
+    fileKeys.set(fold, a.id);
   });
   if (issues.length) throw new BackupValidationError(issues);
   return snap;

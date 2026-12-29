@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 
 import { authRequired, decideAccess, getAccessConfig } from "./auth";
 import { BackupValidationError } from "./backup";
-import { isIsoDate, MAX_ASSIGNEE_NAME, MAX_ASSIGNEES, MAX_METADATA_BYTES, metadataBytes } from "./limits";
+import { isIsoDate, MAX_ASSIGNEE_NAME, MAX_ASSIGNEES, MAX_METADATA_BYTES, MAX_METADATA_DEPTH, metadataBytes, metadataDepth } from "./limits";
 import {
   ASSIGNEE_KINDS,
   type Assignee,
@@ -84,6 +84,8 @@ export function handle<P = Record<string, never>>(fn: (req: Request, params: P) 
     if (authRequired(getAccessConfig())) {
       try {
         res.headers.set("cache-control", "private, no-store");
+        // Tells the service worker this workspace is gated: it then drops every cached API read.
+        res.headers.set("x-friday-auth", "required");
       } catch {
         /* immutable headers (shouldn't happen for our responses) */
       }
@@ -260,6 +262,7 @@ export function metadata(b: Body): Record<string, unknown> | undefined {
   const v = b.metadata;
   if (v === undefined) return undefined;
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new HttpError(400, `"metadata" must be an object`);
+  if (metadataDepth(v) > MAX_METADATA_DEPTH) throw new HttpError(400, `"metadata" nests deeper than ${MAX_METADATA_DEPTH} levels`);
   if (metadataBytes(v) > MAX_METADATA_BYTES) throw new HttpError(400, `"metadata" exceeds ${MAX_METADATA_BYTES} bytes`);
   return v as Record<string, unknown>;
 }

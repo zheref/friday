@@ -44,6 +44,11 @@ if (!fs.existsSync(path.join(root, ".next", "BUILD_ID"))) {
 // process and only honour the loopback exemption when this marker is present.
 globalThis[Symbol.for("friday.trustedRemoteAddr")] = true;
 
+// Load .env / .env.production / .env*.local exactly as Next.js will for the route handlers, so the
+// gate reported below is the gate actually enforced (real env still wins over files).
+const { loadNextEnv } = await import("./lib/next-env.mjs");
+loadNextEnv(root);
+
 // Report the gate exactly as the app will enforce it (same loader; never prints the token).
 // Plain JS (no type stripping needed), so this works on every supported Node.
 const { loadAccessConfig } = await import("../src/lib/access-config.mjs");

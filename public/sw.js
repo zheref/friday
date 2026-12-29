@@ -1,5 +1,5 @@
 /* Friday service worker — offline app shell + last-known API reads. No external requests. */
-const VERSION = "friday-v2";
+const VERSION = "friday-v3";
 const SHELL = `${VERSION}-shell`;
 const RUNTIME = `${VERSION}-runtime`;
 const PRECACHE = ["/", "/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
@@ -25,12 +25,19 @@ self.addEventListener("activate", (event) => {
 /** Never persist what the server marks no-store (gated workspaces send it on every API response). */
 const storable = (res) => res.ok && res.type === "basic" && !/no-store/i.test(res.headers.get("cache-control") || "");
 
+/**
+ * The server is gated (it says so on every API response, 401s included): drop ALL cached API
+ * reads, not just this URL's, so nothing cached while it was open stays readable offline.
+ */
+const gated = (res) => res.status === 401 || res.headers.get("x-friday-auth") === "required";
+
 async function networkFirst(request, { fallbackUrl } = {}) {
   const cache = await caches.open(RUNTIME);
   try {
     const res = await fetch(request);
-    if (storable(res)) cache.put(request, res.clone());
-    else if (!fallbackUrl) cache.delete(request);
+    if (!fallbackUrl && gated(res)) await caches.delete(RUNTIME);
+    else if (storable(res)) await cache.put(request, res.clone());
+    else if (!fallbackUrl) await cache.delete(request);
     return res;
   } catch {
     const hit = (await cache.match(request)) || (await caches.match(request, { ignoreSearch: !!fallbackUrl }));

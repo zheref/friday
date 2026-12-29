@@ -772,6 +772,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
     }
   }
 
+  /** "dev:ino" of an attachment's file, or null when it doesn't exist. */
+  private fileIdentity(id: string): string | null {
+    try {
+      const st = fs.statSync(this.blobPath(id), { bigint: true });
+      return `${st.dev}:${st.ino}`;
+    } catch {
+      return null;
+    }
+  }
+
   private blobMatches(id: string, sha256: string, size: number): string | null {
     let data: Buffer;
     try {
@@ -854,9 +864,17 @@ export class SqliteStorageAdapter implements StorageAdapter {
       }),
     );
 
-    // Replace mode: drop files that no longer belong to any attachment row.
-    const kept = new Set(keepAttachments.map((a) => a.id));
-    for (const id of previousBlobs) if (!kept.has(id)) this.removeBlob(id);
+    // Replace mode: drop files that no longer belong to any attachment row. Compare by file
+    // identity (device + inode), not id string: on a case-insensitive filesystem a restored id
+    // that differs only by case IS the old file, and deleting "the old one" would delete it.
+    const keptIds = new Set(keepAttachments.map((a) => a.id));
+    const keptFiles = new Set(keepAttachments.map((a) => this.fileIdentity(a.id)).filter((k): k is string => k !== null));
+    for (const id of previousBlobs) {
+      if (keptIds.has(id)) continue;
+      const identity = this.fileIdentity(id);
+      if (identity !== null && keptFiles.has(identity)) continue;
+      this.removeBlob(id);
+    }
 
     return {
       mode: empty ? "empty" : "replace",

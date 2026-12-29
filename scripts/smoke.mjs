@@ -263,6 +263,10 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     await expect(api("POST", "/projects", { name: "x" }, { origin: "https://evil.example" }), 403, /Cross-site/);
     await expect(api("POST", "/projects", "x".repeat(1024 * 1024 + 10)), 413);
     await expect(api("POST", "/projects", { name: "\u0001\u0002\u0003" }), 400, /must not be empty/);
+    let deep = {};
+    for (let i = 1; i < 33; i++) deep = { k: deep };
+    await expect(api("POST", "/projects", { name: "Deep", metadata: { k: deep } }), 400, /nests deeper than 32/);
+    await expect(api("POST", "/tasks", { projectId: "prj_none0000", title: "x", deadline: "2026-02-30" }), 400, /must be a date/);
     if (!external) {
       const status = await chunkedPost(base, "/projects", 3 * 1024 * 1024);
       assert.ok(status === 413 || status === "reset", `streamed oversize body → 413 (got ${status})`);
@@ -494,6 +498,7 @@ async function phaseGatedStrict(token) {
       assert.equal(r.status, 201, r.text);
       const g = await api("GET", "/projects", undefined, { authorization: `Bearer ${token}` });
       assert.match(g.headers.get("cache-control") ?? "", /no-store/);
+      assert.equal(g.headers.get("x-friday-auth"), "required", "lets the service worker purge cached reads");
       assert.match((await api("GET", "/projects")).headers.get("cache-control") ?? "", /no-store/, "401s too");
     });
     await step("gate (strict): browser login → HttpOnly SameSite=Lax cookie → logout", async () => {
@@ -578,6 +583,37 @@ async function phaseFailClosed(token) {
   }
 }
 
+// ---- phase 4b: limits that hold under load ----------------------------------------
+
+async function phaseLimits(token) {
+  const gated = await boot("throttle", { FRIDAY_ACCESS_TOKEN: token, FRIDAY_AUTH_LOOPBACK: "1" });
+  try {
+    await step("limits: 25 concurrent wrong logins → at most 10 are checked, the rest get 429", async () => {
+      const api = client(gated.base);
+      const statuses = await Promise.all(Array.from({ length: 25 }, () => api("POST", "/auth/login", { token: "wrong-token-wrong-token" }).then((r) => r.status)));
+      const checked = statuses.filter((s) => s === 401).length;
+      assert.ok(checked <= 10, `${checked} attempts were checked (limit 10): ${statuses.join(",")}`);
+      assert.equal(statuses.filter((s) => s === 429).length, 25 - checked);
+    });
+  } finally {
+    await stop(gated);
+  }
+
+  const small = await boot("backup-limit", { FRIDAY_MAX_BACKUP_MB: "0.002" }); // ≈2 KB restore limit
+  try {
+    await step("limits: export refuses (422) a backup larger than this server would restore", async () => {
+      const api = client(small.base);
+      assert.equal((await api("POST", "/seed")).status, 201);
+      const r = await api("GET", "/backup");
+      assert.equal(r.status, 422, r.text);
+      assert.match(r.json.error.message, /over this server's restore limit.*FRIDAY_MAX_BACKUP_MB/);
+      assert.equal(cliStatus(small.base, ["backup", "export"]).code, 1);
+    });
+  } finally {
+    await stop(small);
+  }
+}
+
 // ---- phase 5: oldest supported Node --------------------------------------------
 
 async function phaseOldNode(node) {
@@ -625,6 +661,8 @@ try {
     await phaseGatedStrict(token);
     console.log("Friday smoke — phase 4: fail-closed (tokenless env file, bare next start)");
     await phaseFailClosed(token);
+    console.log("Friday smoke — phase 4b: limits under load (concurrent logins, export size)");
+    await phaseLimits(token);
     const oldNode = findOldNode();
     if (oldNode) {
       console.log("Friday smoke — phase 5: oldest supported Node line (22.13–22.17)");
