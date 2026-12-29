@@ -184,7 +184,8 @@ export interface StorageAdapter {
 
   listAttachments(filter?: { projectId?: string; taskId?: string }): Promise<Attachment[]>;
   getAttachment(id: string): Promise<Attachment | null>;
-  readAttachment(id: string): Promise<{ meta: Attachment; data: Uint8Array } | null>;
+  /** The file's bytes; with `maxBytes`, at most that many from the start (bounded previews). */
+  readAttachment(id: string, opts?: { maxBytes?: number }): Promise<{ meta: Attachment; data: Uint8Array } | null>;
   createAttachment(input: AttachmentCreate): Promise<Attachment>;
   deleteAttachment(id: string): Promise<boolean>;
 

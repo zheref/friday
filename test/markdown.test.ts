@@ -98,7 +98,7 @@ describe("projectToMarkdown", () => {
     assert.match(md, /^#### H1 in note$/m, "note headings demoted under ### title");
     assert.match(md, /this \*\*depends on\*\* → API/);
     assert.match(md, /^## Attachments$/m);
-    assert.match(md, /_Exported from Friday on /);
+    assert.match(md, /_Exported from Friday · as of \d{4}-\d\d-\d\dT/);
   });
 
   test("empty project renders placeholders, no links/attachments sections", async () => {

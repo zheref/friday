@@ -382,6 +382,92 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     }
   });
 
+  // Files these M4 steps upload are deleted again (the backup step counts attachments).
+  const m4Files = [];
+  await step("M4 attachments: SVG/HTML never served renderable; downloads are octet-stream attachments", async () => {
+    const up = async (name, type, body) => {
+      const fd = new FormData();
+      fd.set("file", new Blob([body], { type }), name);
+      fd.set("projectId", ids.a);
+      const r = await api("POST", "/attachments", fd);
+      assert.equal(r.status, 201, r.text);
+      m4Files.push(r.json.data.id);
+      return r.json.data.id;
+    };
+    for (const [name, type, body] of [
+      ["x.svg", "image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'],
+      ["x.html", "text/html", "<script>alert(1)</script>"],
+    ]) {
+      const id = await up(name, type, body);
+      const view = await fetch(`${base}/api/v1/attachments/${id}/content`, { headers: extraHeaders });
+      assert.equal(view.headers.get("content-type"), "text/plain; charset=utf-8", name);
+      assert.equal(view.headers.get("x-content-type-options"), "nosniff");
+      assert.match(view.headers.get("content-security-policy") ?? "", /sandbox/);
+      const dl = await fetch(`${base}/api/v1/attachments/${id}/content?download`, { headers: extraHeaders });
+      assert.equal(dl.headers.get("content-type"), "application/octet-stream");
+      assert.match(dl.headers.get("content-disposition") ?? "", new RegExp(`^attachment; filename="${name.replace(".", "\\.")}"`));
+      await dl.arrayBuffer();
+      await view.arrayBuffer();
+    }
+    const png = await up("shot.png", "image/png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]));
+    const img = await fetch(`${base}/api/v1/attachments/${png}/content`, { headers: extraHeaders });
+    assert.equal(img.headers.get("content-type"), "image/png");
+    assert.match(img.headers.get("content-disposition") ?? "", /^inline;/);
+    await img.arrayBuffer();
+  });
+
+  await step("M4 attachments: bounded text preview, empty upload refused, limits endpoint", async () => {
+    const fd = new FormData();
+    fd.set("file", new Blob(["line\n".repeat(80_000)], { type: "text/plain" }), "big.log"); // 400 KB
+    fd.set("projectId", ids.a);
+    const id = (await api("POST", "/attachments", fd)).json.data.id;
+    m4Files.push(id);
+    const prev = await fetch(`${base}/api/v1/attachments/${id}/content?preview=text`, { headers: extraHeaders });
+    assert.equal(prev.status, 200);
+    assert.equal(prev.headers.get("x-friday-truncated"), "1");
+    assert.equal(prev.headers.get("x-friday-total-bytes"), "400000");
+    assert.equal((await prev.arrayBuffer()).byteLength, 256 * 1024);
+    const empty = new FormData();
+    empty.set("file", new Blob([], { type: "text/plain" }), "empty.txt");
+    empty.set("projectId", ids.a);
+    const r = await api("POST", "/attachments", empty);
+    assert.equal(r.status, 400);
+    assert.match(r.json.error.message, /empty/);
+    const lim = await api("GET", "/attachments/limits");
+    assert.equal(lim.status, 200);
+    assert.ok(lim.json.data.maxBytes > 0);
+    assert.ok(!lim.json.data.inlineImageTypes.includes("image/svg+xml"));
+    for (const f of m4Files) {
+      assert.equal((await api("DELETE", `/attachments/${f}`)).status, 200);
+      const gone = await fetch(`${base}/api/v1/attachments/${f}/content`, { headers: extraHeaders });
+      assert.equal(gone.status, 404, "deleted files are gone, bytes too");
+      await gone.arrayBuffer();
+    }
+  });
+
+  await step("M4 export: multi-project bundle — all, selection order, download name, 400/404", async () => {
+    let r = await api("GET", "/export");
+    assert.equal(r.status, 200, r.text);
+    assert.match(r.text, /^# Friday context bundle\n/);
+    assert.ok(r.text.includes("## Project: Smoke Alpha") && r.text.includes("## Project: Smoke Beta"));
+    r = await api("GET", `/export?projectIds=${ids.b},${ids.a}`);
+    assert.ok(r.text.indexOf("## Project: Smoke Beta") < r.text.indexOf("## Project: Smoke Alpha"));
+    assert.equal(r.headers.get("x-friday-bundle-projects"), "2");
+    const again = await api("GET", `/export?projectIds=${ids.b},${ids.a}`);
+    assert.equal(again.text, r.text, "deterministic");
+    r = await api("GET", "/export?download");
+    assert.equal(r.headers.get("content-disposition"), 'attachment; filename="friday-bundle.md"');
+    assert.equal((await api("GET", "/export?projectIds=nope")).status, 400);
+    assert.equal((await api("GET", `/export?projectIds=${ids.a},prj_missing1`)).status, 404);
+    const dup = await api("POST", "/links", { fromProjectId: ids.b, toProjectId: ids.a, kind: "depends_on" });
+    assert.equal(dup.status, 201, "the reverse of a directional link is a different relationship");
+    const sym = await api("POST", "/links", { fromProjectId: ids.a, toProjectId: ids.b, kind: "relates_to" });
+    assert.equal(sym.status, 201);
+    const symBack = await api("POST", "/links", { fromProjectId: ids.b, toProjectId: ids.a, kind: "relates_to" });
+    assert.equal(symBack.status, 409, "relates_to reads both ways");
+    assert.match(symBack.json.error.message, /already linked/);
+  });
+
   await step("cli: health, create, done, export", async () => {
     assert.equal(JSON.parse(cli(base, ["health"], process.env.FRIDAY_ACCESS_TOKEN ? { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN } : {})).ok, true);
     const env = process.env.FRIDAY_ACCESS_TOKEN ? { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN } : {};
@@ -551,7 +637,7 @@ async function phaseGatedStrict(token) {
       assert.ok(!r.text.includes(token));
     });
     await step("gate (strict): no credentials / wrong Bearer → 401 on every API route", async () => {
-      for (const p of ["/projects", "/tasks", "/backup", "/auth/session", "/search?q=x"]) {
+      for (const p of ["/projects", "/tasks", "/backup", "/auth/session", "/search?q=x", "/export", "/export?projectIds=prj_abcd1234", "/attachments/limits"]) {
         const r = await api("GET", p);
         if (p === "/auth/session") assert.equal(r.json.data.authenticated, false);
         else assert.equal(r.status, 401, p);
@@ -663,6 +749,21 @@ async function phaseLimits(token) {
     });
   } finally {
     await stop(gated);
+  }
+
+  const bundle = await boot("bundle-limit", { FRIDAY_MAX_BUNDLE_MB: "0.004" }); // ≈4 KB bundle cap
+  try {
+    await step("M4 limits: a multi-project bundle past FRIDAY_MAX_BUNDLE_MB is refused (413)", async () => {
+      const api = client(bundle.base);
+      assert.equal((await api("POST", "/seed")).status, 201);
+      const r = await api("GET", "/export");
+      assert.equal(r.status, 413, r.text.slice(0, 200));
+      assert.match(r.json.error.message, /pick fewer projects/);
+      const one = (await api("GET", "/projects")).json.data[0].id;
+      assert.equal((await api("GET", `/projects/${one}/export`)).status, 200, "single-project export is unaffected");
+    });
+  } finally {
+    await stop(bundle);
   }
 
   const small = await boot("backup-limit", { FRIDAY_MAX_BACKUP_MB: "0.002" }); // ≈2 KB restore limit

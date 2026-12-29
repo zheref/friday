@@ -41,6 +41,7 @@ import { isInteractive } from "@/lib/keys";
 import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
 
 import { Board } from "./Board";
+import { BundleDialog } from "./BundleDialog";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
 import { FilterBar } from "./FilterBar";
 import { MarkdownEditor, MarkdownView } from "./Markdown";
@@ -155,6 +156,7 @@ function WorkspaceInner() {
   const indexRound = useRef(0);
   const [offline, setOffline] = useState(false);
   const [help, setHelp] = useState(false);
+  const [bundle, setBundle] = useState(false);
   const [palette, setPalette] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(() => activeFilterCount({ ...filters, q: "" }) > 0);
   const [session, setSession] = useState<{ authRequired: boolean; via: string | null } | null>(null);
@@ -450,8 +452,12 @@ function WorkspaceInner() {
 
   const copyProject = useCallback(async () => {
     if (!ctx) return toast("Open a project first", "error");
-    const md = await api.exportProject(ctx.project.id);
-    if (await copyText(md)) toast(`Copied full context · ${md.length.toLocaleString()} chars`);
+    try {
+      const md = await api.exportProject(ctx.project.id);
+      if (await copyText(md)) toast(`Copied full context · ${md.length.toLocaleString()} chars`);
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
   }, [ctx, toast]);
 
   const exportBackup = useCallback(() => {
@@ -544,6 +550,12 @@ function WorkspaceInner() {
         run: () => (setTab("tasks"), nav({ view: null, mode: board && view === "project" ? null : "board" })),
       },
       { id: "copy-bundle", label: "Copy project bundle", keywords: "context markdown export clipboard", hint: "c", run: copyProject },
+      {
+        id: "copy-multi-bundle",
+        label: "Copy multi-project bundle…",
+        keywords: "context markdown export clipboard several projects all llm download",
+        run: () => setBundle(true),
+      },
       { id: "export-backup", label: "Export backup", keywords: "download json save", run: exportBackup },
       { id: "toggle-filter", label: filtersOpen ? "Hide filters" : "Show filters", keywords: "toggle filter status priority assignee due", hint: "f", run: toggleFilters },
       ...(activeFilterCount(filters) ? [{ id: "clear-filters", label: "Clear filters", keywords: "reset filter", run: () => setFilters(filtersFromParams(new URLSearchParams())) }] : []),
@@ -567,7 +579,7 @@ function WorkspaceInner() {
         setPalette((p) => !p);
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey || palette) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || palette || bundle) return;
       if (e.key === "Escape") {
         setHelp(false);
         if (openTaskId) closeTask();
@@ -648,7 +660,7 @@ function WorkspaceInner() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx]);
+  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle]);
 
   // ---- actions --------------------------------------------------------------------
   async function createProject(name: string) {
@@ -734,6 +746,14 @@ function WorkspaceInner() {
             <div className="size-1.5 rounded-full bg-amber" />
           </div>
           <span className="text-[13px] font-semibold tracking-[0.28em] text-ink">F.R.I.D.A.Y.</span>
+          <button
+            className="btn-ghost ml-auto px-1.5 py-0.5 text-[11px]"
+            onClick={() => setBundle(true)}
+            title="Copy several projects as one Markdown bundle"
+            aria-label="Copy multi-project bundle"
+          >
+            ⧉ Bundle
+          </button>
         </div>
 
         <div className="px-3 pb-2">
@@ -1071,6 +1091,7 @@ function WorkspaceInner() {
         />
       )}
       {help && <HelpOverlay onClose={() => setHelp(false)} />}
+      {bundle && <BundleDialog projects={projects ?? []} initial={selectedId ? [selectedId] : []} onClose={() => setBundle(false)} />}
     </div>
   );
 }
@@ -1348,6 +1369,7 @@ function HelpOverlay({ onClose }: { onClose: () => void }) {
     ["x", "Toggle task done"],
     ["⇧← / ⇧→", "Move card (board)"],
     ["c", "Copy full project context"],
+    ["⌘K → bundle", "Copy several projects as one bundle"],
     ["⌘B ⌘I ⌘E", "Bold / italic / code (editor)"],
     ["⌘S", "Save (in editors)"],
     ["Esc", "Close / blur"],

@@ -7,6 +7,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
 import { isSafeFilename, toSafeFilename } from "../limits";
+import { SYMMETRIC_LINK_KINDS } from "../links";
 import {
   type Assignee,
   type Attachment,
@@ -709,6 +710,15 @@ export class SqliteStorageAdapter implements StorageAdapter {
       this.tx(() => {
         this.requireProject(input.fromProjectId);
         this.requireProject(input.toProjectId);
+        const kind = input.kind ?? "relates_to";
+        // Same pair, same kind — or, for a symmetric kind, the same pair the other way round.
+        const dup = this.get(
+          `SELECT id FROM project_links WHERE kind = $kind AND ((from_project_id = $f AND to_project_id = $t)${
+            SYMMETRIC_LINK_KINDS.has(kind) ? " OR (from_project_id = $t AND to_project_id = $f)" : ""
+          })`,
+          { kind, f: input.fromProjectId, t: input.toProjectId },
+        );
+        if (dup) throw new StorageError(`These projects are already linked (${kind.replace(/_/g, " ")})`, "conflict");
         this.run(
           "INSERT INTO project_links (id, from_project_id, to_project_id, kind, note, created_at) VALUES ($id, $f, $t, $kind, $note, $ts)",
           { id, f: input.fromProjectId, t: input.toProjectId, kind: input.kind ?? "relates_to", note: input.note ?? "", ts: now() },
@@ -772,11 +782,22 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return r ? this.toAttachment(r) : null;
   }
 
-  async readAttachment(id: string) {
+  async readAttachment(id: string, opts: { maxBytes?: number } = {}) {
     const meta = await this.getAttachment(id);
     if (!meta) return null;
     try {
-      return { meta, data: new Uint8Array(fs.readFileSync(this.blobPath(id))) };
+      const file = this.blobPath(id);
+      const max = opts.maxBytes;
+      if (max === undefined || max >= meta.size) return { meta, data: new Uint8Array(fs.readFileSync(file)) };
+      // A bounded preview reads only its prefix: a 50 MB log never comes off disk whole.
+      const fd = fs.openSync(file, "r");
+      try {
+        const buf = new Uint8Array(Math.max(0, max));
+        const n = fs.readSync(fd, buf, 0, buf.byteLength, 0);
+        return { meta, data: buf.subarray(0, n) };
+      } finally {
+        fs.closeSync(fd);
+      }
     } catch {
       return null;
     }

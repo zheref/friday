@@ -18,6 +18,7 @@ import { deadlineDay } from "@/lib/dates";
 import { draftReducer, openDraft, SaveGate, submittedRevs } from "@/lib/draft";
 import { taskChanges } from "@/lib/workspace-state";
 
+import { AttachmentList, DropOverlay, UploadQueue, uploadHint, useFileDrop, usePasteFiles, useUploader } from "./Attachments";
 import { MarkdownEditor } from "./Markdown";
 import { TASK_STATUS_LABEL, useToast } from "./ui";
 
@@ -47,6 +48,25 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
   const [saving, setSaving] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Opened outside its project (Deadlines, Assignments, Search): the panel loads its own files.
+  const [ownFiles, setOwnFiles] = useState<Attachment[] | null>(null);
+  const [filesRev, setFilesRev] = useState(0);
+  useEffect(() => {
+    if (attachments !== null) return;
+    let live = true;
+    api
+      .attachments({ taskId: task.id })
+      .then((xs) => live && setOwnFiles(xs))
+      .catch(() => live && setOwnFiles([]));
+    return () => {
+      live = false;
+    };
+  }, [attachments, task.id, filesRev]);
+  const files = attachments ?? ownFiles;
+  const filesChanged = () => (onChanged(), setFilesRev((r) => r + 1));
+  const uploader = useUploader({ projectId: task.projectId, taskId: task.id }, filesChanged);
+  const drop = useFileDrop(uploader.add);
+  usePasteFiles(uploader.add, { priority: 1 }); // over the Files tab behind the panel
 
   // A newer server copy (a confirmed save, a refresh, an agent's CLI edit) updates every field
   // the user hasn't touched; edited fields keep the user's value until they are saved — a save
@@ -100,8 +120,12 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
   }
 
   async function copy() {
-    const md = await api.exportTask(task.id);
-    if (await copyText(md)) toast("Task copied as Markdown");
+    try {
+      const md = await api.exportTask(task.id);
+      if (await copyText(md)) toast(`Task copied as Markdown · ${md.length.toLocaleString()} chars`);
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
   }
 
   async function remove() {
@@ -112,16 +136,6 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
     if (alive.current) onClose(); // only if this panel is still the open one
   }
 
-  async function upload(files: FileList | null) {
-    if (!files?.length) return;
-    try {
-      for (const f of Array.from(files)) await api.upload(task.projectId, f, task.id);
-      toast(`Attached ${files.length} file${files.length > 1 ? "s" : ""}`);
-      onChanged();
-    } catch (e) {
-      toast((e as Error).message, "error");
-    }
-  }
 
   function addAssignee() {
     const name = kind === "self" ? who.trim() || "me" : who.trim();
@@ -137,6 +151,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
     <aside
       className="fixed inset-y-0 right-0 z-30 flex w-full max-w-xl flex-col border-l border-line bg-surface/98 shadow-2xl backdrop-blur"
       aria-label="Task details"
+      {...drop.props}
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && (e.key === "s" || e.key === "Enter")) {
           e.preventDefault();
@@ -148,12 +163,16 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
         }
       }}
     >
+      <DropOverlay show={drop.dragging} label="Drop to attach to this task" />
       <header className="flex items-center gap-2 border-b border-line px-5 py-3">
         <span className="font-mono text-[11px] text-muted">{task.id}</span>
         <div className="ml-auto flex items-center gap-1.5">
           <button className="btn" onClick={copy} title="Copy task as Markdown">
             Copy task
           </button>
+          <a className="btn" href={`/api/v1/tasks/${task.id}/export?download`} download title="Download the task as .md">
+            .md
+          </a>
           <button className="btn-ghost" onClick={onClose} aria-label="Close (Esc)">
             ✕
           </button>
@@ -259,21 +278,25 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
             <button className="btn-ghost text-xs" onClick={() => fileRef.current?.click()}>
               + Attach
             </button>
-            <input ref={fileRef} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => (uploader.add(Array.from(e.target.files ?? [])), (e.target.value = ""))}
+            />
           </div>
-          {attachments === null && <p className="text-xs text-muted">Open the project to see attachments.</p>}
-          {attachments?.map((a) => (
-            <a
-              key={a.id}
-              href={`/api/v1/attachments/${a.id}/content`}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between rounded-md border border-line px-3 py-2 text-sm hover:border-line-strong"
-            >
-              <span className="truncate">{a.filename}</span>
-              <span className="font-mono text-[11px] text-muted">{Math.ceil(a.size / 1024)} KB</span>
-            </a>
-          ))}
+          <UploadQueue items={uploader.items} onDismiss={uploader.dismiss} />
+          {files === null ? (
+            <p className="text-xs text-muted">Loading attachments…</p>
+          ) : (
+            <AttachmentList
+              attachments={files}
+              onDeleted={filesChanged}
+              empty={<p className="text-xs text-muted">Drop files here, paste with ⌘V, or use + Attach.</p>}
+            />
+          )}
+          <p className="text-[11px] text-muted">{uploadHint(uploader.limits)}</p>
         </div>
       </div>
 

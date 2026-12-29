@@ -71,8 +71,74 @@ async function text(path: string, what: string) {
     redirectToUnlock();
     throw new ApiError(401, "Authentication required");
   }
-  if (!res.ok) throw new ApiError(res.status, `${what} failed`);
+  if (!res.ok) throw new ApiError(res.status, (await errorMessage(res)) ?? `${what} failed`);
   return res.text();
+}
+
+async function errorMessage(res: Response): Promise<string | null> {
+  try {
+    return ((await res.json()) as { error?: { message?: string } }).error?.message ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface UploadLimits {
+  maxBytes: number;
+  textPreviewBytes: number;
+  inlineImageTypes: string[];
+}
+
+export interface TextPreview {
+  text: string;
+  truncated: boolean;
+  totalBytes: number;
+}
+
+/**
+ * Upload one file with progress (fetch can't report upload progress; XHR can). Same contract as
+ * call(): refused while a restored workspace loads, sends the epoch, follows the access gate.
+ */
+export function uploadWithProgress(
+  input: { projectId: string; taskId?: string; file: File },
+  onProgress: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<Attachment> {
+  if (workspaceEpoch.stale) {
+    return Promise.reject(new ApiError(409, "The workspace was just restored from a backup — wait for it to load, then try again"));
+  }
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.set("file", input.file);
+    fd.set("projectId", input.projectId);
+    if (input.taskId) fd.set("taskId", input.taskId);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/v1/attachments");
+    xhr.withCredentials = true;
+    if (workspaceEpoch.current) xhr.setRequestHeader("x-friday-epoch", workspaceEpoch.current);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.min(1, e.loaded / e.total));
+    xhr.onerror = () => reject(new ApiError(0, "Network error — the upload didn't reach Friday"));
+    xhr.onabort = () => reject(new ApiError(0, "Upload cancelled"));
+    xhr.onload = () => {
+      if (!workspaceEpoch.see(xhr.getResponseHeader("x-friday-epoch"))) return reject(new ApiError(409, "The workspace was replaced — reloading"));
+      let json: { data?: Attachment; error?: { message?: string } } = {};
+      try {
+        json = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+      } catch {
+        /* non-JSON error page */
+      }
+      if (xhr.status === 401) {
+        redirectToUnlock();
+        return reject(new ApiError(401, json.error?.message ?? "Authentication required"));
+      }
+      if (xhr.status === 413 && !json.error) return reject(new ApiError(413, `${input.file.name} is too large for this server`));
+      if (xhr.status < 200 || xhr.status >= 300) return reject(new ApiError(xhr.status, json.error?.message ?? `Upload failed (HTTP ${xhr.status})`));
+      onProgress(1);
+      resolve(json.data as Attachment);
+    };
+    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(fd);
+  });
 }
 
 const body = (o: unknown) => JSON.stringify(o);
@@ -89,6 +155,8 @@ export const api = {
   updateProject: (id: string, input: Partial<Project>) => call<Project>(`/projects/${id}`, { method: "PATCH", body: body(input) }),
   deleteProject: (id: string) => call(`/projects/${id}`, { method: "DELETE" }),
   exportProject: (id: string) => text(`/projects/${id}/export`, "Export"),
+  /** Several projects as one Markdown bundle; null = every project. */
+  exportBundle: (projectIds: string[] | null) => text(`/export${projectIds ? `?projectIds=${projectIds.map(encodeURIComponent).join(",")}` : ""}`, "Bundle"),
 
   /** Every task in the workspace (Deadlines / Assignments views, palette index). */
   tasks: () => call<Task[]>("/tasks"),
@@ -124,6 +192,19 @@ export const api = {
     return call<Attachment>("/attachments", { method: "POST", body: fd });
   },
   deleteAttachment: (id: string) => call(`/attachments/${id}`, { method: "DELETE" }),
+  attachments: (filter: { projectId?: string; taskId?: string }) =>
+    call<Attachment[]>(`/attachments?${new URLSearchParams(Object.entries(filter).filter(([, v]) => v) as [string, string][])}`),
+  uploadLimits: () => call<UploadLimits>("/attachments/limits"),
+  /** The first 256 KB of a text-like attachment. */
+  attachmentText: async (id: string): Promise<TextPreview> => {
+    const res = await fetch(`/api/v1/attachments/${id}/content?preview=text`, { credentials: "same-origin" });
+    if (res.status === 401) {
+      redirectToUnlock();
+      throw new ApiError(401, "Authentication required");
+    }
+    if (!res.ok) throw new ApiError(res.status, (await errorMessage(res)) ?? "Preview failed");
+    return { text: await res.text(), truncated: res.headers.get("x-friday-truncated") === "1", totalBytes: Number(res.headers.get("x-friday-total-bytes") ?? 0) };
+  },
 };
 
 // ---- cross-tab session signal ---------------------------------------------------

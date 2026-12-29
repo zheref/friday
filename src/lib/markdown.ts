@@ -1,5 +1,6 @@
-// Copy-paste-all: deterministic, clean Markdown for a task or a whole project.
-// Pure functions — no storage access — so they are trivially testable.
+// Copy-paste-all: deterministic, clean Markdown for a task, a project, or several projects.
+// Pure functions — no storage access — so they are trivially testable. Deterministic: the same
+// records always give byte-identical Markdown (explicit orderings with id tie-breaks, no clock).
 
 import type { Attachment, Decision, Note, Project, ProjectContext, Task, TaskStatus } from "./storage/types";
 
@@ -18,6 +19,44 @@ function humanSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** An inline code span that survives backticks inside `s` (CommonMark: a longer fence, padded). */
+export function codeSpan(s: string): string {
+  const longest = Math.max(0, ...Array.from(s.matchAll(/`+/g), (m) => m[0].length));
+  const fence = "`".repeat(longest + 1);
+  const pad = longest > 0 && (s.startsWith("`") || s.endsWith("`")) ? " " : "";
+  return `${fence}${pad}${s}${pad}${fence}`;
+}
+
+/** Titles are single-line in the UI; one that arrived with newlines (API, CLI) stays on one. */
+const oneLine = (s: string) => s.replace(/\s*[\r\n]+\s*/g, " ").trim();
+
+const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const desc = (a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0);
+const PRIORITY_RANK: Record<Task["priority"], number> = { urgent: 0, high: 1, medium: 2, low: 3 };
+
+function sortTasks(tasks: Task[]) {
+  return [...tasks].sort(
+    (a, b) =>
+      STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) ||
+      PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
+      Number(a.deadline === null) - Number(b.deadline === null) ||
+      (a.deadline ?? "").localeCompare(b.deadline ?? "") ||
+      desc(a.updatedAt, b.updatedAt) ||
+      byId(a, b),
+  );
+}
+const sortNotes = (ns: Note[]) => [...ns].sort((a, b) => desc(a.updatedAt, b.updatedAt) || byId(a, b));
+const sortDecisions = (ds: Decision[]) => [...ds].sort((a, b) => desc(a.decidedAt ?? a.createdAt, b.decidedAt ?? b.createdAt) || byId(a, b));
+const sortAttachments = (as: Attachment[]) => [...as].sort((a, b) => desc(a.createdAt, b.createdAt) || byId(a, b));
+
+/** The newest change among a project and its records: the snapshot's "as of" (not the clock). */
+function asOf(ctx: ProjectContext) {
+  let latest = ctx.project.updatedAt;
+  for (const r of [...ctx.tasks, ...ctx.notes, ...ctx.decisions]) if (r.updatedAt > latest) latest = r.updatedAt;
+  for (const a of ctx.attachments) if (a.createdAt > latest) latest = a.createdAt;
+  return latest;
 }
 
 /** Push a section's Markdown down `by` heading levels so it nests under ours. */
@@ -39,13 +78,13 @@ const assigneeText = (t: Task) =>
   t.assignees.length ? t.assignees.map((a) => `${a.name} (${a.kind})`).join(", ") : "unassigned";
 
 function attachmentLine(a: Attachment) {
-  return `- \`${a.filename}\` — ${humanSize(a.size)}, ${a.mimeType} (id: \`${a.id}\`)`;
+  return `- ${codeSpan(a.filename)} — ${humanSize(a.size)}, ${a.mimeType} (id: \`${a.id}\`)`;
 }
 
 function taskBlock(t: Task, level: number, attachments: Attachment[] = []) {
   const h = "#".repeat(level);
   const lines = [
-    `${h} ${t.title}`,
+    `${h} ${oneLine(t.title)}`,
     "",
     `- **ID:** \`${t.id}\``,
     `- **Status:** ${STATUS_LABEL[t.status]} · **Priority:** ${t.priority}`,
@@ -54,16 +93,16 @@ function taskBlock(t: Task, level: number, attachments: Attachment[] = []) {
     `- **Updated:** ${day(t.updatedAt)}`,
   ];
   if (t.body.trim()) lines.push("", demote(t.body, level));
-  if (attachments.length) lines.push("", `**Attachments**`, "", ...attachments.map(attachmentLine));
+  if (attachments.length) lines.push("", `**Attachments**`, "", ...sortAttachments(attachments).map(attachmentLine));
   return lines.join("\n");
 }
 
 export function taskToMarkdown(task: Task, project: Project | null, attachments: Attachment[] = []): string {
   const head = [
-    `# Task: ${task.title}`,
+    `# Task: ${oneLine(task.title)}`,
     "",
     `- **ID:** \`${task.id}\``,
-    `- **Project:** ${project ? `${project.name} (\`${project.id}\`)` : `\`${task.projectId}\``}`,
+    `- **Project:** ${project ? `${oneLine(project.name)} (\`${project.id}\`)` : `\`${task.projectId}\``}`,
     `- **Status:** ${STATUS_LABEL[task.status]}`,
     `- **Priority:** ${task.priority}`,
     `- **Deadline:** ${day(task.deadline)}`,
@@ -74,20 +113,32 @@ export function taskToMarkdown(task: Task, project: Project | null, attachments:
     "",
     demote(task.body, 2) || "_No description._",
   ];
-  if (attachments.length) head.push("", "## Attachments", "", ...attachments.map(attachmentLine));
+  if (attachments.length) head.push("", "## Attachments", "", ...sortAttachments(attachments).map(attachmentLine));
   return head.join("\n") + "\n";
 }
 
-function noteBlock(n: Note) {
-  return [`### ${n.title}`, "", `_Updated ${day(n.updatedAt)} · id \`${n.id}\`_`, "", demote(n.body, 3) || "_Empty._"].join("\n");
+function noteBlock(n: Note, level = 3) {
+  return [`${"#".repeat(level)} ${oneLine(n.title)}`, "", `_Updated ${day(n.updatedAt)} · id \`${n.id}\`_`, "", demote(n.body, level) || "_Empty._"].join("\n");
 }
 
-function decisionBlock(d: Decision) {
-  const parts = [`### ${d.title}`, "", `- **Status:** ${d.status} · **Decided:** ${day(d.decidedAt)} · id \`${d.id}\``];
-  if (d.context.trim()) parts.push("", "**Context**", "", demote(d.context, 3));
-  if (d.decision.trim()) parts.push("", "**Decision**", "", demote(d.decision, 3));
-  if (d.consequences.trim()) parts.push("", "**Consequences**", "", demote(d.consequences, 3));
+function decisionBlock(d: Decision, level = 3) {
+  const parts = [`${"#".repeat(level)} ${oneLine(d.title)}`, "", `- **Status:** ${d.status} · **Decided:** ${day(d.decidedAt)} · id \`${d.id}\``];
+  if (d.context.trim()) parts.push("", "**Context**", "", demote(d.context, level));
+  if (d.decision.trim()) parts.push("", "**Decision**", "", demote(d.decision, level));
+  if (d.consequences.trim()) parts.push("", "**Consequences**", "", demote(d.consequences, level));
   return parts.join("\n");
+}
+
+/** One note as standalone Markdown (Notes section → Copy). */
+export function noteToMarkdown(n: Note, project?: Pick<Project, "id" | "name"> | null): string {
+  const head = project ? `\n\n- **Project:** ${oneLine(project.name)} (\`${project.id}\`)` : "";
+  return `# Note: ${noteBlock(n, 1).slice(2)}`.replace(/\n\n/, `${head}\n\n`) + "\n";
+}
+
+/** One decision record as standalone Markdown (Decisions section → Copy). */
+export function decisionToMarkdown(d: Decision, project?: Pick<Project, "id" | "name"> | null): string {
+  const head = project ? `\n\n- **Project:** ${oneLine(project.name)} (\`${project.id}\`)` : "";
+  return `# Decision: ${decisionBlock(d, 1).slice(2)}`.replace(/\n\n/, `${head}\n\n`) + "\n";
 }
 
 function metadataBlock(meta: Project["metadata"]) {
@@ -98,11 +149,18 @@ function metadataBlock(meta: Project["metadata"]) {
     .join("\n");
 }
 
-export function projectToMarkdown(ctx: ProjectContext): string {
-  const { project: p, tasks, notes, decisions, links, attachments } = ctx;
-  const open = tasks.filter((t) => t.status !== "done" && t.status !== "cancelled").length;
+const isOpen = (t: Task) => t.status !== "done" && t.status !== "cancelled";
+
+/** The project's Markdown without the export footer (shared by single and multi-project). */
+function projectBody(ctx: ProjectContext): string {
+  const { project: p, links } = ctx;
+  const tasks = sortTasks(ctx.tasks);
+  const notes = sortNotes(ctx.notes);
+  const decisions = sortDecisions(ctx.decisions);
+  const attachments = sortAttachments(ctx.attachments);
+  const open = tasks.filter(isOpen).length;
   const out: string[] = [
-    `# Project: ${p.name}`,
+    `# Project: ${oneLine(p.name)}`,
     "",
     `- **ID:** \`${p.id}\``,
     `- **Status:** ${p.status}`,
@@ -134,15 +192,43 @@ export function projectToMarkdown(ctx: ProjectContext): string {
 
   if (links.outgoing.length || links.incoming.length) {
     out.push("", "## Linked projects", "");
-    for (const l of links.outgoing)
-      out.push(`- this **${l.kind.replace(/_/g, " ")}** → ${l.project?.name ?? l.toProjectId} (\`${l.toProjectId}\`)${l.note ? ` — ${l.note}` : ""}`);
-    for (const l of links.incoming)
-      out.push(`- ${l.project?.name ?? l.fromProjectId} (\`${l.fromProjectId}\`) **${l.kind.replace(/_/g, " ")}** → this${l.note ? ` — ${l.note}` : ""}`);
+    const name = (l: { project: Project | null }, id: string) => oneLine(l.project?.name ?? id);
+    const byOther = <L extends { kind: string; id: string; project: Project | null }>(ls: L[], other: (l: L) => string) =>
+      [...ls].sort((a, b) => a.kind.localeCompare(b.kind) || name(a, other(a)).localeCompare(name(b, other(b))) || byId(a, b));
+    for (const l of byOther(links.outgoing, (l) => l.toProjectId))
+      out.push(`- this **${l.kind.replace(/_/g, " ")}** → ${name(l, l.toProjectId)} (\`${l.toProjectId}\`)${l.note ? ` — ${oneLine(l.note)}` : ""}`);
+    for (const l of byOther(links.incoming, (l) => l.fromProjectId))
+      out.push(`- ${name(l, l.fromProjectId)} (\`${l.fromProjectId}\`) **${l.kind.replace(/_/g, " ")}** → this${l.note ? ` — ${oneLine(l.note)}` : ""}`);
   }
 
   const projectFiles = attachments.filter((a) => !a.taskId);
   if (projectFiles.length) out.push("", "## Attachments", "", ...projectFiles.map(attachmentLine));
+  return out.join("\n");
+}
 
-  out.push("", "---", `_Exported from Friday on ${new Date().toISOString()}_`);
+export function projectToMarkdown(ctx: ProjectContext): string {
+  return `${projectBody(ctx)}\n\n---\n_Exported from Friday · as of ${asOf(ctx)}_\n`;
+}
+
+/**
+ * Several projects as one LLM-ready document: a summary and contents list, then each project
+ * (headings one level down, under the bundle's title), in the order given.
+ */
+export function bundleToMarkdown(ctxs: ProjectContext[]): string {
+  const tasks = ctxs.flatMap((c) => c.tasks);
+  const latest = ctxs.map(asOf).reduce((a, b) => (b > a ? b : a), "");
+  const out = [
+    "# Friday context bundle",
+    "",
+    `- **Projects:** ${ctxs.length} · **Tasks:** ${tasks.filter(isOpen).length} open / ${tasks.length} total · **Notes:** ${ctxs.reduce((n, c) => n + c.notes.length, 0)} · **Decisions:** ${ctxs.reduce((n, c) => n + c.decisions.length, 0)}`,
+    "",
+    "## Contents",
+    "",
+    ...(ctxs.length
+      ? ctxs.map((c, i) => `${i + 1}. ${oneLine(c.project.name)} (\`${c.project.id}\`) — ${c.project.status}, ${c.tasks.filter(isOpen).length} open task${c.tasks.filter(isOpen).length === 1 ? "" : "s"}`)
+      : ["_No projects._"]),
+  ];
+  for (const c of ctxs) out.push("", "---", "", demote(projectBody(c), 1));
+  out.push("", "---", `_Exported from Friday · ${ctxs.length} project${ctxs.length === 1 ? "" : "s"}${latest ? ` · as of ${latest}` : ""}_`);
   return out.join("\n") + "\n";
 }
