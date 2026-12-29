@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { ImportReport } from "@/lib/backup";
-import { type BackupPreview, checkBackupSize, type Counts, countsOf, describeCounts, isEmptyWorkspace, previewBackup } from "@/lib/backup-preview";
+import { type BackupPreview, type Counts, countsOf, describeCounts, isEmptyWorkspace, readBackupFile } from "@/lib/backup-preview";
 import { api } from "@/lib/client";
 
 import { useToast } from "./ui";
@@ -69,12 +69,18 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
   async function choose(f: File | undefined) {
     if (!f) return;
     setUnderstood(false);
-    const tooBig = checkBackupSize(f.name, f.size, limit ?? 100 * 1024 * 1024);
-    if (tooBig) return setStep({ t: "invalid", name: f.name, error: tooBig });
     setStep({ t: "reading", name: f.name });
-    const text = await f.text();
-    const preview = previewBackup(text);
-    setStep(preview.ok ? { t: "ready", name: f.name, text, preview } : { t: "invalid", name: f.name, error: preview.error, issues: preview.issues });
+    let next: Step = { t: "invalid", name: f.name, error: "Couldn’t read this file — try choosing it again" };
+    try {
+      // Size-checked before reading; never throws (read and preview errors come back as ok:false).
+      const r = await readBackupFile(f, limit ?? 100 * 1024 * 1024);
+      next = r.ok && r.text !== undefined ? { t: "ready", name: f.name, text: r.text, preview: r } : !r.ok ? { t: "invalid", name: f.name, error: r.error, issues: r.issues } : next;
+    } catch (e) {
+      next = { t: "invalid", name: f.name, error: `Couldn’t read this file: ${(e as Error).message}` };
+    } finally {
+      // Always leave "reading": the dialog can be closed and another file chosen.
+      setStep(next);
+    }
   }
 
   const replacing = current !== null && !isEmptyWorkspace(current);
@@ -180,9 +186,17 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
                       Everything in Friday now — {describeCounts(current!)} — is deleted and replaced by the backup’s contents. Download a
                       backup first if you might want it back.
                     </p>
+                    <p className="mt-1.5 font-medium text-danger">
+                      Attachment files are permanently deleted from disk.
+                    </p>
+                    <p className="mt-0.5 text-ink-2">
+                      Every attachment file this backup doesn’t keep is removed from <code className="font-mono">$FRIDAY_DATA_DIR/attachments</code>, and
+                      JSON backups don’t contain file contents — a downloaded backup can’t bring them back. Copy your{" "}
+                      <code className="font-mono">FRIDAY_DATA_DIR/attachments</code> folder somewhere safe before replacing.
+                    </p>
                     <label className="mt-2 flex cursor-pointer items-center gap-2 text-ink">
                       <input type="checkbox" className="accent-danger" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
-                      I understand everything currently in Friday will be replaced
+                      I understand everything currently in Friday, including attachment files, will be replaced
                     </label>
                   </div>
                 ) : (

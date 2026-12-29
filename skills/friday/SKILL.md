@@ -90,7 +90,9 @@ friday backup limits                         # the largest backup this server re
 
 Backups hold attachment **metadata**; the files stay in `$FRIDAY_DATA_DIR/attachments`.
 A restore brings an attachment back only if its file is still there (same SHA-256) and
-lists the rest as `skippedAttachments`. A replace bumps the workspace epoch, so open
+lists the rest as `skippedAttachments`. **`--replace` permanently deletes every attachment
+file the backup doesn't keep** (the JSON holds no file contents): copy
+`$FRIDAY_DATA_DIR/attachments` first. A replace bumps the workspace epoch, so open
 browser tabs reload instead of writing into the restored data.
 
 ## Etiquette for agents

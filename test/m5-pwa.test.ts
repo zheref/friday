@@ -270,8 +270,10 @@ describe("M5 · restore dialog checks a file before anything is sent", () => {
     assert.ok(d.includes("api.restoreBackup(text, replacing)"));
     assert.ok(d.includes("onRestored(); // the workspace reloads under its new epoch"));
     assert.match(d, /restored only\s+if its file is still in this server’s attachments folder/);
-    assert.ok(d.includes("checkBackupSize(f.name, f.size,"), "size checked before the file is read");
-    assert.ok(d.indexOf("checkBackupSize(") < d.indexOf("await f.text()"));
+    // Size is checked before reading inside readBackupFile (tested in the pass-1 block below).
+    assert.ok(d.includes("await readBackupFile(f, limit ?? 100 * 1024 * 1024)"));
+    const rb = read("src/lib/backup-preview.ts");
+    assert.ok(rb.indexOf("checkBackupSize(file.name, file.size, maxBytes)") < rb.indexOf("await file.text()"));
     const ws = read("src/components/Workspace.tsx");
     assert.ok(ws.includes('{ id: "backup-restore", label: "Backup & restore…"'));
     assert.ok(ws.includes("{backup && <BackupDialog onClose={() => setBackup(false)} onRestored={() => void loadProjects()} />}"));
@@ -290,5 +292,73 @@ describe("M5 · restore dialog checks a file before anything is sent", () => {
       if (prev === undefined) delete process.env.FRIDAY_MAX_BACKUP_MB;
       else process.env.FRIDAY_MAX_BACKUP_MB = prev;
     }
+  });
+});
+
+describe("M5 pass 1 · P1: restore never traps the dialog; replace warns about attachment files", () => {
+  const base = () => ({
+    format: "friday-backup",
+    version: 1,
+    exportedAt: "2026-12-01T10:00:00.000Z",
+    app: { name: "friday", version: "0.1.0", schemaVersion: 3 } as unknown,
+    projects: [],
+    tasks: [],
+    notes: [],
+    decisions: [],
+    links: [],
+    attachments: [],
+  });
+
+  for (const [what, app] of [
+    ["missing app", undefined],
+    ["null app", null],
+    ["object-valued app.version", { name: "friday", version: { major: 1 }, schemaVersion: 3 }],
+    ["numeric app.version", { name: "friday", version: 7, schemaVersion: 3 }],
+  ] as const) {
+    test(`${what}: previewed without throwing, version shown as unknown (a string)`, async () => {
+      const { previewBackup } = await import("../src/lib/backup-preview.ts");
+      const snap = base();
+      if (app === undefined) delete (snap as { app?: unknown }).app;
+      else snap.app = app;
+      const p = previewBackup(JSON.stringify(snap));
+      assert.ok(p.ok, JSON.stringify(p));
+      if (!p.ok) return;
+      assert.equal(typeof p.appVersion, "string");
+      assert.equal(p.appVersion, "an unknown version");
+      assert.equal(typeof p.exportedAt, "string");
+    });
+  }
+
+  test("readBackupFile never throws: a failing read, an oversized file and junk all come back as recoverable errors", async () => {
+    const { readBackupFile } = await import("../src/lib/backup-preview.ts");
+    const failing = { name: "b.json", size: 10, text: () => Promise.reject(new Error("NotReadableError")) };
+    const r1 = await readBackupFile(failing, 1024);
+    assert.equal(r1.ok, false);
+    assert.match((r1 as { error: string }).error, /Couldn’t read this file: NotReadableError/);
+    let read = false;
+    const big = { name: "b.json", size: 4096, text: async () => ((read = true), "{}") };
+    assert.equal((await readBackupFile(big, 1024)).ok, false);
+    assert.equal(read, false, "an oversized file is never read");
+    assert.equal((await readBackupFile({ name: "j", size: 3, text: async () => "{x" }, 1024)).ok, false);
+    const good = await readBackupFile({ name: "g.json", size: 10, text: async () => JSON.stringify(base()) }, 1024 * 1024);
+    assert.ok(good.ok && good.text, "a valid file carries its text for the restore");
+  });
+
+  test("BackupDialog.choose: try/catch/finally always leaves the reading state", () => {
+    const d = read("src/components/BackupDialog.tsx");
+    const choose = d.slice(d.indexOf("async function choose("), d.indexOf("const replacing ="));
+    assert.ok(choose.indexOf('setStep({ t: "reading"') < choose.indexOf("try {"));
+    assert.match(choose, /try \{[\s\S]*await readBackupFile\(f,[\s\S]*\} catch \(e\) \{[\s\S]*\} finally \{\s*\/\/[^\n]*\n\s*setStep\(next\);/);
+    assert.ok(!choose.includes("await f.text()"), "the read happens inside readBackupFile (never throws)");
+  });
+
+  test("replace confirmation says attachment files are permanently deleted and to copy the attachments folder first", () => {
+    const d = read("src/components/BackupDialog.tsx");
+    const replace = d.slice(d.indexOf("{replacing ? ("), d.indexOf("I understand everything"));
+    assert.ok(replace.includes("Attachment files are permanently deleted from disk."));
+    assert.ok(replace.includes("JSON backups don’t contain file contents"));
+    assert.match(replace, /Copy your[\s\S]*FRIDAY_DATA_DIR\/attachments[\s\S]*folder somewhere safe before replacing/);
+    assert.ok(d.includes("including attachment files, will be replaced"), "the acknowledgement names them too");
+    assert.match(read("docs/API.md"), /Replace permanently deletes attachment files/);
   });
 });

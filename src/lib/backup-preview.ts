@@ -35,12 +35,47 @@ export function previewBackup(text: string): BackupPreview {
   }
   try {
     const snapshot = validateBackup(json);
-    return { ok: true, counts: countsOf(snapshot), exportedAt: snapshot.exportedAt, appVersion: snapshot.app.version, snapshot };
+    // validateBackup() doesn't check `app`, and nothing here may throw or render a non-string:
+    // the metadata is display-only, so anything malformed is shown as unknown.
+    const app = (snapshot as { app?: unknown }).app;
+    const version = app && typeof app === "object" ? (app as { version?: unknown }).version : undefined;
+    return {
+      ok: true,
+      counts: countsOf(snapshot),
+      exportedAt: displayString(snapshot.exportedAt, "an unknown date"),
+      appVersion: displayString(version, "an unknown version"),
+      snapshot,
+    };
   } catch (e) {
     if (e instanceof BackupValidationError) {
       return { ok: false, error: `This backup can’t be restored: ${e.issues.length} problem${e.issues.length === 1 ? "" : "s"} found`, issues: e.issues.slice(0, 20) };
     }
-    throw e;
+    return { ok: false, error: `This backup couldn’t be checked: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+const displayString = (v: unknown, fallback: string) => (typeof v === "string" && v.trim() ? v : fallback);
+
+/** The parts of a File the dialog reads (a structural type, so tests can pass a fake). */
+export interface BackupFile {
+  name: string;
+  size: number;
+  text(): Promise<string>;
+}
+
+/**
+ * Size check, read, then preview — and NEVER throws: a read failure or any unexpected error
+ * comes back as `{ ok: false }`, so the dialog can't be left stuck in its "reading" state.
+ */
+export async function readBackupFile(file: BackupFile, maxBytes: number): Promise<BackupPreview & { text?: string }> {
+  try {
+    const tooBig = checkBackupSize(file.name, file.size, maxBytes);
+    if (tooBig) return { ok: false, error: tooBig };
+    const text = await file.text();
+    const preview = previewBackup(text);
+    return preview.ok ? { ...preview, text } : preview;
+  } catch (e) {
+    return { ok: false, error: `Couldn’t read this file: ${e instanceof Error ? e.message : String(e)}` };
   }
 }
 

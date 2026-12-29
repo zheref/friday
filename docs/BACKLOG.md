@@ -62,3 +62,16 @@ Re-flagged in Pass 3, already tracked in Pass 1: the bundle download pre-check (
 Codex pass 4 on `9ffebfa` confirmed the pass-3 P1 (file drops behind the lightbox) fixed. Per the VP Engineering convergence cap, the remaining narrow edge case is deferred to the M6 accessibility pass.
 
 - [ ] **[P1 — narrow edge case, deferred to M6 accessibility]** `src/components/Attachments.tsx:435-439` — Keep keyboard focus inside the attachment lightbox. Tabbing past the close button, or clicking the non-focusable image, can move focus outside the dialog; Escape then reaches `Workspace.onKey` and closes an underlying task panel that may have unsaved edits. Trap focus in the dialog and contain Escape. (Tracked by a `test.todo` in `test/m4-review-3.test.ts`.)
+
+## M5 Polish Backlog (Codex Pass 1)
+
+Non-blocking findings from the first Codex review of M5 (line numbers as of `3b237d2`). Its two P1s (the replace confirmation now warns that attachment files are permanently deleted, and malformed backup metadata or a failed read can no longer trap the restore dialog) were fixed on the branch.
+
+- [ ] **[P2]** `src/lib/client.ts:36-41` — Keep local writes available when the loopback server is reachable even if `navigator.onLine` is false (a laptop with no network still reaches `127.0.0.1`): treat `onLine === false` as a hint and refuse only after a failed request, or probe `/api/v1/health` first.
+- [ ] **[P2]** `src/app/offline/RetryButton.tsx:4-8` — Make the offline retry control work without JS hydration, e.g. a plain `<a href="/">` fallback that the button enhances.
+- [ ] **[P2]** `src/components/BackupDialog.tsx:38-40` — Recover from failed workspace counts before restoring: show an error with Retry instead of leaving the counts pending (restore disabled) or silently defaulting.
+- [ ] **[P2]** `src/components/BackupDialog.tsx:69-75` — Wait for `/api/v1/backup/limits` before checking a chosen file's size, so a file picked before the initial fetch resolves isn't checked against the 100 MB fallback.
+- [ ] **[P2]** `src/components/BackupDialog.tsx:87-89` — Refresh the replacement counts after a successful restore, so a dialog that stays open (or is reopened) doesn't describe the pre-restore workspace.
+- [ ] **[P2]** `bin/friday.mjs:279-282` — Honor `--out` when exporting Markdown with `--json` (`projects export`, `tasks export`, `bundle`): write the JSON envelope to the file instead of stdout.
+- [ ] **[P2]** `test/m5-pwa.test.ts:281-287` — Isolate the backup-limits route test from the user's database and env: point `globalThis.__fridayStorage` at a temp store and clear the inherited access-gate variables.
+- [ ] **[P2]** `test/m5-cli.test.ts:129-134` — Isolate the new in-process route tests from inherited access-gate env (`FRIDAY_ACCESS_TOKEN`, `FRIDAY_LAN_ENV_FILE`, `FRIDAY_AUTH_LOOPBACK`) and reset the cached access config around them.

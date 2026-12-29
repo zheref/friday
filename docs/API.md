@@ -469,6 +469,11 @@ Returns 201:
 `mode` is `"empty"` or `"replace"`. A replace raises the workspace epoch: open tabs reload, and
 their stale writes get 409.
 
+> **Replace permanently deletes attachment files.** After a replace, every file in
+> `$FRIDAY_DATA_DIR/attachments` that the incoming backup doesn't keep is removed from disk.
+> JSON backups hold no file contents, so they can't bring those files back. Copy the
+> `FRIDAY_DATA_DIR/attachments` folder before replacing.
+
 | Error | When |
 |---|---|
 | 400 | Invalid JSON, or an invalid backup (with `issues`) |
