@@ -185,13 +185,24 @@ const URL_TAIL_PUNCT = new Set([".", ",", ";", ":", "!", "?", "*", "_", "~"]);
  * unbalanced ")" — quadratic in the URL's length.)
  */
 export function scanBareUrl(s: string, i: number): string | null {
+  return scanBareUrlRun(s, i).url;
+}
+
+/**
+ * scanBareUrl, plus `runEnd`: where its forward scan stopped (a blank, a stop char, the window's
+ * end). Trimming only drops punctuation and ")" — never an "h" — so no later URL can start
+ * before runEnd except inside this run; after a rejected URL the caller skips to runEnd, so
+ * each char is scanned O(1) times however many "https://" the run repeats.
+ */
+function scanBareUrlRun(s: string, i: number): { url: string | null; runEnd: number } {
   const head = s.slice(i, i + 8).toLowerCase();
   const n = head.startsWith("https://") ? 8 : head.startsWith("http://") ? 7 : 0;
-  if (!n) return null;
+  if (!n) return { url: null, runEnd: i + 1 };
   const limit = Math.min(s.length, i + MAX_BARE_URL);
   let e = i + n;
   while (e < limit && !URL_STOP.has(s[e]) && !/\s/.test(s[e])) e++;
-  if (e === i + n) return null; // nothing after the scheme
+  const runEnd = e;
+  if (e === i + n) return { url: null, runEnd }; // nothing after the scheme
   // Trailing punctuation never belongs to the URL ("see https://x.y.").
   while (e > i + n && URL_TAIL_PUNCT.has(s[e - 1])) e--;
   // Drop unbalanced trailing ")" — "(see https://x.y/z)" shouldn't take the paren.
@@ -205,7 +216,7 @@ export function scanBareUrl(s: string, i: number): string | null {
     e--;
     close--;
   }
-  return s.slice(i, e);
+  return { url: s.slice(i, e), runEnd };
 }
 
 function parseInline(s: string, depth = 0): Inline[] {
@@ -232,6 +243,7 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
     return out;
   }
   let i = 0;
+  let noUrlBefore = 0; // inside a rejected bare-URL run (scanBareUrlRun)
   let buf = "";
   const flush = () => {
     pushText(out, buf);
@@ -322,17 +334,18 @@ function parseInlineNodes(s: string, depth: number): Inline[] {
       }
     }
 
-    if ((c === "h" || c === "H") && !isAlnum(s[i - 1])) {
-      const url = scanBareUrl(s, i);
-      if (url) {
-        const href = safeHref(url);
-        if (href) {
-          flush();
-          out.push({ t: "link", href, c: [{ t: "text", v: url }] });
-          i += url.length;
-          continue;
-        }
+    if ((c === "h" || c === "H") && !isAlnum(s[i - 1]) && i >= noUrlBefore) {
+      const { url, runEnd } = scanBareUrlRun(s, i);
+      const href = url && safeHref(url);
+      if (url && href) {
+        flush();
+        out.push({ t: "link", href, c: [{ t: "text", v: url }] });
+        i += url.length;
+        continue;
       }
+      // Rejected (too long, unparseable, nothing after the scheme): the rest of this run is
+      // text. Retrying at every "https://" inside it rescanned overlapping 2,050-char windows.
+      noUrlBefore = runEnd;
     }
 
     if (c === "*" || c === "_" || (c === "~" && s[i + 1] === "~")) {

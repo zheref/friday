@@ -5,12 +5,15 @@ import { useMemo, useState } from "react";
 import {
   ASSIGNMENT_GROUPS,
   type AssignmentGroupKey,
+  type AssignOption,
   assigneesForChoice,
   assignOptions,
   bucketRows,
   currentChoice,
   type DoneRows,
   groupByAssignee,
+  optionLabel,
+  reassignLabel,
 } from "@/lib/assignments";
 import { DEADLINE_BUCKET_LABEL, DEADLINE_BUCKETS, type DeadlineBucket, deadlineDay, deadlineLabel, groupByDeadline, localYmd } from "@/lib/dates";
 import type { TaskPatch } from "@/lib/board";
@@ -152,23 +155,49 @@ const GROUP_LABEL = (owner: string): Record<AssignmentGroupKey, string> => ({
 });
 const GROUP_TONE: Record<AssignmentGroupKey, string> = { self: "text-amber", agent: "text-cyan", person: "text-ink-2", unassigned: "text-muted" };
 
-function Reassign({ task, options, owner, onPatch }: { task: Task; options: ReturnType<typeof assignOptions>; owner: string; onPatch: ViewProps["onPatch"] }) {
+/**
+ * The reassign control. At rest a light button naming the current assignee; the <select> with
+ * every assignee in the workspace mounts only once the user opens it (500 rows × 500 assignees
+ * was 250k <option>s), and unmounts when it loses focus.
+ */
+function Reassign({ task, options, owner, onPatch }: { task: Task; options: AssignOption[]; owner: string; onPatch: ViewProps["onPatch"] }) {
+  const [picking, setPicking] = useState(false);
+  const cls = "max-w-36 shrink-0 cursor-pointer truncate rounded border border-transparent bg-transparent px-1 py-0.5 text-[11px] text-ink-2 outline-none transition-colors hover:border-line focus:border-cyan/50 focus:bg-surface-3";
+  if (!picking) {
+    return (
+      <button type="button" aria-label={`Reassign “${task.title}”`} title="Reassign" onClick={() => setPicking(true)} className={`${cls} text-left`}>
+        {reassignLabel(task, owner)} ▾
+      </button>
+    );
+  }
   const value = currentChoice(task);
   return (
     <select
       value={value}
       aria-label={`Reassign “${task.title}”`}
       title="Reassign"
+      ref={(el) => {
+        if (!el || el === document.activeElement) return;
+        el.focus();
+        try {
+          el.showPicker?.(); // still within the click's user activation
+        } catch {
+          /* not supported, or no activation: focused, arrow keys/space open it */
+        }
+      }}
+      onBlur={() => setPicking(false)}
+      onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setPicking(false))}
       onChange={(e) => {
         const next = assigneesForChoice(e.target.value, task, options);
+        setPicking(false);
         if (next) onPatch(task, { assignees: next });
       }}
-      className="max-w-36 shrink-0 cursor-pointer rounded border border-transparent bg-transparent px-1 py-0.5 text-[11px] text-ink-2 outline-none transition-colors hover:border-line focus:border-cyan/50 focus:bg-surface-3"
+      className={cls}
     >
       {value === "" && <option value="">{task.assignees.length} assignees</option>}
       {options.map((o) => (
         <option key={o.value} value={o.value}>
-          {o.kind === "self" ? `${owner} (you)` : o.kind === "unassigned" ? "Unassigned" : `${o.kind === "agent" ? "🤖 " : ""}${o.name}`}
+          {optionLabel(o, owner)}
         </option>
       ))}
     </select>

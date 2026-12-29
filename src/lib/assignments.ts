@@ -119,6 +119,21 @@ export function currentChoice(task: Pick<Task, "assignees">): AssignChoice {
   return choiceFor(task.assignees[0]);
 }
 
+/** How a picker option reads. */
+export function optionLabel(o: Pick<AssignOption, "kind" | "name">, owner: string): string {
+  return o.kind === "self" ? `${owner} (you)` : o.kind === "unassigned" ? "Unassigned" : `${o.kind === "agent" ? "🤖 " : ""}${o.name}`;
+}
+
+/**
+ * A row's reassign control at rest: just the current assignee (the full picker, with every
+ * assignee in the workspace, mounts only when the user opens it — N rows × N options otherwise).
+ */
+export function reassignLabel(task: Pick<Task, "assignees">, owner: string): string {
+  if (task.assignees.length > 1) return `${task.assignees.length} assignees`;
+  const a = task.assignees[0];
+  return a ? optionLabel(a, owner) : "Unassigned";
+}
+
 /**
  * The new assignee list for a choice. Spelling: the task's own (if it already has that
  * assignee), else the picker's display name, else the name in the choice. "self" keeps the
