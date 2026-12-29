@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { adjacentColumn, BOARD_COLUMNS, type BoardColumn, groupForBoard, isMove } from "@/lib/board";
 import { deadlineLabel } from "@/lib/dates";
 import type { Task } from "@/lib/storage/types";
+import { isFinished, TASK_STATUS_INFO } from "@/lib/task-status.mjs";
 
 import { TaskStatusIcon } from "./icons";
 import { TicketChips } from "./Tickets";
@@ -19,11 +20,11 @@ interface Props {
 }
 
 /**
- * Todo / In progress / Blocked / Done. Drag a card to change its status, or use the keyboard:
- * arrows move focus, Shift+←/→ (or 1–4) move the focused card, Enter opens it.
+ * One column per status, always all six; the board scrolls sideways when they don't fit. Drag a card
+ * to change its status, or use the keyboard: arrows move focus, Shift+←/→ (or 1–6) move the focused card, Enter opens it.
  */
 export function Board({ tasks, onMove, onOpen }: Props) {
-  const cols = groupForBoard(tasks, { showCancelled: true });
+  const cols = groupForBoard(tasks);
   const [dragId, setDragId] = useState<string | null>(null);
   const [over, setOver] = useState<BoardColumn | null>(null);
   const [announce, setAnnounce] = useState("");
@@ -68,7 +69,7 @@ export function Board({ tasks, onMove, onOpen }: Props) {
       for (let c = col + dir; c >= 0 && c < BOARD_COLUMNS.length; c += dir) if (focusCard(c, row)) break;
     } else if (e.key === "ArrowDown" || e.key === "j") focusCard(col, row + 1);
     else if (e.key === "ArrowUp" || e.key === "k") focusCard(col, row - 1);
-    else if (/^[1-4]$/.test(e.key)) move(task, BOARD_COLUMNS[Number(e.key) - 1], true);
+    else if (/^[1-6]$/.test(e.key)) move(task, BOARD_COLUMNS[Number(e.key) - 1], true);
     else if (e.key === "Enter" || e.key === " ") onOpen(task);
     else handled = false;
     if (handled) {
@@ -87,9 +88,9 @@ export function Board({ tasks, onMove, onOpen }: Props) {
   }
 
   return (
-    <div ref={root} data-board className="grid grid-cols-4 gap-3" aria-describedby="board-help">
+    <div ref={root} data-board className="relative grid auto-cols-[minmax(13rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2" aria-describedby="board-help">
       <p id="board-help" className="sr-only">
-        Arrow keys move between cards. Shift plus left or right arrow, or keys 1 to 4, move the focused card to another column. Enter opens it.
+        Arrow keys move between cards. Shift plus left or right arrow, or keys 1 to 6, move the focused card to another column. Enter opens it.
       </p>
       <div aria-live="polite" className="sr-only">
         {announce}
@@ -115,14 +116,14 @@ export function Board({ tasks, onMove, onOpen }: Props) {
         >
           <header className="flex min-w-0 items-center gap-2 overflow-hidden px-1.5 pb-2 pt-1">
             <TaskStatusIcon status={col} />
-            <h3 className="min-w-0 truncate text-[12px] font-medium text-ink-2">{TASK_STATUS_LABEL[col]}</h3>
+            <h3 title={TASK_STATUS_INFO[ci].description} className="min-w-0 truncate text-[12px] font-medium text-ink-2">{TASK_STATUS_LABEL[col]}</h3>
             <span className="font-mono text-[10px] text-muted">{cols[col].length || ""}</span>
             <span className="kbd ml-auto opacity-60">{ci + 1}</span>
           </header>
           <ul className="flex min-w-0 flex-1 flex-col gap-1.5">
             {cols[col].map((t, ri) => {
               const dl = deadlineLabel(t.deadline, today);
-              const finished = t.status === "done" || t.status === "cancelled";
+              const finished = isFinished(t.status);
               return (
                 <li key={t.id} className="min-w-0">
                   <div
@@ -150,7 +151,6 @@ export function Board({ tasks, onMove, onOpen }: Props) {
                     </p>
                     <div className="mt-1.5 flex min-w-0 flex-wrap items-center overflow-hidden gap-x-2 gap-y-1">
                       <PriorityBadge priority={t.priority} />
-                      {t.status === "cancelled" && <span className="min-w-0 max-w-full truncate text-[10px] text-muted">cancelled</span>}
                       {dl && !finished && <span className={`min-w-0 max-w-full truncate font-mono text-[10px] ${dl.tone}`}>{dl.text}</span>}
                       <TicketChips tickets={t.tickets} max={2} />
                       <Assignees assignees={t.assignees} max={2} />

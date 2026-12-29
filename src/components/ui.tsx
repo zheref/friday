@@ -4,18 +4,21 @@ import { Inbox, type LucideIcon } from "lucide-react";
 import { createContext, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
 import { deadlineLabel } from "@/lib/dates";
+import { TASK_STATUS_INFO, TASK_STATUS_LABEL } from "@/lib/task-status.mjs";
 import { todayClock } from "@/lib/today";
 import type { Assignee, AssigneeKind, TaskPriority, TaskStatus } from "@/lib/storage/types";
 
 import { Glyph, PRIORITY_ICON } from "./icons";
 
-export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
-  todo: "To do",
-  in_progress: "In progress",
-  blocked: "Blocked",
-  done: "Done",
-  cancelled: "Cancelled",
-};
+export { TASK_STATUS_LABEL };
+
+const STATUS_TONE = Object.fromEntries(TASK_STATUS_INFO.map((s) => [s.id, s.tone])) as Record<TaskStatus, string>;
+
+/** In lists: the status in words while a task is being worked on (elsewhere the icon is enough). */
+export function StatusWord({ status }: { status: TaskStatus }) {
+  if (status !== "ongoing" && status !== "reviewing" && status !== "testing") return null;
+  return <span className={`shrink-0 text-[11px] ${STATUS_TONE[status]}`}>{TASK_STATUS_LABEL[status]}</span>;
+}
 
 const PRIORITY_STYLE: Record<TaskPriority, string> = {
   urgent: "border-amber/50 bg-amber/15 text-amber",

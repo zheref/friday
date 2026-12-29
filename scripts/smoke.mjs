@@ -234,6 +234,18 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     assert.equal(r.headers.get("x-frame-options"), "DENY");
   });
 
+  await step("skill: the exact file, inline and as a download", async () => {
+    const file = fs.readFileSync(path.join(ROOT, "skills/friday-corporate/SKILL.md"), "utf8");
+    let r = await api("GET", "/skill");
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.headers.get("content-type"), "text/markdown; charset=utf-8");
+    assert.equal(r.headers.get("content-disposition"), null);
+    assert.ok(r.text === file, "same text as the file in the repo");
+    r = await api("GET", "/skill?download=1");
+    assert.equal(r.headers.get("content-disposition"), 'attachment; filename="SKILL.md"');
+    assert.ok(r.text === file);
+  });
+
   await step("projects: create ×2, list, get, patch", async () => {
     let r = await api("POST", "/projects", { name: "Smoke Alpha", description: "## Goal\nShip it.", metadata: { repo: "~/Code/alpha" } });
     assert.equal(r.status, 201, r.text);
@@ -292,9 +304,11 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     ids.t = r.json.data.id;
     assert.equal(r.json.data.assignees.length, 3);
     assert.equal((await api("GET", `/tasks?projectId=${ids.a}&assignee=agent:claude`)).json.data.length, 1);
-    r = await api("PATCH", `/tasks/${ids.t}`, { status: "in_progress", assignees: ["agent:claude"] });
+    r = await api("PATCH", `/tasks/${ids.t}`, { status: "in progress", assignees: ["agent:claude"] });
     assert.deepEqual(r.json.data.assignees, [{ kind: "agent", name: "claude" }]);
-    assert.equal((await api("GET", `/tasks?status=in_progress&projectId=${ids.a}`)).json.data.length, 1);
+    assert.equal(r.json.data.status, "ongoing", "an older status name is translated");
+    for (const s of ["ongoing", "in_progress"]) assert.equal((await api("GET", `/tasks?status=${s}&projectId=${ids.a}`)).json.data.length, 1, s);
+    assert.equal((await api("PATCH", `/tasks/${ids.t}`, { status: "bogus" })).status, 400);
   });
 
   await step("codenames: derived, set, unique; work in place of the id everywhere", async () => {
@@ -326,7 +340,7 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
   await step("history: events recorded, comment, edit, soft delete, Catch up in the export", async () => {
     const h = `/tasks/${ids.t}/history`;
     const events = (await api("GET", `${h}?kind=event`)).json.data.map((e) => e.body);
-    assert.ok(events.includes("Status changed from todo to in progress"), events.join(" | "));
+    assert.ok(events.includes("Status changed from Pending to Ongoing"), events.join(" | "));
     assert.ok(events.some((e) => e.startsWith("Ticket unlinked: ABC-123")));
     const b = (await api("POST", h, { kind: "blocker", body: "Waiting for access" })).json.data;
     const c = (await api("POST", h, { body: "typo" })).json.data;
@@ -439,7 +453,7 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     assert.match(r.text, /^# Task: Wire the API/);
     assert.match(r.text, /hello\.txt/);
     r = await api("GET", `/projects/${ids.a}/export`);
-    for (const s of ["# Project: Smoke Alpha", "### In progress (1)", "## Decisions log", "## Notes", "## Linked projects"]) {
+    for (const s of ["# Project: Smoke Alpha", "### Ongoing (1)", "## Decisions log", "## Notes", "## Linked projects"]) {
       assert.ok(r.text.includes(s), `missing: ${s}`);
     }
   });
@@ -536,7 +550,7 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     const env = process.env.FRIDAY_ACCESS_TOKEN ? { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN } : {};
     const t = JSON.parse(cli(base, ["tasks", "create", "--project", ids.a, "--title", "From CLI", "--assignee", "agent:codex"], env));
     cli(base, ["tasks", "done", t.id], env);
-    assert.match(cli(base, ["tasks", "export", t.id], env), /Status:\*\* Done/);
+    assert.match(cli(base, ["tasks", "export", t.id], env), /Status:\*\* Completed/);
     const bad = cliStatus(base, ["tasks", "create", "--project", ids.a, "--title", "x", "--deadline", "soon"], env);
     assert.equal(bad.code, 1);
     assert.match(bad.stderr, /YYYY-MM-DD/);

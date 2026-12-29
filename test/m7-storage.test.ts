@@ -47,7 +47,7 @@ describe("migration v5", () => {
     raw.close();
 
     const s = t.reopen();
-    assert.equal((await s.health()).schemaVersion, 5);
+    assert.equal((await s.health()).schemaVersion, 6);
     const byId = Object.fromEntries((await s.listProjects()).map((p) => [p.id, p.codename]));
     assert.deepEqual(byId, { prj_first: "atlas", prj_second: "atlas-2", prj_third: "atlas-3", prj_blank: "project" });
     assert.deepEqual((await s.getTask("tsk_old1"))!.tickets, []);
@@ -108,13 +108,13 @@ describe("tickets and history", () => {
   test("updateTask records one event per tracked change, none for the rest", async () => {
     const { task } = await setup();
     const q = await t.store.createProject({ name: "Borealis" });
-    await t.store.updateTask(task.id, { title: "New", body: "x", status: "todo" });
+    await t.store.updateTask(task.id, { title: "New", body: "x", status: "pending" });
     assert.deepEqual(await bodies(task.id), [], "title/body, or the same status, are not events");
     await t.store.updateTask(task.id, {
-      status: "in_progress", priority: "high", deadline: "2027-01-15", assignees: [{ kind: "agent", name: "claude" }], projectId: q.id,
+      status: "ongoing", priority: "high", deadline: "2027-01-15", assignees: [{ kind: "agent", name: "claude" }], projectId: q.id,
     });
     assert.deepEqual((await bodies(task.id)).reverse(), [
-      "Status changed from todo to in progress",
+      "Status changed from Pending to Ongoing",
       "Priority changed from medium to high",
       "Deadline changed from none to 2027-01-15",
       "Assignees changed from unassigned to claude (agent)",
@@ -125,7 +125,7 @@ describe("tickets and history", () => {
 
   test("a failed update leaves no event behind", async () => {
     const { task } = await setup();
-    await assert.rejects(t.store.updateTask(task.id, { status: "done", projectId: "prj_missing1" }));
+    await assert.rejects(t.store.updateTask(task.id, { status: "completed", projectId: "prj_missing1" }));
     assert.deepEqual(await bodies(task.id), []);
   });
 
@@ -133,9 +133,9 @@ describe("tickets and history", () => {
     const { p, task } = await setup();
     const a = (await t.store.addHistory(task.id, { body: "one" }))!;
     const b = (await t.store.addHistory(task.id, { kind: "blocker", body: "two" }))!;
-    await t.store.updateTask(task.id, { status: "blocked" });
+    await t.store.updateTask(task.id, { status: "reviewing" });
     assert.equal(a.kind, "comment");
-    assert.deepEqual(await bodies(task.id), ["Status changed from todo to blocked", "two", "one"]);
+    assert.deepEqual(await bodies(task.id), ["Status changed from Pending to Reviewing", "two", "one"]);
     assert.deepEqual((await t.store.listHistory(task.id, { kind: ["blocker", "comment"], limit: 1 }))!.map((h) => h.id), [b.id]);
 
     const edited = (await t.store.updateHistory(task.id, a.id, { kind: "note" }))!;

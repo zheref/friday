@@ -131,7 +131,7 @@ export function FilterBar({ filters, onChange, owner, statuses = true, deadlines
               {!filters.status.length && (
                 <label className="ml-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-muted">
                   <input type="checkbox" className="accent-cyan-400" checked={filters.done} onChange={(e) => set({ done: e.target.checked })} />
-                  include done
+                  include completed
                 </label>
               )}
             </Group>

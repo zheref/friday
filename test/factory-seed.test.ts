@@ -39,6 +39,6 @@ describe("sample workspace seed", () => {
     const kinds = new Set((await t.store.listTasks()).flatMap((x) => x.assignees.map((a) => a.kind)));
     assert.deepEqual([...kinds].sort(), ["agent", "person", "self"]);
     const statuses = new Set((await t.store.listTasks()).map((x) => x.status));
-    for (const s of ["todo", "in_progress", "blocked", "done"]) assert.ok(statuses.has(s as never), s);
+    for (const s of ["backlog", "pending", "ongoing", "reviewing", "testing", "completed"]) assert.ok(statuses.has(s as never), s);
   });
 });

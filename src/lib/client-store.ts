@@ -10,6 +10,7 @@
 import type { Project, Task } from "./storage/types";
 import type { TaskPatch } from "./board";
 import { type Draft, draftChanges } from "./draft";
+import { TASK_LIST_ORDER } from "./task-status.mjs";
 
 type Listener = () => void;
 
@@ -184,13 +185,12 @@ export function projectTaskList(tasks: readonly Task[], projectId: string, view:
     .sort(compareTasks);
 }
 
-const STATUS_RANK: Record<Task["status"], number> = { in_progress: 0, blocked: 1, todo: 2, done: 3, cancelled: 4 };
 const PRIORITY_RANK: Record<Task["priority"], number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 
 /** The project's task order, as GET /projects/:id lists it (SqliteStorageAdapter.listTasks). */
 export function compareTasks(a: Task, z: Task): number {
   return (
-    STATUS_RANK[a.status] - STATUS_RANK[z.status] ||
+    TASK_LIST_ORDER.indexOf(a.status) - TASK_LIST_ORDER.indexOf(z.status) ||
     PRIORITY_RANK[a.priority] - PRIORITY_RANK[z.priority] ||
     (a.deadline === null ? 1 : 0) - (z.deadline === null ? 1 : 0) ||
     (a.deadline && z.deadline && a.deadline !== z.deadline ? (a.deadline < z.deadline ? -1 : 1) : 0) ||
@@ -237,7 +237,7 @@ export function overviewToSend(d: Draft<{ text: string }>, restoring: boolean): 
 
 /** Tasks per status, for the project header: computed from the same list the views render. */
 export function statusCounts(tasks: readonly Task[]): Record<Task["status"], number> {
-  const out = { todo: 0, in_progress: 0, blocked: 0, done: 0, cancelled: 0 };
+  const out = Object.fromEntries(TASK_LIST_ORDER.map((s) => [s, 0])) as Record<Task["status"], number>;
   for (const t of tasks) out[t.status]++;
   return out;
 }

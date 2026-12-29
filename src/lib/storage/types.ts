@@ -3,19 +3,19 @@
 
 import type { ImportReport, WorkspaceSnapshot } from "../backup";
 import type { HistoryKind, UserHistoryKind } from "../history";
+import { type FormerStatus, TASK_STATUSES, type TaskStatus } from "../task-status.mjs";
 import type { TicketProvider } from "../tickets";
 
-export type { HistoryKind, TicketProvider, UserHistoryKind };
+export type { FormerStatus, HistoryKind, TaskStatus, TicketProvider, UserHistoryKind };
+export { TASK_STATUSES };
 
 export const PROJECT_STATUSES = ["active", "paused", "completed", "archived"] as const;
-export const TASK_STATUSES = ["todo", "in_progress", "blocked", "done", "cancelled"] as const;
 export const TASK_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
 export const ASSIGNEE_KINDS = ["self", "agent", "person"] as const;
 export const DECISION_STATUSES = ["proposed", "accepted", "superseded", "rejected"] as const;
 export const LINK_KINDS = ["relates_to", "depends_on", "blocks", "duplicates", "parent_of"] as const;
 
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
-export type TaskStatus = (typeof TASK_STATUSES)[number];
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export type AssigneeKind = (typeof ASSIGNEE_KINDS)[number];
 export type DecisionStatus = (typeof DECISION_STATUSES)[number];
@@ -124,8 +124,12 @@ export interface Attachment {
 export type ProjectCreate = Pick<Project, "name"> & Partial<Pick<Project, "codename" | "description" | "status" | "metadata">>;
 export type ProjectUpdate = Partial<Pick<Project, "name" | "codename" | "description" | "status" | "metadata">>;
 
+/** Set when the caller asked for an older status: storage keeps what it said in the history. */
+interface AsFormer {
+  formerStatus?: FormerStatus;
+}
 export type TaskCreate = Pick<Task, "projectId" | "title"> &
-  Partial<Pick<Task, "body" | "status" | "priority" | "deadline" | "assignees">>;
+  Partial<Pick<Task, "body" | "status" | "priority" | "deadline" | "assignees">> & AsFormer;
 /** Records to create together; each names its project by position in `projects`. */
 export interface SampleWorkspace {
   projects: ProjectCreate[];
@@ -135,7 +139,7 @@ export interface SampleWorkspace {
   links: (Omit<LinkCreate, "fromProjectId" | "toProjectId"> & { from: number; to: number })[];
 }
 
-export type TaskUpdate = Partial<Pick<Task, "title" | "body" | "status" | "priority" | "deadline" | "assignees" | "projectId">>;
+export type TaskUpdate = Partial<Pick<Task, "title" | "body" | "status" | "priority" | "deadline" | "assignees" | "projectId">> & AsFormer;
 
 export interface TaskFilter {
   projectId?: string;

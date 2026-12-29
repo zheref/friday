@@ -17,7 +17,7 @@ const settle = async () => {
 };
 const TS = "2026-12-29T10:00:00.000Z";
 const task = (o: Partial<Task>): Task =>
-  ({ id: "tsk_aaaa1111", projectId: "prj_aaaa1111", title: "T", body: "", status: "todo", priority: "medium", assignees: [], deadline: null, createdAt: TS, updatedAt: TS, ...o }) as Task;
+  ({ id: "tsk_aaaa1111", projectId: "prj_aaaa1111", title: "T", body: "", status: "pending", priority: "medium", assignees: [], deadline: null, createdAt: TS, updatedAt: TS, ...o }) as Task;
 
 // ---- 1. [P1] a same-project jump reloads the context ------------------------------------------------
 
@@ -216,13 +216,13 @@ describe("pass 12 · 8: an optimistic change moves the task to the server's posi
   });
   test("compareTasks mirrors the SQL ORDER BY", () => {
     const list = [
-      task({ id: "done", status: "done", priority: "urgent" }),
+      task({ id: "done", status: "completed", priority: "urgent" }),
       task({ id: "todo-nodl", priority: "high" }),
       task({ id: "todo-late", priority: "high", deadline: "2027-03-01" }),
       task({ id: "todo-soon", priority: "high", deadline: "2027-01-01" }),
-      task({ id: "blocked", status: "blocked", priority: "low" }),
-      task({ id: "ip-old", status: "in_progress", priority: "low" }),
-      task({ id: "ip-new", status: "in_progress", priority: "low", updatedAt: "2026-12-29T12:00:00.000Z" }),
+      task({ id: "blocked", status: "reviewing", priority: "low" }),
+      task({ id: "ip-old", status: "ongoing", priority: "low" }),
+      task({ id: "ip-new", status: "ongoing", priority: "low", updatedAt: "2026-12-29T12:00:00.000Z" }),
     ].sort(compareTasks);
     assert.deepEqual(list.map((t) => t.id), ["ip-new", "ip-old", "blocked", "todo-soon", "todo-late", "todo-nodl", "done"]);
     assert.ok(read("lib/storage/sqlite.ts").includes("t.deadline IS NULL, t.deadline, t.updated_at DESC"), "the order mirrored");

@@ -87,9 +87,9 @@ describe("P1 · the schema's own words are not names", () => {
     const [p] = (await store().listProjects()).filter((x) => x.name === "Atlas");
     await store().createLink({ fromProjectId: p.id, toProjectId: q.id, kind: "depends_on" });
     deny("Eve", "tive", "medi", "github", "depends", "friday-back", "0.1.0", "friday");
-    assert.equal((await call("PATCH", "tasks/[id]", { params: { id: task.id }, body: { status: "done" } })).status, 200);
+    assert.equal((await call("PATCH", "tasks/[id]", { params: { id: task.id }, body: { status: "completed" } })).status, 200);
     const event = (await store().listHistory(task.id))![0];
-    assert.deepEqual([event.kind, event.body], ["event", "Status changed from todo to done"]);
+    assert.deepEqual([event.kind, event.body], ["event", "Status changed from Pending to Completed"]);
     // The event about the ticket was recorded before "github" was listed: that is free text.
     const linked = (await store().listHistory(task.id))!.find((h) => h.body.startsWith("Ticket linked"))!;
     const refused = await call("GET", "backup");

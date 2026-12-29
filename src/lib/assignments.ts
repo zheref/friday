@@ -16,8 +16,7 @@ export interface AssigneeBucket<T> {
 export interface AssignmentGroup<T> {
   key: AssignmentGroupKey;
   /**
-   * Open = todo / in progress / blocked; done = done. Cancelled tasks count in neither — unless
-   * `includeCancelled` (the user filtered for cancelled), when they are on the done side.
+   * Done = completed; open = every other status.
    */
   openCount: number;
   doneCount: number;
@@ -29,7 +28,7 @@ export interface AssignmentGroup<T> {
  * Group tasks by who they're assigned to. A task with several assignees appears under each of
  * them (it IS on each person's plate); within a group it is counted once.
  */
-export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignees">>(tasks: T[], { includeCancelled = false } = {}): AssignmentGroup<T>[] {
+export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignees">>(tasks: T[]): AssignmentGroup<T>[] {
   const groups = ASSIGNMENT_GROUPS.map((key) => ({ key, buckets: new Map<string, AssigneeBucket<T>>(), ids: { open: new Set<string>(), done: new Set<string>() } }));
   const byKey = new Map(groups.map((g) => [g.key, g]));
   // A task is listed once per bucket even if it names the same person twice ("me" and "Me"):
@@ -40,8 +39,6 @@ export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignee
     // "self" is one person however their name was typed ("me", "Sergio"…).
     const bucketName = key === "self" || key === "unassigned" ? "" : name;
     const folded = bucketName.toLowerCase();
-    // Skipped tasks create no bucket (no empty "@name" rows).
-    if (t.status === "cancelled" && !includeCancelled) return;
     let b = g.buckets.get(folded);
     if (!b) g.buckets.set(folded, (b = { name: bucketName, open: [], done: [] }));
     const side = isFinished(t.status) ? "done" : "open";
@@ -71,15 +68,11 @@ export function groupByAssignee<T extends Pick<Task, "id" | "status" | "assignee
 export type DoneRows = "folded" | "open" | "forced";
 
 /**
- * The Assignments view's options for a filter: how done rows show, and whether cancelled tasks
- * are shown. Cancelled tasks show whenever the filter's results include them — an explicit
- * "cancelled" status, or "Include done" with no explicit status (filterTasks then matches every
- * finished task, and the summary counts them) — so the groups never disagree with the count.
+ * The Assignments view's options for a filter: how completed rows show.
  */
-export function assignmentsDisplay(f: { done: boolean; status: readonly Task["status"][] }): { doneRows: DoneRows; includeCancelled: boolean } {
+export function assignmentsDisplay(f: { done: boolean; status: readonly Task["status"][] }): { doneRows: DoneRows } {
   return {
     doneRows: f.status.some(isFinished) ? "forced" : f.done ? "open" : "folded",
-    includeCancelled: f.status.length ? f.status.includes("cancelled") : f.done,
   };
 }
 

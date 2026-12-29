@@ -25,6 +25,8 @@ process.env.NEXT_TELEMETRY_DISABLED = "1";
 process.env.NODE_ENV = "production";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// Files the app reads from this checkout (skills/), whatever directory it was started in.
+process.env.FRIDAY_APP_ROOT = root;
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);

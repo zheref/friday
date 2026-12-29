@@ -26,7 +26,7 @@ const task = (over: Partial<Task> = {}): Task => ({
   projectId: "prj_aaaa1111",
   title: `Task ${n}`,
   body: "",
-  status: "todo",
+  status: "pending",
   priority: "medium",
   deadline: null,
   assignees: [],
@@ -50,9 +50,9 @@ describe("pass 3 · 1: concurrent updates read, merge, stamp and write atomicall
     const p = await t.store.createProject({ name: "P" });
     for (let i = 0; i < 30; i++) {
       const tk = await t.store.createTask({ projectId: p.id, title: `t${i}`, body: "orig" });
-      const [a, b] = await Promise.all([t.store.updateTask(tk.id, { body: "edited" }), t.store.updateTask(tk.id, { status: "done" })]);
+      const [a, b] = await Promise.all([t.store.updateTask(tk.id, { body: "edited" }), t.store.updateTask(tk.id, { status: "completed" })]);
       const after = (await t.store.getTask(tk.id))!;
-      assert.deepEqual([after.body, after.status], ["edited", "done"], `run ${i}: no lost update`);
+      assert.deepEqual([after.body, after.status], ["edited", "completed"], `run ${i}: no lost update`);
       assert.notEqual(a!.updatedAt, b!.updatedAt, `run ${i}: distinct versions`);
       assert.ok(a!.updatedAt > tk.updatedAt && b!.updatedAt > a!.updatedAt);
       assert.equal(after.updatedAt, b!.updatedAt, "the last answer is the stored version");
@@ -84,12 +84,12 @@ describe("pass 3 · 1: concurrent updates read, merge, stamp and write atomicall
     const store = new TaskStore();
     store.ingest([tk]);
     const sa = store.begin(tk, { body: "edited" });
-    const sb = store.begin(tk, { status: "done" });
-    const [a, b] = await Promise.all([t.store.updateTask(tk.id, { body: "edited" }), t.store.updateTask(tk.id, { status: "done" })]);
+    const sb = store.begin(tk, { status: "completed" });
+    const [a, b] = await Promise.all([t.store.updateTask(tk.id, { body: "edited" }), t.store.updateTask(tk.id, { status: "completed" })]);
     store.succeed(tk.id, sa, a!);
     store.succeed(tk.id, sb, b!);
     store.ingest([(await t.store.getTask(tk.id))!]);
-    assert.deepEqual([store.view(tk).body, store.view(tk).status], ["edited", "done"]);
+    assert.deepEqual([store.view(tk).body, store.view(tk).status], ["edited", "completed"]);
   });
 
   test("a missing record still answers null, inside the transaction", async () => {
@@ -290,15 +290,15 @@ describe("pass 3 · 8: a task moved to another project leaves the old project's 
 describe("pass 3 · 9: the project header counts follow task changes", () => {
   test("completing the only task: to do 1 → 0, done 0 → 1 (optimistic and confirmed)", () => {
     const store = new TaskStore();
-    const t = task({ status: "todo" });
+    const t = task({ status: "pending" });
     store.ingest([t]);
     const list = () => projectTaskList([t], t.projectId, store.view);
-    assert.deepEqual([statusCounts(list()).todo, statusCounts(list()).done], [1, 0]);
-    const seq = store.begin(t, { status: "done" });
-    assert.deepEqual([statusCounts(list()).todo, statusCounts(list()).done], [0, 1], "at once");
-    store.succeed(t.id, seq, { ...t, status: "done", updatedAt: V2 });
-    assert.deepEqual([statusCounts(list()).todo, statusCounts(list()).done], [0, 1], "after the save");
-    assert.equal(statusCounts([]).blocked, 0);
+    assert.deepEqual([statusCounts(list()).pending, statusCounts(list()).completed], [1, 0]);
+    const seq = store.begin(t, { status: "completed" });
+    assert.deepEqual([statusCounts(list()).pending, statusCounts(list()).completed], [0, 1], "at once");
+    store.succeed(t.id, seq, { ...t, status: "completed", updatedAt: V2 });
+    assert.deepEqual([statusCounts(list()).pending, statusCounts(list()).completed], [0, 1], "after the save");
+    assert.equal(statusCounts([]).testing, 0);
   });
 });
 

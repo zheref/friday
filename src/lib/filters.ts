@@ -3,7 +3,10 @@
 
 import { DUE_FILTERS, type DueFilter, matchesDue } from "./dates";
 import { fold, foldCached, reserveFoldCache } from "./search";
-import { TASK_PRIORITIES, TASK_STATUSES, type Task, type TaskPriority, type TaskStatus } from "./storage/types";
+import { TASK_PRIORITIES, type Task, type TaskPriority, type TaskStatus } from "./storage/types";
+import { isFinished, parseTaskStatus } from "./task-status.mjs";
+
+export { isFinished };
 
 /** "self" is the workspace owner (labelled with ownerLabel() in the UI). */
 export const WHO_FILTERS = ["all", "self", "agent", "person", "unassigned"] as const;
@@ -25,13 +28,11 @@ export interface TaskFilters {
   priority: TaskPriority[];
   who: WhoFilter;
   due: DueFilter;
-  /** Show done/cancelled tasks when no explicit status is chosen. */
+  /** Show completed tasks when no explicit status is chosen. */
   done: boolean;
 }
 
 export const DEFAULT_FILTERS: TaskFilters = Object.freeze({ q: "", status: [], priority: [], who: "all", due: "all", done: false }) as TaskFilters;
-
-export const isFinished = (s: TaskStatus) => s === "done" || s === "cancelled";
 
 export function matchesWho(task: Pick<Task, "assignees">, who: WhoFilter): boolean {
   if (who === "all") return true;
@@ -104,7 +105,8 @@ export function activeFilterCount(f: TaskFilters): number {
 
 // ---- URL state ---------------------------------------------------------------------
 //
-// ?q=text&status=todo,blocked&priority=high,urgent&who=agent&due=week&done=1
+// ?q=text&status=pending,ongoing&priority=high,urgent&who=agent&due=week&done=1
+// Statuses from before the six are translated, so old bookmarks keep working.
 // Unknown or invalid values are dropped (a hand-edited URL never breaks the page).
 
 const csv = <T extends string>(raw: string | null, allowed: readonly T[]): T[] =>
@@ -116,7 +118,7 @@ const one = <T extends string>(raw: string | null, allowed: readonly T[], fallba
 export function filtersFromParams(p: URLSearchParams): TaskFilters {
   return {
     q: (p.get("q") ?? "").slice(0, 200),
-    status: csv(p.get("status"), TASK_STATUSES),
+    status: [...new Set((p.get("status") ?? "").split(",").flatMap((s) => parseTaskStatus(s)?.status ?? []))],
     priority: csv(p.get("priority"), TASK_PRIORITIES),
     who: one(p.get("who"), WHO_FILTERS, "all"),
     due: one(p.get("due"), DUE_FILTERS, "all"),

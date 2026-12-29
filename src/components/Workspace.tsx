@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Bot,
   CalendarClock,
   Copy,
   DatabaseBackup,
@@ -59,7 +60,8 @@ import { useFocusTrap } from "@/lib/focus-trap";
 import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, filtersToParams, isFinished, type TaskFilters } from "@/lib/filters";
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
-import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type TaskStatus } from "@/lib/storage/types";
+import { PROJECT_STATUSES, type Project, type ProjectContext, type Task } from "@/lib/storage/types";
+import { TASK_STATUS_INFO, toggledStatus } from "@/lib/task-status.mjs";
 import { draftReducer, openDraft } from "@/lib/draft";
 import { isInteractive } from "@/lib/keys";
 import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
@@ -74,9 +76,10 @@ import { Glyph, ProjectStatusIcon, TaskStatusIcon } from "./icons";
 import { MarkdownEditor, MarkdownView } from "./Markdown";
 import { SearchView } from "./SearchView";
 import { DecisionsSection, FilesSection, LinksSection, NotesSection } from "./Sections";
+import { SkillDialog } from "./SkillDialog";
 import { TaskPanel } from "./TaskPanel";
 import { TicketChips } from "./Tickets";
-import { Assignees, deadlineInfo, Empty, PriorityBadge, TASK_STATUS_LABEL, ToastProvider, useToast, useToday } from "./ui";
+import { Assignees, deadlineInfo, Empty, PriorityBadge, StatusWord, TASK_STATUS_LABEL, ToastProvider, useToast, useToday } from "./ui";
 import { AssignmentsView, DeadlinesView } from "./Views";
 
 const TABS = ["tasks", "notes", "decisions", "links", "files"] as const;
@@ -187,6 +190,7 @@ function WorkspaceInner() {
   const [help, setHelp] = useState(false);
   const [bundle, setBundle] = useState(false);
   const [backup, setBackup] = useState(false);
+  const [skill, setSkill] = useState(false);
   const [palette, setPalette] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(() => activeFilterCount({ ...filters, q: "" }) > 0);
   const [session, setSession] = useState<{ authRequired: boolean; via: string | null } | null>(null);
@@ -597,12 +601,13 @@ function WorkspaceInner() {
       },
       { id: "export-backup", label: "Export backup", keywords: "download json save", run: exportBackup },
       { id: "backup-restore", label: "Backup & restore…", keywords: "import restore upload json replace workspace", run: () => setBackup(true) },
+      { id: "agent-skill", label: "Agent skill (SKILL.md)…", keywords: "corporate ai agent copy download curl markdown", run: () => setSkill(true) },
       { id: "toggle-filter", label: filtersOpen ? "Hide filters" : "Show filters", keywords: "toggle filter status priority assignee due", hint: "f", run: toggleFilters },
       ...(activeFilterCount(filters) ? [{ id: "clear-filters", label: "Clear filters", keywords: "reset filter", run: () => setFilters(filtersFromParams(new URLSearchParams())) }] : []),
       {
         id: "toggle-done",
-        label: filters.done ? "Hide done tasks" : "Show done tasks",
-        keywords: "toggle filter completed",
+        label: filters.done ? "Hide completed tasks" : "Show completed tasks",
+        keywords: "toggle filter done",
         run: () => setFilters({ ...filters, done: !filters.done }),
       },
       { id: "help", label: "Keyboard shortcuts", keywords: "help keys", hint: "?", run: () => setHelp(true) },
@@ -619,7 +624,7 @@ function WorkspaceInner() {
         setPalette((p) => !p);
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey || palette || bundle || backup || help) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || skill || palette || bundle || backup || help) return;
       if (e.key === "Escape") {
         setHelp(false);
         if (openTaskId) closeTask();
@@ -691,7 +696,7 @@ function WorkspaceInner() {
         case "x":
           if (listMode && visibleTasks[cursor]) {
             const t = visibleTasks[cursor];
-            patchTask(t, { status: t.status === "done" ? "todo" : "done" });
+            patchTask(t, { status: toggledStatus(t.status) });
           }
           break;
         default:
@@ -700,7 +705,7 @@ function WorkspaceInner() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle, backup, help]);
+  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle, backup, skill, help]);
 
   // ---- actions --------------------------------------------------------------------
   async function createProject(name: string, codename?: string): Promise<boolean> {
@@ -767,7 +772,6 @@ function WorkspaceInner() {
 
   // The header counts what the list and board show (server copies + pending changes).
   const statusTally = useMemo(() => statusCounts(projectTasks), [projectTasks]);
-  const counts = (status: TaskStatus) => statusTally[status];
   const filterProps = { filters, onChange: setFilters, owner, open: filtersOpen, onOpenChange: setFiltersOpen, searchRef: filterRef };
   // The cross-project views filter once per change (summary and list share the pass).
   const deadlineTasks = useMemo(
@@ -832,6 +836,17 @@ function WorkspaceInner() {
               </button>
             </li>
           ))}
+          <li>
+            <button
+              onClick={() => setSkill(true)}
+              aria-haspopup="dialog"
+              title="The skill that teaches an AI agent on another machine to use this Friday"
+              className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+            >
+              <Glyph icon={Bot} className="text-muted" />
+              Agent skill
+            </button>
+          </li>
         </ul>
 
         <div className="label flex items-center gap-2 px-5 pb-1.5 pt-2">
@@ -1024,8 +1039,12 @@ function WorkspaceInner() {
                     <span className="font-mono">{ctx.project.id}</span>
                     <span>·</span>
                     <span>
-                      <span className="text-cyan">{counts("in_progress")}</span> active · {counts("todo")} to do ·{" "}
-                      <span className={counts("blocked") ? "text-danger" : ""}>{counts("blocked")} blocked</span> · {counts("done")} done
+                      {TASK_STATUS_INFO.map(({ id, label, tone }, i) => (
+                        <span key={id}>
+                          {i > 0 && " · "}
+                          <span className={statusTally[id] ? tone : ""}>{statusTally[id]}</span> {label.toLowerCase()}
+                        </span>
+                      ))}
                     </span>
                   </div>
                 </div>
@@ -1078,7 +1097,7 @@ function WorkspaceInner() {
             </header>
 
             <section className="flex-1 overflow-y-auto px-8 py-6">
-              <div className={board && tab === "tasks" ? "max-w-6xl" : "max-w-4xl"}>
+              <div className={board && tab === "tasks" ? "max-w-[110rem]" : "max-w-4xl"}>
                 {tab === "tasks" && (
                   <div className="space-y-3">
                     <div className="flex gap-2">
@@ -1118,7 +1137,7 @@ function WorkspaceInner() {
                       <>
                         <p className="text-xs text-muted">
                           Drag cards between columns · or focus a card: <span className="kbd">←→↑↓</span> move · <span className="kbd">⇧←/→</span> or{" "}
-                          <span className="kbd">1–4</span> change status · <span className="kbd">↵</span> open
+                          <span className="kbd">1–6</span> change status · <span className="kbd">↵</span> open
                         </p>
                         {projectTasks.length ? <Board tasks={visibleTasks} onMove={moveTask} onOpen={openTask} /> : <Empty icon={ListChecks}>No tasks yet. Add one above.</Empty>}
                       </>
@@ -1126,13 +1145,13 @@ function WorkspaceInner() {
                       <>
                         <div className="flex items-center justify-between text-xs text-muted">
                           <span>
-                            <span className="kbd">j</span>/<span className="kbd">k</span> move · <span className="kbd">↵</span> open · <span className="kbd">x</span> toggle done ·{" "}
+                            <span className="kbd">j</span>/<span className="kbd">k</span> move · <span className="kbd">↵</span> open · <span className="kbd">x</span> toggle completed ·{" "}
                             <span className="kbd">/</span> filter
                           </span>
                           {!filters.status.length && (
                             <label className="flex cursor-pointer items-center gap-1.5">
                               <input type="checkbox" checked={filters.done} onChange={(e) => setFilters({ ...filters, done: e.target.checked })} className="accent-cyan-400" />
-                              show done
+                              show completed
                             </label>
                           )}
                         </div>
@@ -1141,7 +1160,7 @@ function WorkspaceInner() {
                         )}
                         <ul className="space-y-1.5">
                           {visibleTasks.map((t, i) => (
-                            <TaskRow key={t.id} task={t} active={i === cursor} focusKey={i === cursor ? cursorMoves : 0} onOpen={() => (setCursorId(t.id), openTask(t))} onToggle={() => patchTask(t, { status: t.status === "done" ? "todo" : "done" })} />
+                            <TaskRow key={t.id} task={t} active={i === cursor} focusKey={i === cursor ? cursorMoves : 0} onOpen={() => (setCursorId(t.id), openTask(t))} onToggle={() => patchTask(t, { status: toggledStatus(t.status) })} />
                           ))}
                         </ul>
                       </>
@@ -1183,6 +1202,7 @@ function WorkspaceInner() {
       )}
       {help && <HelpOverlay onClose={() => setHelp(false)} />}
       {backup && <BackupDialog onClose={() => setBackup(false)} onRestored={() => void loadProjects()} />}
+      {skill && <SkillDialog onClose={() => setSkill(false)} />}
       {bundle && <BundleDialog projects={projects ?? []} initial={selectedId ? [selectedId] : []} onClose={() => setBundle(false)} />}
     </div>
   );
@@ -1309,14 +1329,14 @@ function TaskRow({ task, active, focusKey, onOpen, onToggle }: { task: Task; act
       <button
         className="grid size-4 shrink-0 place-items-center rounded-full"
         onClick={onToggle}
-        aria-label={task.status === "done" ? `Reopen “${task.title}”` : `Mark “${task.title}” done`}
-        title={`${TASK_STATUS_LABEL[task.status]} — click to ${task.status === "done" ? "reopen" : "finish"}`}
+        aria-label={finished ? `Reopen “${task.title}”` : `Mark “${task.title}” completed`}
+        title={`${TASK_STATUS_LABEL[task.status]} — click to ${finished ? "reopen" : "complete"}`}
       >
         <TaskStatusIcon status={task.status} md />
       </button>
       <button ref={openRef} onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left">
         <span title={task.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] flex-1 text-sm ${finished ? "text-muted line-through" : ""}`}>{task.title}</span>
-        {task.status === "blocked" && <span className="shrink-0 text-[11px] text-danger">{TASK_STATUS_LABEL.blocked}</span>}
+        <StatusWord status={task.status} />
         <span className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-3 overflow-hidden">
           <TicketChips tickets={task.tickets} max={2} />
           <Assignees assignees={task.assignees} />
@@ -1486,8 +1506,8 @@ function HelpOverlay({ onClose }: { onClose: () => void }) {
     ["b", "Board / list"],
     ["j / k", "Move through tasks"],
     ["↵", "Open task"],
-    ["x", "Toggle task done"],
-    ["⇧← / ⇧→", "Move card (board)"],
+    ["x", "Toggle task completed"],
+    ["⇧← / ⇧→ / 1–6", "Move card (board)"],
     ["c", "Copy full project context"],
     ["⌘K → bundle", "Copy several projects as one bundle"],
     ["⌘B ⌘I ⌘E", "Bold / italic / code (editor)"],

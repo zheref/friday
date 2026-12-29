@@ -3,6 +3,8 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // Read at runtime by GET /api/v1/skill; a standalone build must carry it.
+  outputFileTracingIncludes: { "/api/v1/skill": ["./skills/friday-corporate/SKILL.md"] },
   async headers() {
     return [
       {

@@ -2,31 +2,25 @@
 // rolls it back if the PATCH fails — without clobbering anything that changed in between.
 
 import type { Task, TaskStatus } from "./storage/types";
+import { TASK_STATUSES } from "./task-status.mjs";
 
-export const BOARD_COLUMNS = ["todo", "in_progress", "blocked", "done"] as const;
-export type BoardColumn = (typeof BOARD_COLUMNS)[number];
+/** One column per status, always all six, in their fixed order. */
+export const BOARD_COLUMNS = TASK_STATUSES;
+export type BoardColumn = TaskStatus;
 
-/** Cancelled tasks live in the Done column (muted); everything else in its own column. */
-export const columnFor = (status: TaskStatus): BoardColumn => (status === "cancelled" ? "done" : status);
-
-export function groupForBoard<T extends Pick<Task, "status">>(tasks: T[], { showCancelled = false } = {}): Record<BoardColumn, T[]> {
+export function groupForBoard<T extends Pick<Task, "status">>(tasks: T[]): Record<BoardColumn, T[]> {
   const cols = Object.fromEntries(BOARD_COLUMNS.map((c) => [c, [] as T[]])) as Record<BoardColumn, T[]>;
-  for (const t of tasks) {
-    if (t.status === "cancelled" && !showCancelled) continue;
-    cols[columnFor(t.status)].push(t);
-  }
+  for (const t of tasks) cols[t.status].push(t);
   return cols;
 }
 
 /** The column one step left/right of a status (keyboard moves), or null at the edges. */
 export function adjacentColumn(status: TaskStatus, dir: -1 | 1): BoardColumn | null {
-  const i = BOARD_COLUMNS.indexOf(columnFor(status));
-  const j = i + dir;
-  return j >= 0 && j < BOARD_COLUMNS.length ? BOARD_COLUMNS[j] : null;
+  return BOARD_COLUMNS[BOARD_COLUMNS.indexOf(status) + dir] ?? null;
 }
 
-/** Does dropping a task on a column change anything? (Dropping a cancelled task on Done does not.) */
-export const isMove = (task: Pick<Task, "status">, to: BoardColumn) => columnFor(task.status) !== to;
+/** Does dropping a task on a column change anything? */
+export const isMove = (task: Pick<Task, "status">, to: BoardColumn) => task.status !== to;
 
 // ---- optimistic updates -----------------------------------------------------------------
 //

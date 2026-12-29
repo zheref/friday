@@ -192,6 +192,9 @@ export const api = {
   /** Several projects as one Markdown bundle; null = every project. */
   exportBundle: (projectIds: string[] | null) => text(`/export${projectIds ? `?projectIds=${projectIds.map(encodeURIComponent).join(",")}` : ""}`, "Bundle"),
 
+  /** The corporate agent skill, as Markdown. */
+  skill: () => text("/skill", "Agent skill"),
+
   /** Every task in the workspace (Deadlines / Assignments views, palette index). */
   tasks: () => call<Task[]>("/tasks"),
   notes: () => call<Note[]>("/notes"),

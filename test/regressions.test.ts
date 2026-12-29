@@ -127,7 +127,7 @@ describe("P2: attachments follow a task moved between projects", () => {
     raw.close();
     const reopened = new SqliteStorageAdapter(t.dbPath, t.attachmentsDir);
     t.store = reopened;
-    assert.equal((await reopened.health()).schemaVersion, 5);
+    assert.equal((await reopened.health()).schemaVersion, 6);
     assert.equal((await reopened.getAttachment(att.id))?.projectId, b.id);
     validateBackup(await reopened.exportWorkspace("x"));
   });
@@ -450,7 +450,7 @@ describe("pass 3 P2: backup limits apply to referential issues and export size",
     const { MAX_ISSUES } = await import("../src/lib/backup.ts");
     const ts = "2026-01-01T00:00:00.000Z";
     const tasks = Array.from({ length: 5_000 }, (_, i) => ({
-      id: `tsk_ghost${String(i).padStart(5, "0")}`, projectId: "prj_ghost0000", title: "t", body: "", status: "todo",
+      id: `tsk_ghost${String(i).padStart(5, "0")}`, projectId: "prj_ghost0000", title: "t", body: "", status: "pending",
       priority: "medium", deadline: null, assignees: [], createdAt: ts, updatedAt: ts,
     }));
     const snap = { format: "friday-backup", version: 1, exportedAt: ts, app: { name: "friday", version: "x", schemaVersion: 2 }, projects: [], tasks, notes: [], decisions: [], links: [], attachments: [] };

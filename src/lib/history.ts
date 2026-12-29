@@ -1,6 +1,8 @@
 // Task history: the kinds, their labels, and the wording of the entries Friday records itself.
 // Pure and client-safe.
 
+import { type FormerStatus, parseTaskStatus, TASK_STATUS_LABEL } from "./task-status.mjs";
+
 export const HISTORY_KINDS = ["comment", "update", "blocker", "scope", "decision", "note", "event"] as const;
 export type HistoryKind = (typeof HISTORY_KINDS)[number];
 /** The kinds people and agents write; `event` is recorded by Friday only, and is read-only. */
@@ -31,7 +33,10 @@ type Redact = (name: string) => string;
 const asIs: Redact = (name) => name;
 
 const people = (t: Tracked, redact = asIs) => t.assignees.map((a) => `${redact(a.name)} (${a.kind})`).join(", ") || "unassigned";
-const words = (s: string) => s.replace(/_/g, " ");
+const statusLabel = (s: string) => {
+  const known = parseTaskStatus(s);
+  return known ? TASK_STATUS_LABEL[known.status] : s;
+};
 
 /**
  * One line per tracked field that changed. `project`: the codenames, when the task moved.
@@ -42,7 +47,7 @@ export function describeTaskChanges(before: Tracked, after: Tracked, project?: {
   const line = (what: string, a: string, b: string) => {
     if (a !== b) out.push(`${what} changed from ${a} to ${b}`);
   };
-  line("Status", words(before.status), words(after.status));
+  line("Status", statusLabel(before.status), statusLabel(after.status));
   line("Priority", before.priority, after.priority);
   line("Deadline", before.deadline ?? "none", after.deadline ?? "none");
   if (people(before) !== people(after)) out.push(`Assignees changed from ${people(before, redact)} to ${people(after, redact)}`);
@@ -51,3 +56,19 @@ export function describeTaskChanges(before: Tracked, after: Tracked, project?: {
 }
 
 export const ticketEvent = (action: "linked" | "unlinked", t: { provider: string; key: string }, redact = asIs) => `Ticket ${action}: ${redact(t.key)} (${t.provider})`;
+
+const FORMER_NOTE: Record<FormerStatus, { kind: "blocker" | "event"; full: string; short: string }> = {
+  blocked: { kind: "blocker", full: "This task was marked as blocked. Blocked is no longer a status: the task is Ongoing, and what blocks it is kept in its history.", short: "Blocked" },
+  cancelled: { kind: "event", full: "This task was cancelled. Cancelled is no longer a status: the task is in the Backlog.", short: "Cancelled" },
+};
+
+/**
+ * What history keeps of an old status the six can't express. The privacy denylist can match these
+ * words too, and would then refuse the workspace's backups: `denied` picks a wording it allows
+ * (null denied: the list can't be read). Null: it allows none.
+ */
+export function formerStatusNote(former: FormerStatus, denied: ((text: string) => boolean) | null): { kind: HistoryKind; body: string } | null {
+  const { kind, full, short } = FORMER_NOTE[former];
+  const body = denied ? [full, short, "-"].find((t) => !denied(t)) : short;
+  return body === undefined ? null : { kind, body };
+}

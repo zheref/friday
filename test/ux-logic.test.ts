@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 
 import { assigneesForChoice, assignOptions, currentChoice, groupByAssignee, ownerLabel } from "../src/lib/assignments.ts";
-import { adjacentColumn, columnFor, groupForBoard, isMove, KeyedSerialQueue, type TaskPatch } from "../src/lib/board.ts";
+import { adjacentColumn, groupForBoard, isMove, KeyedSerialQueue, type TaskPatch } from "../src/lib/board.ts";
 import { TaskStore } from "../src/lib/client-store.ts";
 import { addDays, daysBetween, deadlineBucket, deadlineDay, deadlineLabel, groupByDeadline, isYmd, localYmd, matchesDue } from "../src/lib/dates.ts";
 import { activeFilterCount, DEFAULT_FILTERS, filterTasks, filtersFromParams, filtersToParams, matchesWho, type TaskFilters } from "../src/lib/filters.ts";
@@ -22,7 +22,7 @@ function task(over: Partial<Task> = {}): Task {
     projectId: "prj_aaaa1111",
     title: `Task ${n}`,
     body: "",
-    status: "todo",
+    status: "pending",
     priority: "medium",
     deadline: null,
     assignees: [],
@@ -115,21 +115,21 @@ describe("task filters", () => {
   const me: Assignee = { kind: "self", name: "me" };
   const claude: Assignee = { kind: "agent", name: "claude" };
   const ana: Assignee = { kind: "person", name: "Ana" };
-  const t1 = task({ title: "Wire the API", status: "in_progress", priority: "high", assignees: [me, claude], deadline: "2026-12-28" });
-  const t2 = task({ title: "Design review", status: "todo", priority: "low", assignees: [ana], deadline: TODAY });
-  const t3 = task({ title: "Ship release", status: "done", priority: "urgent", assignees: [claude], deadline: "2027-01-02" });
-  const t4 = task({ title: "Refactor storage", status: "blocked", priority: "medium", body: "Blocked on the café migration", deadline: null });
-  const t5 = task({ title: "Old idea", status: "cancelled", priority: "low" });
+  const t1 = task({ title: "Wire the API", status: "ongoing", priority: "high", assignees: [me, claude], deadline: "2026-12-28" });
+  const t2 = task({ title: "Design review", status: "pending", priority: "low", assignees: [ana], deadline: TODAY });
+  const t3 = task({ title: "Ship release", status: "completed", priority: "urgent", assignees: [claude], deadline: "2027-01-02" });
+  const t4 = task({ title: "Refactor storage", status: "reviewing", priority: "medium", body: "Blocked on the café migration", deadline: null });
+  const t5 = task({ title: "Old idea", status: "backlog", priority: "low" });
   const all = [t1, t2, t3, t4, t5];
 
   test("defaults hide finished tasks; done=1 shows them", () => {
-    assert.deepEqual(ids(filterTasks(all, filters(), TODAY)), ids([t1, t2, t4]));
+    assert.deepEqual(ids(filterTasks(all, filters(), TODAY)), ids([t1, t2, t4, t5]));
     assert.deepEqual(ids(filterTasks(all, filters({ done: true }), TODAY)), ids(all));
   });
 
   test("explicit statuses override the done toggle", () => {
-    assert.deepEqual(ids(filterTasks(all, filters({ status: ["done", "blocked"] }), TODAY)), ids([t3, t4]));
-    assert.deepEqual(ids(filterTasks(all, filters({ status: ["cancelled"] }), TODAY)), ids([t5]));
+    assert.deepEqual(ids(filterTasks(all, filters({ status: ["completed", "reviewing"] }), TODAY)), ids([t3, t4]));
+    assert.deepEqual(ids(filterTasks(all, filters({ status: ["backlog"] }), TODAY)), ids([t5]));
   });
 
   test("priority is a set", () => {
@@ -140,7 +140,7 @@ describe("task filters", () => {
     assert.deepEqual(ids(filterTasks(all, filters({ who: "self" }), TODAY)), ids([t1]));
     assert.deepEqual(ids(filterTasks(all, filters({ who: "agent", done: true }), TODAY)), ids([t1, t3]));
     assert.deepEqual(ids(filterTasks(all, filters({ who: "person" }), TODAY)), ids([t2]));
-    assert.deepEqual(ids(filterTasks(all, filters({ who: "unassigned" }), TODAY)), ids([t4]));
+    assert.deepEqual(ids(filterTasks(all, filters({ who: "unassigned" }), TODAY)), ids([t4, t5]));
     assert.ok(matchesWho(t4, "all"));
   });
 
@@ -148,7 +148,7 @@ describe("task filters", () => {
     assert.deepEqual(ids(filterTasks(all, filters({ due: "overdue" }), TODAY)), ids([t1]));
     assert.deepEqual(ids(filterTasks(all, filters({ due: "today" }), TODAY)), ids([t2]));
     assert.deepEqual(ids(filterTasks(all, filters({ due: "week", done: true }), TODAY)), ids([t2, t3]));
-    assert.deepEqual(ids(filterTasks(all, filters({ due: "none" }), TODAY)), ids([t4]));
+    assert.deepEqual(ids(filterTasks(all, filters({ due: "none" }), TODAY)), ids([t4, t5]));
   });
 
   test("text matches title, body and assignee names; accents and case folded; all words required", () => {
@@ -172,7 +172,7 @@ describe("task filters", () => {
 
 describe("filter state ⇄ URL", () => {
   test("round-trips, and defaults leave no keys behind", () => {
-    const f = filters({ q: "ship it", status: ["todo", "blocked"], priority: ["urgent"], who: "agent", due: "week", done: true });
+    const f = filters({ q: "ship it", status: ["pending", "reviewing"], priority: ["urgent"], who: "agent", due: "week", done: true });
     const p = filtersToParams(f, new URLSearchParams("p=prj_aaaa1111&view=deadlines"));
     assert.equal(p.get("p"), "prj_aaaa1111", "unrelated keys survive");
     assert.equal(p.get("view"), "deadlines");
@@ -182,8 +182,8 @@ describe("filter state ⇄ URL", () => {
   });
 
   test("hand-edited or hostile URLs degrade to defaults, never throw", () => {
-    const f = filtersFromParams(new URLSearchParams("status=todo,nope,todo,<script>&priority=URGENT&who=root&due=yesterday&done=true&q=" + "x".repeat(500)));
-    assert.deepEqual(f.status, ["todo"]);
+    const f = filtersFromParams(new URLSearchParams("status=pending,nope,todo,<script>,To do&priority=URGENT&who=root&due=yesterday&done=true&q=" + "x".repeat(500)));
+    assert.deepEqual(f.status, ["pending"]);
     assert.deepEqual(f.priority, []);
     assert.equal(f.who, "all");
     assert.equal(f.due, "all");
@@ -283,22 +283,19 @@ describe("workspace search", () => {
 // ---- board & optimistic updates -----------------------------------------------------------
 
 describe("board columns", () => {
-  test("cancelled lives in Done (hidden unless asked)", () => {
-    const ts = [task({ status: "todo" }), task({ status: "cancelled" }), task({ status: "done" }), task({ status: "blocked" })];
-    const cols = groupForBoard(ts);
-    assert.deepEqual(Object.keys(cols), ["todo", "in_progress", "blocked", "done"]);
-    assert.equal(cols.done.length, 1);
-    assert.equal(groupForBoard(ts, { showCancelled: true }).done.length, 2);
-    assert.equal(columnFor("cancelled"), "done");
+  test("always the six columns, in order", () => {
+    const cols = groupForBoard([task({ status: "pending" }), task({ status: "completed" }), task({ status: "reviewing" })]);
+    assert.deepEqual(Object.keys(cols), ["backlog", "pending", "ongoing", "reviewing", "testing", "completed"]);
+    assert.deepEqual(Object.values(cols).map((c) => c.length), [0, 1, 0, 1, 0, 1]);
   });
 
   test("keyboard moves step one column and stop at the edges", () => {
-    assert.equal(adjacentColumn("todo", 1), "in_progress");
-    assert.equal(adjacentColumn("todo", -1), null);
-    assert.equal(adjacentColumn("done", 1), null);
-    assert.equal(adjacentColumn("cancelled", -1), "blocked");
-    assert.ok(!isMove(task({ status: "cancelled" }), "done"), "dropping a cancelled task on Done changes nothing");
-    assert.ok(isMove(task({ status: "todo" }), "done"));
+    assert.equal(adjacentColumn("pending", 1), "ongoing");
+    assert.equal(adjacentColumn("backlog", -1), null);
+    assert.equal(adjacentColumn("completed", 1), null);
+    assert.equal(adjacentColumn("completed", -1), "testing");
+    assert.ok(!isMove(task({ status: "completed" }), "completed"));
+    assert.ok(isMove(task({ status: "pending" }), "completed"));
   });
 });
 
@@ -307,26 +304,26 @@ describe("optimistic task updates (regression: overlapping mutations)", () => {
 
   test("two overlapping patches that both FAIL end at the original value", () => {
     const o = new TaskStore();
-    const a = task({ status: "todo" });
-    const p1 = o.begin(a, { status: "in_progress" });
-    const p2 = o.begin(a, { status: "done" });
-    assert.equal(o.view(a).status, "done");
+    const a = task({ status: "pending" });
+    const p1 = o.begin(a, { status: "ongoing" });
+    const p2 = o.begin(a, { status: "completed" });
+    assert.equal(o.view(a).status, "completed");
     o.fail(a.id, p1);
-    assert.equal(o.view(a).status, "done", "the newer pending patch still shows");
+    assert.equal(o.view(a).status, "completed", "the newer pending patch still shows");
     o.fail(a.id, p2);
-    assert.equal(o.view(a).status, "todo", "not the intermediate in_progress");
+    assert.equal(o.view(a).status, "pending", "not the intermediate in_progress");
     assert.ok(!o.isPending(a.id));
   });
 
   test("status then deadline, both SUCCEED in order: both changes stay", () => {
     const o = new TaskStore();
-    const a = task({ status: "todo", deadline: null });
-    const p1 = o.begin(a, { status: "done" });
+    const a = task({ status: "pending", deadline: null });
+    const p1 = o.begin(a, { status: "completed" });
     const p2 = o.begin(a, { deadline: "2027-01-01" });
     // The first answer predates the second patch: it must not drop the pending deadline.
-    const s1 = server(a, { status: "done" }, "2026-12-29T10:00:00.001Z");
+    const s1 = server(a, { status: "completed" }, "2026-12-29T10:00:00.001Z");
     o.succeed(a.id, p1, s1);
-    assert.deepEqual([o.view(a).status, o.view(a).deadline], ["done", "2027-01-01"]);
+    assert.deepEqual([o.view(a).status, o.view(a).deadline], ["completed", "2027-01-01"]);
     const s2 = server(s1, { deadline: "2027-01-01" }, "2026-12-29T10:00:00.002Z");
     o.succeed(a.id, p2, s2);
     assert.deepEqual(o.view(a), s2);
@@ -334,19 +331,19 @@ describe("optimistic task updates (regression: overlapping mutations)", () => {
 
   test("first fails, second succeeds; and first succeeds, second fails", () => {
     const o = new TaskStore();
-    const a = task({ status: "todo", priority: "low" });
-    const p1 = o.begin(a, { status: "blocked" });
+    const a = task({ status: "pending", priority: "low" });
+    const p1 = o.begin(a, { status: "reviewing" });
     const p2 = o.begin(a, { priority: "urgent" });
     o.fail(a.id, p1);
-    assert.deepEqual([o.view(a).status, o.view(a).priority], ["todo", "urgent"]);
+    assert.deepEqual([o.view(a).status, o.view(a).priority], ["pending", "urgent"]);
     const s2 = server(a, { priority: "urgent" }, "2026-12-29T10:00:00.003Z");
     o.succeed(a.id, p2, s2);
     assert.deepEqual(o.view(a), s2);
 
-    const b = task({ status: "todo", priority: "low" });
-    const q1 = o.begin(b, { status: "in_progress" });
+    const b = task({ status: "pending", priority: "low" });
+    const q1 = o.begin(b, { status: "ongoing" });
     const q2 = o.begin(b, { priority: "high" });
-    const sb = server(b, { status: "in_progress" }, "2026-12-29T10:00:00.004Z");
+    const sb = server(b, { status: "ongoing" }, "2026-12-29T10:00:00.004Z");
     o.succeed(b.id, q1, sb);
     o.fail(b.id, q2);
     assert.deepEqual(o.view(b), sb, "keeps the confirmed status, drops the failed priority");
@@ -354,22 +351,22 @@ describe("optimistic task updates (regression: overlapping mutations)", () => {
 
   test("an older server copy arriving after a newer one is ignored", () => {
     const o = new TaskStore();
-    const a = task({ status: "todo" });
-    const p2 = o.begin(a, { status: "done" });
-    const s2 = server(a, { status: "done" }, "2026-12-29T10:00:00.006Z");
+    const a = task({ status: "pending" });
+    const p2 = o.begin(a, { status: "completed" });
+    const s2 = server(a, { status: "completed" }, "2026-12-29T10:00:00.006Z");
     o.succeed(a.id, p2, s2);
-    o.ingest([server(a, { status: "in_progress" }, "2026-12-29T10:00:00.005Z")]);
-    assert.equal(o.view(a).status, "done", "a late, older answer can't move the card back");
+    o.ingest([server(a, { status: "ongoing" }, "2026-12-29T10:00:00.005Z")]);
+    assert.equal(o.view(a).status, "completed", "a late, older answer can't move the card back");
   });
 
   test("a refresh during a pending patch replays the patch on the fresh copy", () => {
     const o = new TaskStore();
-    const a = task({ status: "todo", title: "old" });
-    o.begin(a, { status: "done" });
+    const a = task({ status: "pending", title: "old" });
+    o.begin(a, { status: "completed" });
     const fresh = { ...a, title: "renamed by an agent", updatedAt: "2026-12-29T11:00:00.000Z" };
     o.ingest([fresh]);
     const shown = o.view(fresh);
-    assert.equal(shown.status, "done", "the pending move survives the refresh");
+    assert.equal(shown.status, "completed", "the pending move survives the refresh");
     assert.equal(shown.title, "renamed by an agent", "and so does the newer server data");
     const untouched = task();
     assert.equal(o.view(untouched), untouched);
@@ -399,12 +396,12 @@ describe("optimistic task updates (regression: overlapping mutations)", () => {
 
 describe("assignments grouping and reassignment", () => {
   const me: Assignee = { kind: "self", name: "Sam" };
-  const t1 = task({ status: "todo", assignees: [me, { kind: "agent", name: "claude" }] });
-  const t2 = task({ status: "done", assignees: [{ kind: "agent", name: "Claude" }] });
-  const t3 = task({ status: "in_progress", assignees: [{ kind: "agent", name: "codex" }] });
-  const t4 = task({ status: "blocked", assignees: [{ kind: "person", name: "Ana" }] });
-  const t5 = task({ status: "todo", assignees: [] });
-  const t6 = task({ status: "cancelled", assignees: [] });
+  const t1 = task({ status: "pending", assignees: [me, { kind: "agent", name: "claude" }] });
+  const t2 = task({ status: "completed", assignees: [{ kind: "agent", name: "Claude" }] });
+  const t3 = task({ status: "ongoing", assignees: [{ kind: "agent", name: "codex" }] });
+  const t4 = task({ status: "reviewing", assignees: [{ kind: "person", name: "Ana" }] });
+  const t5 = task({ status: "pending", assignees: [] });
+  const t6 = task({ status: "completed", assignees: [] });
   const groups = groupByAssignee([t1, t2, t3, t4, t5, t6]);
   const g = (k: string) => groups.find((x) => x.key === k)!;
 
@@ -413,7 +410,7 @@ describe("assignments grouping and reassignment", () => {
     assert.deepEqual([g("self").openCount, g("self").doneCount], [1, 0]);
     assert.deepEqual([g("agent").openCount, g("agent").doneCount], [2, 1]);
     assert.deepEqual([g("person").openCount, g("person").doneCount], [1, 0]);
-    assert.deepEqual([g("unassigned").openCount, g("unassigned").doneCount], [1, 0], "cancelled counts in neither");
+    assert.deepEqual([g("unassigned").openCount, g("unassigned").doneCount], [1, 1]);
   });
 
   test("agents are bucketed by name, case-insensitively, busiest first", () => {
@@ -502,11 +499,11 @@ describe("storage: new task filters (priority, unassigned)", () => {
     const prj = await s.createProject({ name: "P" });
     const a = await s.createTask({ projectId: prj.id, title: "a", priority: "urgent", assignees: [{ kind: "agent", name: "claude" }] });
     const b = await s.createTask({ projectId: prj.id, title: "b", priority: "high" });
-    const c = await s.createTask({ projectId: prj.id, title: "c", priority: "low", status: "done" });
+    const c = await s.createTask({ projectId: prj.id, title: "c", priority: "low", status: "completed" });
     const set = async (f: Parameters<typeof s.listTasks>[0]) => (await s.listTasks(f)).map((t) => t.title).sort();
     assert.deepEqual(await set({ priority: ["urgent", "high"] }), ["a", "b"]);
     assert.deepEqual(await set({ unassigned: true }), ["b", "c"]);
-    assert.deepEqual(await set({ unassigned: true, status: ["done"] }), ["c"]);
+    assert.deepEqual(await set({ unassigned: true, status: ["completed"] }), ["c"]);
     assert.deepEqual(await set({ priority: ["urgent"], assignee: { kind: "agent" } }), ["a"]);
     assert.deepEqual(await set({ priority: ["low"], unassigned: true, projectId: prj.id }), ["c"]);
     void a;

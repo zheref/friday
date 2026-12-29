@@ -8,10 +8,11 @@ import {
   ChevronUp,
   Circle,
   CircleCheck,
+  CircleDashed,
   CircleDot,
-  CircleX,
   Crosshair,
   Equal,
+  FlaskConical,
   Folder,
   FolderArchive,
   FolderCheck,
@@ -20,6 +21,7 @@ import {
   type LucideProps,
   MessageSquare,
   OctagonAlert,
+  ScanEye,
   Scale,
   StickyNote,
   TrendingUp,
@@ -27,6 +29,7 @@ import {
 } from "lucide-react";
 
 import type { HistoryKind, ProjectStatus, TaskPriority, TaskStatus, TicketProvider } from "@/lib/storage/types";
+import { TASK_STATUS_INFO, type TaskStatusGlyph } from "@/lib/task-status.mjs";
 
 export const ICON_SM = "w-3.5 h-3.5 shrink-0";
 export const ICON_MD = "w-4 h-4 shrink-0";
@@ -36,13 +39,8 @@ export function Glyph({ icon: Icon, className = "", md = false, ...rest }: { ico
   return <Icon aria-hidden strokeWidth={1.75} className={`${md ? ICON_MD : ICON_SM} ${className}`} {...rest} />;
 }
 
-const TASK_ICON: Record<TaskStatus, { icon: LucideIcon; tone: string }> = {
-  todo: { icon: Circle, tone: "text-muted" },
-  in_progress: { icon: CircleDot, tone: "text-cyan" },
-  blocked: { icon: OctagonAlert, tone: "text-danger" },
-  done: { icon: CircleCheck, tone: "text-ok" },
-  cancelled: { icon: CircleX, tone: "text-line-strong" },
-};
+const STATUS_GLYPH: Record<TaskStatusGlyph, LucideIcon> = { CircleDashed, Circle, CircleDot, ScanEye, FlaskConical, CircleCheck };
+const TASK_ICON = Object.fromEntries(TASK_STATUS_INFO.map((s) => [s.id, { icon: STATUS_GLYPH[s.glyph], tone: s.tone }])) as Record<TaskStatus, { icon: LucideIcon; tone: string }>;
 export function TaskStatusIcon({ status, md }: { status: TaskStatus; md?: boolean }) {
   const { icon, tone } = TASK_ICON[status];
   return <Glyph icon={icon} md={md} className={tone} />;

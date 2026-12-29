@@ -85,7 +85,7 @@ describe("P1 · automatic events never keep a protected name", () => {
     assert.equal((await events())[0], "Assignees changed");
     deny("status changed");
     const n = (await events()).length;
-    assert.equal((await store().updateTask(task.id, { status: "done" }))!.status, "done");
+    assert.equal((await store().updateTask(task.id, { status: "completed" }))!.status, "completed");
     assert.equal((await events()).length, n);
   });
 
@@ -136,7 +136,7 @@ describe("P1 · a downloaded backup passes the same denylist a restore does", ()
   });
 
   test("an event without a protected name stays read-only", async () => {
-    await store().updateTask(task.id, { status: "done" });
+    await store().updateTask(task.id, { status: "completed" });
     deny("zorblatt");
     const event = (await store().listHistory(task.id))![0];
     assert.equal((await call("DELETE", "tasks/[id]/history/[entryId]", { params: { id: task.id, entryId: event.id } })).status, 400);

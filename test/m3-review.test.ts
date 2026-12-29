@@ -25,7 +25,7 @@ const task = (over: Partial<Task> = {}): Task => ({
   projectId: "prj_aaaa1111",
   title: `Task ${n}`,
   body: "",
-  status: "todo",
+  status: "pending",
   priority: "medium",
   deadline: null,
   assignees: [],
@@ -338,7 +338,7 @@ describe("finding 8: opening a task doesn't move the keyboard cursor", () => {
 
 describe("finding 9: Assignments counts done tasks by default", () => {
   const claude = { kind: "agent" as const, name: "claude" };
-  const tasks = [task({ assignees: [claude] }), ...Array.from({ length: 5 }, () => task({ status: "done", assignees: [claude] }))];
+  const tasks = [task({ assignees: [claude] }), ...Array.from({ length: 5 }, () => task({ status: "completed", assignees: [claude] }))];
 
   test("one open + five done reads 1 open · 5 done (not 0 done)", () => {
     const g = groupByAssignee(filterTasks(tasks, withFinished(DEFAULT_FILTERS), "2026-12-29")).find((x) => x.key === "agent")!;
@@ -347,8 +347,8 @@ describe("finding 9: Assignments counts done tasks by default", () => {
   });
 
   test("an explicit status filter keeps its meaning", () => {
-    const f = withFinished({ ...DEFAULT_FILTERS, status: ["todo"] });
-    assert.deepEqual(f.status, ["todo"]);
+    const f = withFinished({ ...DEFAULT_FILTERS, status: ["pending"] });
+    assert.deepEqual(f.status, ["pending"]);
     assert.equal(f.done, false);
     const g = groupByAssignee(filterTasks(tasks, f, "2026-12-29")).find((x) => x.key === "agent")!;
     assert.deepEqual([g.openCount, g.doneCount], [1, 0]);

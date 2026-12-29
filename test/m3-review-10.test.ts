@@ -220,7 +220,7 @@ describe("pass 10 · 4: after a lost response, a retry still sends the desired s
 describe("pass 10 · 5: a working set just over the fold cache's budget doesn't thrash", () => {
   const V = "2026-12-29T10:00:00.000Z";
   const task = (k: number, body: string) =>
-    ({ id: `tsk_${String(k).padStart(8, "0")}`, projectId: "prj_aaaa1111", title: `T${k}`, body, status: "todo", priority: "medium", assignees: [], deadline: null, createdAt: V, updatedAt: V }) as unknown as Task;
+    ({ id: `tsk_${String(k).padStart(8, "0")}`, projectId: "prj_aaaa1111", title: `T${k}`, body, status: "pending", priority: "medium", assignees: [], deadline: null, createdAt: V, updatedAt: V }) as unknown as Task;
 
   test("501 tasks × 16K chars (16.03M, over 16M): warm queries miss ~1 body, not 501", () => {
     const tasks = Array.from({ length: 501 }, (_, k) => task(k, `${k}·thrash `.padEnd(16_000, "数据 ")));

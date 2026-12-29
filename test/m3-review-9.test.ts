@@ -132,7 +132,7 @@ describe("pass 9 · 2: matching titles never fold bodies; the fold cache is boun
   const V = "2026-12-29T10:00:00.000Z";
   const cjk = "项目计划需要在下周完成测试与发布，团队正在讨论接口设计和数据迁移方案。";
   const task = (k: number, body: string): Task =>
-    ({ id: `tsk_${String(k).padStart(8, "0")}`, projectId: "prj_aaaa1111", title: `Task ${k}`, body, status: "todo", priority: "medium", assignees: [], deadline: null, tags: [], metadata: {}, createdAt: V, updatedAt: V }) as unknown as Task;
+    ({ id: `tsk_${String(k).padStart(8, "0")}`, projectId: "prj_aaaa1111", title: `Task ${k}`, body, status: "pending", priority: "medium", assignees: [], deadline: null, tags: [], metadata: {}, createdAt: V, updatedAt: V }) as unknown as Task;
   const f = (q: string): TaskFilters => ({ ...DEFAULT_FILTERS, q });
 
   test('500 "Task i" × 8 KB CJK bodies, query "task": no body folded, fast (was 501 ms, +230 MB)', () => {
@@ -242,32 +242,30 @@ describe("pass 9 · 3–5: link destinations, code spans and brackets are linear
   });
 });
 
-// ---- 6. Assignments: cancelled tasks counted ⇔ shown -----------------------------------------------
+// ---- 6. Assignments: finished tasks counted ⇔ shown ------------------------------------------------
 
 describe("pass 9 · 6: Assignments shows exactly what its summary counts", () => {
   const V = "2026-12-29T10:00:00.000Z";
-  const cancelled = { id: "tsk_c0000001", projectId: "prj_aaaa1111", title: "Dropped", body: "", status: "cancelled", priority: "medium", assignees: [{ kind: "person", name: "Ana" }], deadline: null, createdAt: V, updatedAt: V } as unknown as Task;
+  const finished = { id: "tsk_c0000001", projectId: "prj_aaaa1111", title: "Shipped", body: "", status: "completed", priority: "medium", assignees: [{ kind: "person", name: "Ana" }], deadline: null, createdAt: V, updatedAt: V } as unknown as Task;
 
-  test('one cancelled task + "Include done": counted 1, and shown', () => {
-    const filters = { ...DEFAULT_FILTERS, done: true };
-    const { all, matching } = filterWithFinished([cancelled], { ...filters, who: "all" }, "2026-12-29");
+  test('one completed task + "Include completed": counted 1, and shown', () => {
+    const { all, matching } = filterWithFinished([finished], { ...DEFAULT_FILTERS, done: true, who: "all" }, "2026-12-29");
     assert.equal(matching.length, 1, "the summary counts it");
-    const groups = groupByAssignee(all, { includeCancelled: assignmentsDisplay(filters).includeCancelled });
+    const groups = groupByAssignee(all);
     assert.ok(hasAssignments(groups), "so a group shows it");
     assert.equal(groups.reduce((n, g) => n + g.doneCount, 0), 1);
   });
 
-  test("Include done off: counted 0, and the empty state shows (no blank page)", () => {
-    const { all, matching } = filterWithFinished([cancelled], { ...DEFAULT_FILTERS, who: "all" }, "2026-12-29");
+  test("Include completed off: counted 0, folded behind its group", () => {
+    const { all, matching } = filterWithFinished([finished], { ...DEFAULT_FILTERS, who: "all" }, "2026-12-29");
     assert.equal(matching.length, 0);
     assert.equal(all.length, 1, "the view still receives it…");
-    const groups = groupByAssignee(all, { includeCancelled: assignmentsDisplay(DEFAULT_FILTERS).includeCancelled });
-    assert.ok(!hasAssignments(groups), "…but renders nothing: the empty state is shown");
+    assert.equal(assignmentsDisplay(DEFAULT_FILTERS).doneRows, "folded", "…and offers it");
   });
 
   test("explicit statuses decide alone", () => {
-    assert.equal(assignmentsDisplay({ done: true, status: ["todo"] }).includeCancelled, false);
-    assert.equal(assignmentsDisplay({ done: false, status: ["cancelled"] }).includeCancelled, true);
+    assert.equal(assignmentsDisplay({ done: true, status: ["pending"] }).doneRows, "open");
+    assert.equal(assignmentsDisplay({ done: false, status: ["completed"] }).doneRows, "forced");
   });
 
   test("Views.tsx shows the empty state from the rendered groups, not the raw task list", () => {

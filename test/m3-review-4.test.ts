@@ -19,7 +19,7 @@ const task = (over: Partial<Task> = {}): Task => ({
   projectId: "prj_aaaa1111",
   title: `Task ${n}`,
   body: "",
-  status: "todo",
+  status: "pending",
   priority: "medium",
   deadline: null,
   assignees: [],
@@ -364,28 +364,23 @@ describe("pass 4 · 6: typing in Search can't cancel a pending jump", () => {
 // ---- 7. Assignments shows what was asked for ----------------------------------------------------------
 
 describe("pass 4 · 7: Assignments never hides matching results", () => {
-  const cancelled = [task({ status: "cancelled", assignees: [{ kind: "agent", name: "claude" }] }), task({ status: "cancelled", assignees: [] })];
+  const finished = [task({ status: "completed", assignees: [{ kind: "agent", name: "claude" }] }), task({ status: "completed", assignees: [] })];
 
-  test("filtering for cancelled shows the cancelled tasks (was a blank view)", () => {
-    const opts = assignmentsDisplay({ done: false, status: ["cancelled"] });
-    assert.deepEqual(opts, { doneRows: "forced", includeCancelled: true });
-    const groups = groupByAssignee(cancelled, { includeCancelled: opts.includeCancelled });
+  test("filtering for completed shows the completed tasks (was a blank view)", () => {
+    const opts = assignmentsDisplay({ done: false, status: ["completed"] });
+    assert.deepEqual(opts, { doneRows: "forced" });
+    const groups = groupByAssignee(finished);
     const agent = groups.find((g) => g.key === "agent")!;
     assert.equal(agent.doneCount, 1);
     assert.equal(groups.find((g) => g.key === "unassigned")!.doneCount, 1);
     assert.equal(bucketRows(agent.buckets[0], opts.doneRows, undefined).list.length, 1);
   });
 
-  test("by default cancelled tasks are left out without leaving empty buckets", () => {
-    const groups = groupByAssignee(cancelled);
-    assert.deepEqual(groups.map((g) => g.buckets.length), [0, 0, 0, 0]);
-  });
-
   test("an explicit Done filter shows done rows even in a bucket the user folded earlier", () => {
-    const done = task({ status: "done", assignees: [{ kind: "agent", name: "codex" }] });
+    const done = task({ status: "completed", assignees: [{ kind: "agent", name: "codex" }] });
     const b = groupByAssignee([done]).find((g) => g.key === "agent")!.buckets[0];
     const folded = false; // the user clicked "hide done" before filtering
-    const forced = bucketRows(b, assignmentsDisplay({ done: false, status: ["done"] }).doneRows, folded);
+    const forced = bucketRows(b, assignmentsDisplay({ done: false, status: ["completed"] }).doneRows, folded);
     assert.deepEqual([forced.list.length, forced.canToggle], [1, false]);
     // Without the filter, the user's choice still rules ("show done" on, then folded).
     assert.equal(bucketRows(b, assignmentsDisplay({ done: true, status: [] }).doneRows, folded).list.length, 0);

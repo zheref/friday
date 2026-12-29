@@ -77,7 +77,7 @@ describe("pass 8 · 2: task filtering re-folds nothing on warm keystrokes", () =
       projectId: "prj_aaaa1111",
       title: `Task ${k}`,
       body,
-      status: k % 5 === 0 ? "done" : "todo",
+      status: k % 5 === 0 ? "completed" : "pending",
       priority: "medium",
       assignees: [{ kind: "person", name: `P${k % 7}` }],
       deadline: null,
@@ -104,7 +104,7 @@ describe("pass 8 · 2: task filtering re-folds nothing on warm keystrokes", () =
   });
 
   test("filterWithFinished is one pass giving both of the old two calls' results", () => {
-    for (const filters of [f(""), f("标记1"), { ...f(""), done: true }, { ...f(""), status: ["done" as const] }, { ...f("p3") }]) {
+    for (const filters of [f(""), f("标记1"), { ...f(""), done: true }, { ...f(""), status: ["completed" as const] }, { ...f("p3") }]) {
       const { all, matching } = filterWithFinished(tasks, filters, "2026-12-29");
       assert.deepEqual(all, filterTasks(tasks, withFinished(filters), "2026-12-29"));
       assert.deepEqual(matching, filterTasks(tasks, filters, "2026-12-29"));

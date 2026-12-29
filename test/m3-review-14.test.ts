@@ -209,7 +209,7 @@ describe("pass 14 · 6: a shared local day that updates at midnight and on focus
 describe("pass 14 · 7: grouping by assignee is linear", () => {
   const TS = "2026-12-29T10:00:00.000Z";
   const task = (k: number, names: string[]) =>
-    ({ id: `t${k}`, status: k % 3 ? "todo" : "done", assignees: names.map((name) => ({ kind: "person", name })) }) as unknown as Pick<Task, "id" | "status" | "assignees"> & { createdAt?: string };
+    ({ id: `t${k}`, status: k % 3 ? "pending" : "completed", assignees: names.map((name) => ({ kind: "person", name })) }) as unknown as Pick<Task, "id" | "status" | "assignees"> & { createdAt?: string };
 
   test("tasks on one person: 4× the tasks cost ~4×, not 16× (bucket.includes made it quadratic)", () => {
     const small = Array.from({ length: 15_000 }, (_, k) => task(k, ["Ana"]));

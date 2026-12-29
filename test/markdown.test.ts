@@ -21,7 +21,7 @@ const task: Task = {
   projectId: project.id,
   title: "Wire API",
   body: "# Details\n```md\n# not a heading inside a fence\n```\n## Sub",
-  status: "in_progress",
+  status: "ongoing",
   priority: "high",
   deadline: "2027-01-15",
   assignees: [{ kind: "self", name: "me" }, { kind: "agent", name: "claude" }],
@@ -46,7 +46,7 @@ describe("taskToMarkdown", () => {
     const md = taskToMarkdown(task, project, [att]);
     assert.ok(md.startsWith("# Task: Wire API\n"));
     assert.match(md, /- \*\*Project:\*\* Atlas \(`prj_abc123`\)/);
-    assert.match(md, /- \*\*Status:\*\* In progress/);
+    assert.match(md, /- \*\*Status:\*\* Ongoing/);
     assert.match(md, /- \*\*Deadline:\*\* 2027-01-15/);
     assert.match(md, /- \*\*Assignees:\*\* me \(self\), claude \(agent\)/);
     assert.match(md, /^## Description$/m);
@@ -79,9 +79,9 @@ describe("projectToMarkdown", () => {
     const p = await s.createProject({ name: "Atlas", description: "Overview", metadata: { repo: "~/a", flags: { x: 1 } } });
     const other = await s.createProject({ name: "API" });
     await s.createTask({ projectId: p.id, title: "Todo one" });
-    await s.createTask({ projectId: p.id, title: "Doing", status: "in_progress" });
-    await s.createTask({ projectId: p.id, title: "Stuck", status: "blocked" });
-    await s.createTask({ projectId: p.id, title: "Finished", status: "done" });
+    await s.createTask({ projectId: p.id, title: "Doing", status: "ongoing" });
+    await s.createTask({ projectId: p.id, title: "Stuck", status: "reviewing" });
+    await s.createTask({ projectId: p.id, title: "Finished", status: "completed" });
     await s.createDecision({ projectId: p.id, title: "Use SQLite", context: "ctx", decision: "dec", consequences: "cons" });
     await s.createNote({ projectId: p.id, title: "Research", body: "# H1 in note" });
     await s.createLink({ fromProjectId: p.id, toProjectId: other.id, kind: "depends_on", note: "needs feed" });
@@ -93,7 +93,7 @@ describe("projectToMarkdown", () => {
     assert.match(md, /^## Metadata$/m);
     assert.match(md, /- \*\*repo:\*\* ~\/a/);
     assert.match(md, /- \*\*flags:\*\* `\{"x":1\}`/);
-    const order = ["### In progress (1)", "### Blocked (1)", "### To do (1)", "### Done (1)"].map((h) => md.indexOf(h));
+    const order = ["### Ongoing (1)", "### Reviewing (1)", "### Pending (1)", "### Completed (1)"].map((h) => md.indexOf(h));
     assert.ok(order.every((i) => i > 0), "every status group present");
     assert.deepEqual([...order].sort((a, b) => a - b), order, "groups in workflow order");
     assert.match(md, /\*\*Context\*\*\n\nctx/);

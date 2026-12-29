@@ -29,6 +29,7 @@ import {
   type TaskHistoryEntry,
   type TaskTicket,
 } from "./storage/types";
+import { parseTaskStatus } from "./task-status.mjs";
 import { isTicketKey, isTicketUrl, MAX_TICKET_TITLE, TICKET_PROVIDERS } from "./tickets";
 
 export const BACKUP_FORMAT = "friday-backup";
@@ -114,7 +115,9 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
     createdAt: iso, updatedAt: iso,
   },
   tasks: {
-    id: id("tsk"), projectId: id("prj"), title: text(300, true), body: text(), status: oneOf(TASK_STATUSES),
+    id: id("tsk"), projectId: id("prj"), title: text(300, true), body: text(),
+    // Older backups hold older statuses: storage translates them.
+    status: (v) => (parseTaskStatus(v) ? null : `must be one of ${TASK_STATUSES.join("|")}`),
     priority: oneOf(TASK_PRIORITIES), deadline: isoDateOrNull, assignees: assigneesCheck, createdAt: iso, updatedAt: iso,
   },
   notes: { id: id("note"), projectId: id("prj"), title: text(300, true), body: text(), createdAt: iso, updatedAt: iso },

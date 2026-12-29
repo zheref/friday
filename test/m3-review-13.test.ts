@@ -14,7 +14,7 @@ import { tempStore } from "./helpers.ts";
 const read = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
 const TS = "2026-12-29T10:00:00.000Z";
 const task = (o: Partial<Task>): Task =>
-  ({ id: "tsk_aaaa1111", projectId: "prj_aaaa1111", title: "T", body: "", status: "todo", priority: "medium", assignees: [], deadline: null, createdAt: TS, updatedAt: TS, ...o }) as Task;
+  ({ id: "tsk_aaaa1111", projectId: "prj_aaaa1111", title: "T", body: "", status: "pending", priority: "medium", assignees: [], deadline: null, createdAt: TS, updatedAt: TS, ...o }) as Task;
 
 // ---- 1. [P1] queued task writes never cross a replacement --------------------------------------------
 

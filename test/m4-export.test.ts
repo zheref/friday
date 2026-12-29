@@ -36,13 +36,13 @@ async function workspace() {
   const task = await s.createTask({
     projectId: a.id,
     title: "Wire the API",
-    status: "in_progress",
+    status: "ongoing",
     priority: "high",
     deadline: "2026-12-31",
     assignees: [{ kind: "agent", name: "codex" }, { kind: "self", name: "me" }],
     body: "## Acceptance\n- [ ] works",
   });
-  await s.createTask({ projectId: a.id, title: "Done thing", status: "done" });
+  await s.createTask({ projectId: a.id, title: "Done thing", status: "completed" });
   await s.createTask({ projectId: b.id, title: "Beta task" });
   await s.createNote({ projectId: a.id, title: "Research", body: "# H1 in note\nbody" });
   await s.createDecision({ projectId: a.id, title: "Use SQLite", context: "ctx", decision: "node:sqlite", consequences: "one file" });
@@ -80,7 +80,7 @@ describe("M4 · deterministic, complete Markdown", () => {
       "# Project: Alpha",
       "## Overview",
       "### Goal", // description demoted
-      "### In progress (1)",
+      "### Ongoing (1)",
       "#### Wire the API",
       "- **Deadline:** 2026-12-31",
       "- **Assignees:** codex (agent), me (self)",
@@ -106,7 +106,7 @@ describe("M4 · deterministic, complete Markdown", () => {
     const atts = await t.store.listAttachments({ taskId: task.id });
     const md = taskToMarkdown(task, await t.store.getProject(a.id), atts);
     assert.equal(taskToMarkdown(task, await t.store.getProject(a.id), [...atts].reverse()), md);
-    for (const s of ["# Task: Wire the API", "- **Project:** Alpha", "- **Status:** In progress", "- **Priority:** high", "- **Deadline:** 2026-12-31", "codex (agent)", "## Description", "### Acceptance", "## Attachments"]) {
+    for (const s of ["# Task: Wire the API", "- **Project:** Alpha", "- **Status:** Ongoing", "- **Priority:** high", "- **Deadline:** 2026-12-31", "codex (agent)", "## Description", "### Acceptance", "## Attachments"]) {
       assert.ok(md.includes(s), s);
     }
   });

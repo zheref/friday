@@ -47,16 +47,23 @@ curl -sS "$FRIDAY_URL/api/v1/health"     # {"ok":true,…}; the only call that n
   Wherever a project is expected, its codename works: `atlas` in these examples.
 - Bodies are JSON, sent here from a quoted heredoc so apostrophes and `$` need no escaping. Unknown
   fields get a 400 that lists the allowed ones.
+- This file, as the server has it now, in case your copy is old:
+
+```bash
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/skill"     # ?download=1 sends it as SKILL.md
+```
+
 - If a call can't connect or gets 401, tell the user. Don't try other addresses or tokens.
 
 ## The usual loop
 
 1. Find the project by codename, then read the task's Markdown export. It starts with its tickets and
    a **Catch up** section: latest blockers, then the latest entries.
-2. Set the task to `in_progress`.
+2. Set the task to `ongoing`.
 3. Log progress as history entries: `update` for progress, `blocker` when stuck, `scope` when the ask
    changes, `decision` for a choice made, `comment` or `note` for the rest.
-4. Set it to `done` only when its acceptance criteria are met.
+4. Move it on as the work does: `reviewing`, then `testing`. Set `completed` only when its acceptance
+   criteria are met and it passed testing.
 
 ## Projects
 
@@ -94,7 +101,7 @@ hyphens (at most 63).
 
 ```bash
 # List. Filters combine: projectId, status, priority, assignee (agent:claude | none), due (overdue|today|week|none), q
-curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks?projectId=atlas&status=todo,in_progress,blocked"
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks?projectId=atlas&status=pending,ongoing,reviewing"
 
 curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
   "$FRIDAY_URL/api/v1/tasks" -d @- <<'JSON'
@@ -110,14 +117,27 @@ curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK
 
 # Update any of title, body, status, priority, deadline (null clears), assignees (replaces the list), projectId
 curl -sS -X PATCH -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
-  "$FRIDAY_URL/api/v1/tasks/TASK_ID" -d '{ "status": "in_progress" }'
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID" -d '{ "status": "ongoing" }'
 
-# Delete: only when the user asks; otherwise set the status to cancelled
+# Delete: only when the user asks; otherwise move it to backlog and log why
 curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID"
 ```
 
-Task status: `todo` `in_progress` `blocked` `done` `cancelled`. Priority: `low` `medium` `high`
-`urgent`. Assignees: `self` (the user), `agent:<name>`; for other people use a role
+Task status, in board order:
+
+| Status | Meaning |
+|---|---|
+| `backlog` | Not committed to yet |
+| `pending` | Committed to, not started (the default) |
+| `ongoing` | In progress |
+| `reviewing` | In review by peers or self |
+| `testing` | In QA |
+| `completed` | Passed testing |
+
+There is no blocked status: keep the task where it is and add a `blocker` history entry. Older names
+(`todo`, `in_progress`, `done`…) are translated, and answers always use these six.
+
+Priority: `low` `medium` `high` `urgent`. Assignees: `self` (the user), `agent:<name>`; for other people use a role
 (`person:reviewer`), never a name.
 
 ## Tickets on a task

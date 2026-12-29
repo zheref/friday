@@ -8,9 +8,10 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
 import { CODENAME_RULE, deriveAllowedCodename, deriveCodename, isCodename } from "../codename";
 import { assertAllowedByDenylist, denylistTest, eventPrivacy, holdsProtectedName, PROTECTED_NAME } from "../denylist";
-import { describeTaskChanges, ticketEvent } from "../history";
+import { describeTaskChanges, formerStatusNote, ticketEvent } from "../history";
 import { isSafeFilename, toSafeFilename } from "../limits";
 import { SYMMETRIC_LINK_KINDS } from "../links";
+import { DEFAULT_TASK_STATUS, parseTaskStatus, TASK_LIST_ORDER, TASK_STATUSES } from "../task-status.mjs";
 import {
   type Assignee,
   type Attachment,
@@ -18,6 +19,7 @@ import {
   type Decision,
   type DecisionCreate,
   type DecisionUpdate,
+  type FormerStatus,
   type HistoryCreate,
   type HistoryFilter,
   type HistoryKind,
@@ -162,12 +164,7 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
     const taken = new Set((db.prepare("SELECT codename FROM projects WHERE codename IS NOT NULL").all() as { codename: string }[]).map((r) => r.codename));
     // Startup can't refuse a name on the privacy denylist, so it gets a neutral codename. If the
     // list can't be read, any name might be on it: every project gets one.
-    let denied: ((text: string) => boolean) | null = null;
-    try {
-      denied = denylistTest();
-    } catch {
-      /* already logged */
-    }
+    const denied = readableDenylist();
     const set = db.prepare("UPDATE projects SET codename = $codename WHERE id = $id");
     for (const p of db.prepare("SELECT id, name FROM projects WHERE codename IS NULL ORDER BY created_at, id").all() as { id: string; name: string }[]) {
       const codename = denied ? deriveAllowedCodename(p.name, taken, denied) : deriveCodename("project", (c) => taken.has(c));
@@ -200,7 +197,56 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
       CREATE INDEX IF NOT EXISTS idx_history_task ON task_history(task_id, created_at DESC);
     `);
   },
+  // v6 — the six task statuses. The column is swapped, not the table: rebuilding `tasks` would
+  // cascade into assignees, tickets and history. Timestamps stay as they were.
+  (db) => {
+    const denied = readableDenylist();
+    for (const t of db.prepare("SELECT id, status FROM tasks WHERE status IN ('blocked','cancelled') ORDER BY created_at, id").all() as { id: string; status: FormerStatus }[]) {
+      noteFormerStatus(db, t.id, t.status, denied);
+    }
+    const mapped = ["todo", "in_progress", "done", "blocked", "cancelled"].map((old) => `WHEN '${old}' THEN '${parseTaskStatus(old)!.status}'`);
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN new_status TEXT NOT NULL DEFAULT '${DEFAULT_TASK_STATUS}'
+        CHECK (new_status IN (${TASK_STATUSES.map((s) => `'${s}'`).join(",")}));
+      UPDATE tasks SET new_status = CASE status ${mapped.join(" ")} ELSE status END;
+      DROP INDEX IF EXISTS idx_tasks_project;
+      ALTER TABLE tasks DROP COLUMN status;
+      ALTER TABLE tasks RENAME COLUMN new_status TO status;
+      CREATE INDEX idx_tasks_project ON tasks(project_id, status);
+    `);
+  },
 ];
+
+/** The denylist's test, or null when the list can't be read (for work that can't be refused). */
+function readableDenylist(): ((text: string) => boolean) | null {
+  try {
+    return denylistTest();
+  } catch {
+    return null; // already logged
+  }
+}
+
+/** Append a history entry (inside the caller's transaction), stamped later than the task's last one. */
+function insertHistory(db: DatabaseSync, taskId: string, kind: HistoryKind, body: string): string {
+  const id = newId("hst");
+  const { at } = db.prepare("SELECT MAX(created_at) AS at FROM task_history WHERE task_id = $taskId").get({ taskId }) as { at: string | null };
+  db.prepare("INSERT INTO task_history (id, task_id, kind, body, created_at, updated_at) VALUES ($id, $taskId, $kind, $body, $ts, $ts)").run({ id, taskId, kind, body, ts: laterThan(at) });
+  return id;
+}
+
+/**
+ * Keep in history what an old status said and the new one can't. A task that already has a live
+ * blocker entry needs no other; nor does one whose latest event already says this (a retry).
+ */
+function noteFormerStatus(db: DatabaseSync, taskId: string, former: FormerStatus, denied: ((text: string) => boolean) | null) {
+  const note = formerStatusNote(former, denied);
+  if (!note) return;
+  const known =
+    former === "blocked"
+      ? db.prepare("SELECT 1 AS x FROM task_history WHERE task_id = $taskId AND kind = 'blocker' AND deleted_at IS NULL").get({ taskId })
+      : (db.prepare("SELECT body FROM task_history WHERE task_id = $taskId AND kind = 'event' ORDER BY created_at DESC LIMIT 1").get({ taskId }) as { body: string } | undefined)?.body === note.body;
+  if (!known) insertHistory(db, taskId, note.kind, note.body);
+}
 
 /** SQLite's bound-parameter ceiling is 32,766 here; stay far below it. */
 const PARAM_BATCH = 500;
@@ -554,7 +600,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     }
     const rows = this.all(
       `SELECT t.* FROM tasks t ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY CASE t.status WHEN 'in_progress' THEN 0 WHEN 'blocked' THEN 1 WHEN 'todo' THEN 2 WHEN 'done' THEN 3 ELSE 4 END,
+       ORDER BY CASE t.status ${TASK_LIST_ORDER.map((s, i) => `WHEN '${s}' THEN ${i}`).join(" ")} END,
                 CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
                 t.deadline IS NULL, t.deadline, t.updated_at DESC`,
       params,
@@ -588,13 +634,14 @@ export class SqliteStorageAdapter implements StorageAdapter {
         projectId: input.projectId,
         title: input.title,
         body: input.body ?? "",
-        status: input.status ?? "todo",
+        status: input.status ?? DEFAULT_TASK_STATUS,
         priority: input.priority ?? "medium",
         deadline: input.deadline ?? null,
         ts,
       },
     );
     this.writeAssignees(id, input.assignees ?? []);
+    if (input.formerStatus) noteFormerStatus(this.db, id, input.formerStatus, readableDenylist());
     this.touchProject(input.projectId);
     return id;
   }
@@ -605,7 +652,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
         const cur = this.readTask(id);
         if (!cur) return null;
         if (input.projectId && input.projectId !== cur.projectId) this.requireProject(input.projectId);
-        const next = { ...cur, ...stripUndefined(input) };
+        const { formerStatus, ...changes } = input;
+        const next = { ...cur, ...stripUndefined(changes) };
         this.run(
           `UPDATE tasks SET project_id=$projectId, title=$title, body=$body, status=$status, priority=$priority,
              deadline=$deadline, updated_at=$ts WHERE id=$id`,
@@ -631,6 +679,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         const moved = after.projectId !== cur.projectId ? { from: this.codenameOf(cur.projectId), to: this.codenameOf(after.projectId) } : undefined;
         const privacy = eventPrivacy();
         for (const line of describeTaskChanges(cur, after, moved, privacy.redact)) this.writeEvent(id, privacy.line(line));
+        if (formerStatus) noteFormerStatus(this.db, id, formerStatus, readableDenylist());
         return after;
       }),
     );
@@ -710,16 +759,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   /** Append an entry (inside the caller's transaction), stamped later than the task's last one. */
   private writeHistory(taskId: string, kind: HistoryKind, body: string): string {
-    const id = newId("hst");
-    const last = this.get("SELECT MAX(created_at) AS at FROM task_history WHERE task_id = $taskId", { taskId })?.at;
-    this.run("INSERT INTO task_history (id, task_id, kind, body, created_at, updated_at) VALUES ($id, $taskId, $kind, $body, $ts, $ts)", {
-      id,
-      taskId,
-      kind,
-      body,
-      ts: laterThan(typeof last === "string" ? last : null),
-    });
-    return id;
+    return insertHistory(this.db, taskId, kind, body);
   }
 
   /** Record an event; null: even its generic wording is protected, so nothing is recorded. */
@@ -1251,11 +1291,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
             { id: p.id, codename, name: p.name, description: p.description, status: p.status, metadata: JSON.stringify(p.metadata), c: p.createdAt, u: p.updatedAt },
           );
         }
+        // Backups from before the six statuses hold old ones.
+        const former: [string, FormerStatus][] = [];
         for (const t of snap.tasks) {
+          const status = parseTaskStatus(t.status);
+          if (!status) throw new StorageError(`Task ${t.id} has an unknown status`, "invalid");
+          if (status.former) former.push([t.id, status.former]);
           this.run(
             `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, created_at, updated_at)
              VALUES ($id, $p, $title, $body, $status, $priority, $deadline, $c, $u)`,
-            { id: t.id, p: t.projectId, title: t.title, body: t.body, status: t.status, priority: t.priority, deadline: t.deadline, c: t.createdAt, u: t.updatedAt },
+            { id: t.id, p: t.projectId, title: t.title, body: t.body, status: status.status, priority: t.priority, deadline: t.deadline, c: t.createdAt, u: t.updatedAt },
           );
           this.writeAssignees(t.id, t.assignees);
         }
@@ -1270,6 +1315,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
             "INSERT INTO task_history (id, task_id, kind, body, created_at, updated_at, deleted_at) VALUES ($id, $t, $kind, $body, $c, $u, $d)",
             { id: h.id, t: h.taskId, kind: h.kind, body: h.body, c: h.createdAt, u: h.updatedAt, d: h.deletedAt },
           );
+        }
+        if (former.length) {
+          const denied = readableDenylist();
+          for (const [id, status] of former) noteFormerStatus(this.db, id, status, denied);
         }
         for (const n of snap.notes) {
           this.run(

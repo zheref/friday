@@ -149,7 +149,7 @@ describe("history API", () => {
     const c = await call("POST", "tasks/[id]/history", { ...at, body: { body: "hello" } });
     assert.deepEqual([c.status, c.data.kind], [201, "comment"]);
     await call("POST", "tasks/[id]/history", { ...at, body: { kind: "blocker", body: "stuck" } });
-    await call("PATCH", "tasks/[id]", { ...at, body: { status: "blocked" } });
+    await call("PATCH", "tasks/[id]", { ...at, body: { status: "reviewing" } });
     const list = async (query = "") => (await call("GET", "tasks/[id]/history", { ...at, query })).data as TaskHistoryEntry[];
     assert.deepEqual((await list()).map((h) => h.kind), ["event", "blocker", "comment"]);
     assert.deepEqual((await list("?kind=blocker,comment&limit=1")).map((h) => h.kind), ["blocker"]);

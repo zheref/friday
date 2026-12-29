@@ -10,9 +10,9 @@ import {
   type AssigneeKind,
   type Attachment,
   TASK_PRIORITIES,
-  TASK_STATUSES,
   type Task,
 } from "@/lib/storage/types";
+import { TASK_STATUS_INFO } from "@/lib/task-status.mjs";
 
 import type { TaskPatch } from "@/lib/board";
 import { deadlineDay } from "@/lib/dates";
@@ -194,9 +194,10 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
         />
 
         <div className="flex flex-wrap gap-1.5">
-          {TASK_STATUSES.map((s) => (
+          {TASK_STATUS_INFO.map(({ id: s, description }) => (
             <button
               key={s}
+              title={description}
               onClick={() => quickStatus(s)}
               aria-pressed={shownStatus === s}
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${

@@ -3,16 +3,8 @@
 // records always give byte-identical Markdown (explicit orderings with id tie-breaks, no clock).
 
 import { HISTORY_LABEL } from "./history";
-import type { Attachment, Decision, Note, Project, ProjectContext, Task, TaskHistoryEntry, TaskStatus, TaskTicket } from "./storage/types";
-
-const STATUS_LABEL: Record<TaskStatus, string> = {
-  in_progress: "In progress",
-  blocked: "Blocked",
-  todo: "To do",
-  done: "Done",
-  cancelled: "Cancelled",
-};
-const STATUS_ORDER: TaskStatus[] = ["in_progress", "blocked", "todo", "done", "cancelled"];
+import type { Attachment, Decision, Note, Project, ProjectContext, Task, TaskHistoryEntry, TaskTicket } from "./storage/types";
+import { isFinished, TASK_LIST_ORDER, TASK_STATUS_LABEL } from "./task-status.mjs";
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
 
@@ -40,7 +32,7 @@ const PRIORITY_RANK: Record<Task["priority"], number> = { urgent: 0, high: 1, me
 function sortTasks(tasks: Task[]) {
   return [...tasks].sort(
     (a, b) =>
-      STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) ||
+      TASK_LIST_ORDER.indexOf(a.status) - TASK_LIST_ORDER.indexOf(b.status) ||
       PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
       Number(a.deadline === null) - Number(b.deadline === null) ||
       (a.deadline ?? "").localeCompare(b.deadline ?? "") ||
@@ -120,7 +112,7 @@ function taskBlock(t: Task, level: number, attachments: Attachment[] = []) {
     "",
     `- **ID:** \`${t.id}\``,
     ...ticketLine(t),
-    `- **Status:** ${STATUS_LABEL[t.status]} · **Priority:** ${t.priority}`,
+    `- **Status:** ${TASK_STATUS_LABEL[t.status]} · **Priority:** ${t.priority}`,
     `- **Deadline:** ${day(t.deadline)}`,
     `- **Assignees:** ${assigneeText(t)}`,
     `- **Updated:** ${day(t.updatedAt)}`,
@@ -137,7 +129,7 @@ export function taskToMarkdown(task: Task, project: Project | null, attachments:
     `- **ID:** \`${task.id}\``,
     ...ticketLine(task),
     `- **Project:** ${project ? `${oneLine(project.name)} (\`${project.id}\`)` : `\`${task.projectId}\``}`,
-    `- **Status:** ${STATUS_LABEL[task.status]}`,
+    `- **Status:** ${TASK_STATUS_LABEL[task.status]}`,
     `- **Priority:** ${task.priority}`,
     `- **Deadline:** ${day(task.deadline)}`,
     `- **Assignees:** ${assigneeText(task)}`,
@@ -184,7 +176,7 @@ function metadataBlock(meta: Project["metadata"]) {
     .join("\n");
 }
 
-const isOpen = (t: Task) => t.status !== "done" && t.status !== "cancelled";
+const isOpen = (t: Task) => !isFinished(t.status);
 
 /** The project's Markdown without the export footer (shared by single and multi-project). */
 function projectBody(ctx: ProjectContext): string {
@@ -211,10 +203,10 @@ function projectBody(ctx: ProjectContext): string {
   if (!tasks.length) out.push("", "_No tasks._");
   const attByTask = new Map<string, Attachment[]>();
   for (const a of attachments) if (a.taskId) attByTask.set(a.taskId, [...(attByTask.get(a.taskId) ?? []), a]);
-  for (const status of STATUS_ORDER) {
+  for (const status of TASK_LIST_ORDER) {
     const group = tasks.filter((t) => t.status === status);
     if (!group.length) continue;
-    out.push("", `### ${STATUS_LABEL[status]} (${group.length})`);
+    out.push("", `### ${TASK_STATUS_LABEL[status]} (${group.length})`);
     for (const t of group) out.push("", taskBlock(t, 4, attByTask.get(t.id)));
   }
 

@@ -21,9 +21,10 @@ import { DEADLINE_BUCKET_LABEL, DEADLINE_BUCKETS, type DeadlineBucket, deadlineD
 import type { TaskPatch } from "@/lib/board";
 import { isFinished } from "@/lib/filters";
 import type { Project, Task } from "@/lib/storage/types";
+import { toggledStatus } from "@/lib/task-status.mjs";
 
 import { TicketChips } from "./Tickets";
-import { Assignees, Empty, isShortLabel, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
+import { Assignees, Empty, isShortLabel, PriorityBadge, StatusWord, TASK_STATUS_LABEL, useToday } from "./ui";
 
 interface ViewProps {
   tasks: Task[];
@@ -41,7 +42,7 @@ const BUCKET_TONE: Record<DeadlineBucket, string> = {
   none: "text-muted",
 };
 
-/** One task: done toggle · title · project · inline control slot. */
+/** One task: completed toggle · title · project · inline control slot. */
 function TaskLine({ task, projectName, onPatch, onOpen, children }: { task: Task; projectName?: string; onPatch: ViewProps["onPatch"]; onOpen: ViewProps["onOpen"]; children?: React.ReactNode }) {
   const finished = isFinished(task.status);
   return (
@@ -49,17 +50,16 @@ function TaskLine({ task, projectName, onPatch, onOpen, children }: { task: Task
       <input
         type="checkbox"
         className="size-3.5 shrink-0 cursor-pointer accent-cyan-400"
-        checked={task.status === "done"}
-        onChange={() => onPatch(task, { status: task.status === "done" ? "todo" : "done" })}
-        aria-label={task.status === "done" ? `Reopen “${task.title}”` : `Mark “${task.title}” done`}
+        checked={finished}
+        onChange={() => onPatch(task, { status: toggledStatus(task.status) })}
+        aria-label={finished ? `Reopen “${task.title}”` : `Mark “${task.title}” completed`}
         title={TASK_STATUS_LABEL[task.status]}
       />
       <button className="min-w-0 flex-1 text-left" onClick={() => onOpen(task)}>
         <span title={task.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] text-sm ${finished ? "text-muted line-through" : "text-ink"}`}>{task.title}</span>
         <span className="flex min-w-0 items-center gap-2 overflow-hidden text-[11px] text-muted">
           {projectName && <span className={`min-w-0 truncate ${isShortLabel(projectName) ? "shrink-0" : ""}`}>{projectName}</span>}
-          {task.status === "in_progress" && <span className="shrink-0 text-cyan/80">in progress</span>}
-          {task.status === "blocked" && <span className="shrink-0 text-danger">blocked</span>}
+          <StatusWord status={task.status} />
           <TicketChips tickets={task.tickets} max={1} />
         </span>
       </button>
@@ -233,8 +233,7 @@ function Reassign({ task, options, owner, onPatch }: { task: Task; options: Assi
 /** `allTasks` feeds the reassign picker, so a filtered view can still reassign to anyone. */
 /**
  * `tasks` must include finished ones (see filters.withFinished) so open/done counts are true.
- * `doneRows` says how finished rows show (assignments.bucketRows); `includeCancelled` when the
- * user filtered for cancelled tasks (they are the results then, so they must appear).
+ * `doneRows` says how finished rows show (assignments.bucketRows).
  */
 export function AssignmentsView({
   tasks,
@@ -244,15 +243,12 @@ export function AssignmentsView({
   onPatch,
   onOpen,
   doneRows = "folded",
-  includeCancelled = false,
-}: ViewProps & { allTasks: Task[]; doneRows?: DoneRows; includeCancelled?: boolean }) {
-  const groups = useMemo(() => groupByAssignee(tasks, { includeCancelled }), [tasks, includeCancelled]);
-  const doneWord = includeCancelled ? "finished" : "done";
+}: ViewProps & { allTasks: Task[]; doneRows?: DoneRows }) {
+  const groups = useMemo(() => groupByAssignee(tasks), [tasks]);
   const options = useMemo(() => assignOptions(allTasks), [allTasks]);
   const name = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const [showDone, setShowDone] = useState<Record<string, boolean>>({});
   const label = GROUP_LABEL(owner);
-  // Empty when nothing is RENDERED (e.g. only cancelled tasks, which this filter doesn't show).
   if (!hasAssignments(groups)) return <Empty>Nothing matches. Who’s doing what — you, your agents, your people — shows up here.</Empty>;
   return (
     <div className="space-y-7">
@@ -268,7 +264,7 @@ export function AssignmentsView({
               extra={
                 <span className="text-[11px] text-muted">
                   open · <span className="text-ok/80">
-                    {g.doneCount} {doneWord}
+                    {g.doneCount} completed
                   </span>
                 </span>
               }
@@ -283,7 +279,7 @@ export function AssignmentsView({
                       <div className="mb-1 flex min-w-0 items-baseline gap-2 overflow-hidden px-1 text-[12px]">
                         <span className={`min-w-0 truncate ${key === "agent" ? "text-cyan/90" : "text-ink"}`}>@{b.name}</span>
                         <span className="shrink-0 font-mono text-[10px] text-muted">
-                          {b.open.length} open · {b.done.length} {doneWord}
+                          {b.open.length} open · {b.done.length} completed
                         </span>
                       </div>
                     )}
@@ -296,11 +292,11 @@ export function AssignmentsView({
                         ))}
                       </ul>
                     ) : (
-                      <p className="px-1 text-[12px] text-muted">All done.</p>
+                      <p className="px-1 text-[12px] text-muted">All completed.</p>
                     )}
                     {canToggle && (
                       <button className="mt-1 px-1 text-[11px] text-muted hover:text-ink" onClick={() => setShowDone((s) => ({ ...s, [k]: !done }))}>
-                        {done ? `hide ${doneWord}` : `show ${b.done.length} ${doneWord}`}
+                        {done ? `hide $completed` : `show ${b.done.length} $completed`}
                       </button>
                     )}
                   </div>

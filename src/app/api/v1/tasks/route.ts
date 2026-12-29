@@ -1,5 +1,5 @@
 import {
-  assignees, csvParam, ENUMS, HttpError, handle, nullableDate, ok, oneOf, parseAssignee, queryProject, readJson, requiredProject, str,
+  assignees, ENUMS, HttpError, handle, nullableDate, ok, oneOf, parseAssignee, queryProject, queryTaskStatuses, readJson, requiredProject, str, taskStatus,
 } from "@/lib/api";
 import { matchesDue } from "@/lib/dates";
 import { parseTaskQueryExtras, QueryError } from "@/lib/query-params";
@@ -31,7 +31,7 @@ export const GET = handle(async (req) => {
   if (q && q.length > 200) throw new HttpError(400, '"q" exceeds 200 characters');
   const tasks = await getStorage().listTasks({
     projectId: await queryProject(url),
-    status: csvParam(url, "status", ENUMS.TASK_STATUSES),
+    status: queryTaskStatuses(url),
     priority: extras.priority,
     assignee,
     unassigned: extras.unassigned,
@@ -46,7 +46,7 @@ export const POST = handle(async (req) => {
     projectId: await requiredProject(b, "projectId"),
     title: str(b, "title", { required: true, max: 300 }),
     body: str(b, "body"),
-    status: oneOf(b, "status", ENUMS.TASK_STATUSES),
+    ...taskStatus(b),
     priority: oneOf(b, "priority", ENUMS.TASK_PRIORITIES),
     deadline: nullableDate(b, "deadline"),
     assignees: assignees(b),

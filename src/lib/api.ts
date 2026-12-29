@@ -22,6 +22,7 @@ import {
   getStorage,
 } from "./storage";
 import { forWorkspace, STALE_WRITE_MESSAGE } from "./storage/write-context";
+import { type FormerStatus, parseTaskStatus, type TaskStatus } from "./task-status.mjs";
 import { TICKET_PROVIDERS } from "./tickets";
 
 export { HttpError };
@@ -332,6 +333,25 @@ export function oneOf<T extends string>(b: Body, key: string, allowed: readonly 
     throw new HttpError(400, `"${key}" must be one of: ${allowed.join(", ")}`);
   }
   return v as T;
+}
+
+/** A task's status, by its id or an older name for it ("todo", "blocked"…): what to store. */
+export function taskStatus(b: Body): { status?: TaskStatus; formerStatus?: FormerStatus } {
+  const v = b.status;
+  if (v === undefined || v === null) return {};
+  const s = parseTaskStatus(v);
+  if (!s) throw new HttpError(400, `"status" must be one of: ${TASK_STATUSES.join(", ")}`);
+  return { status: s.status, formerStatus: s.former };
+}
+
+export function queryTaskStatuses(url: URL): TaskStatus[] | undefined {
+  const parts = (url.searchParams.get("status") ?? "").split(",").filter((s) => s.trim());
+  if (!parts.length) return undefined;
+  return parts.map((p) => {
+    const s = parseTaskStatus(p);
+    if (!s) throw new HttpError(400, `"status" must be among: ${TASK_STATUSES.join(", ")}`);
+    return s.status;
+  });
 }
 
 export function nullableDate(b: Body, key: string): string | null | undefined {

@@ -209,7 +209,7 @@ describe("M5 · the CLI against the real API", () => {
     assert.deepEqual(await ids(["--due", "overdue", "--today", "2026-02-01", "--tz", "UTC"]), [t1.id]);
     assert.deepEqual(await ids(["--due", "none"]), [t2.id]);
     assert.deepEqual(await ids(["--q", "docs", "--project", a.id]), [t2.id]);
-    assert.equal((await json(["tasks", "done", t2.id])).status, "done");
+    assert.equal((await json(["tasks", "done", t2.id])).status, "completed");
     assert.equal((await json(["tasks", "get", t1.id])).title, "Deploy");
     const bad = await cli(["tasks", "list", "--due", "someday"]);
     assert.equal(bad.code, 1);

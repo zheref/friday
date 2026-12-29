@@ -136,13 +136,16 @@ public/sw.js                service worker: offline app shell + static assets; /
 src/lib/focus-trap.ts       keyboard containment for every modal (Tab cycles, Escape never leaks)
 bin/friday.mjs              zero-dependency CLI
 skills/friday/SKILL.md      teaches local agents to use Friday
+skills/friday-corporate/    teaches agents on other machines to use it with curl; also served at /api/v1/skill
+src/lib/task-status.mjs     the six task statuses (labels, glyphs, colours, older names), defined once
 ```
 
 ## Views
 
-- **Projects**: tasks (List or Board), notes, decisions, links and files. On the Board, drag cards between Todo / In progress / Blocked / Done, or focus a card and use `⇧←/→` or `1–4`. Moves apply at once and roll back with a notice if the save fails.
+- **Projects**: tasks (List or Board), notes, decisions, links and files. On the Board, drag cards between Backlog / Pending / Ongoing / Reviewing / Testing / Completed, or focus a card and use `⇧←/→` or `1–6`. Moves apply at once and roll back with a notice if the save fails.
 - **Deadlines**: every project's open work, grouped as Overdue / Today / Upcoming (7 days) / Later / No deadline. Tick to finish, and edit dates inline.
-- **Assignments**: You / AI agents / People / Unassigned, with open vs done counts and an inline reassign picker.
+- **Assignments**: You / AI agents / People / Unassigned, with open vs completed counts and an inline reassign picker.
+- **Agent skill** (sidebar): read, copy or download the corporate `SKILL.md` for an agent on another machine.
 - **Search**: tasks, notes, decisions, links and projects, ranked together.
 
 Filters (text, status, priority, assignee type, deadline bucket) live in the URL (`?q=&status=&priority=&who=&due=&done=1`), so a filtered view can be bookmarked or shared. Task bodies, notes, decisions and project overviews use a Write / Split / Preview Markdown editor.
@@ -151,7 +154,7 @@ API additions: `GET /api/v1/search?q=…[&types=task,note,…][&projectId=][&lim
 
 ## Keyboard
 
-`⌘K` command palette · `p` new project · `n` new task · `[`/`]` switch project · `1–5` tabs · `g d`/`g a`/`g s` Deadlines / Assignments / Search · `/` filter · `f` filters · `b` board/list · `j`/`k` move · `↵` open · `x` toggle done · `c` copy full context · `⌘B`/`⌘I`/`⌘E` format · `⌘S` save · `Esc` close · `?` help
+`⌘K` command palette · `p` new project · `n` new task · `[`/`]` switch project · `1–5` tabs · `g d`/`g a`/`g s` Deadlines / Assignments / Search · `/` filter · `f` filters · `b` board/list · `j`/`k` move · `↵` open · `x` toggle completed · `c` copy full context · `⌘B`/`⌘I`/`⌘E` format · `⌘S` save · `Esc` close · `?` help
 
 ## Security and LAN serving
 

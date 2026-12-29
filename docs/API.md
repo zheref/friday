@@ -109,7 +109,7 @@ are ISO-8601 UTC. A `deadline` is `YYYY-MM-DD`, an ISO datetime, or `null`.
 | Field | Values |
 |---|---|
 | Project status | `active` `paused` `completed` `archived` |
-| Task status | `todo` `in_progress` `blocked` `done` `cancelled` |
+| Task status | `backlog` `pending` `ongoing` `reviewing` `testing` `completed` ([details](#task-statuses)) |
 | Priority | `low` `medium` `high` `urgent` |
 | Assignee kind | `self` `agent` `person`, written as `{ "kind": "agent", "name": "claude" }` or the string `"agent:claude"` |
 | Decision status | `proposed` `accepted` `superseded` `rejected` |
@@ -135,10 +135,18 @@ Unauthenticated liveness probe. Returns 200, or 503 when storage is down. It nev
 paths, counts or the token.
 
 ```json
-{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 5 }, "authRequired": false }
+{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 6 }, "authRequired": false }
 ```
 
 CLI: `friday health`
+
+### GET /api/v1/skill
+
+The corporate agent skill (`skills/friday-corporate/SKILL.md`) as `text/markdown`, read from the
+server's checkout on every request. `?download=1` sends it as an attachment named `SKILL.md`. It
+needs the token like every other route. In the app: **Agent skill** in the sidebar.
+
+CLI: `friday skill [--out SKILL.md]`
 
 ### GET /api/v1/auth/session
 
@@ -230,6 +238,32 @@ CLI: `friday projects export <id> [--out file] [--json]` (`--json --out` writes 
 
 `Task = { id, projectId, title, body, status, priority, deadline, assignees: { kind, name }[], tickets: TaskTicket[], createdAt, updatedAt }`
 
+<a id="task-statuses"></a>Every board has the same six statuses, in this order. Only `completed`
+counts as finished; the rest are open. A new task is `pending` unless you say otherwise.
+
+| Status | Label | Meaning |
+|---|---|---|
+| `backlog` | Backlog | Not committed to yet |
+| `pending` | Pending | Committed to, not started |
+| `ongoing` | Ongoing | In progress |
+| `reviewing` | Reviewing | In review by peers or self |
+| `testing` | Testing | In QA |
+| `completed` | Completed | Passed testing |
+
+**Older statuses** are still accepted wherever a status is (create, update, `?status=`, restore), in
+any case and with spaces, hyphens or underscores. Answers always use the six.
+
+| Sent | Stored | Also |
+|---|---|---|
+| `todo`, `to do` | `pending` | |
+| `in_progress`, `in progress` | `ongoing` | |
+| `done` | `completed` | |
+| `blocked` | `ongoing` | a `blocker` history entry, unless the task already has one |
+| `cancelled` | `backlog` | an `event` history entry saying it was cancelled |
+
+Databases from before the six statuses are migrated the same way when the server first opens them.
+Lists and exports show active work first: ongoing, reviewing, testing, pending, backlog, completed.
+
 ### GET /api/v1/tasks
 
 Every filter is optional, and filters combine with AND.
@@ -237,7 +271,7 @@ Every filter is optional, and filters combine with AND.
 | Param | Meaning |
 |---|---|
 | `projectId` | One project (id or codename) |
-| `status` | Comma-separated task statuses |
+| `status` | Comma-separated [task statuses](#task-statuses) |
 | `priority` | Comma-separated priorities |
 | `assignee` | `agent` (kind), `agent:claude` (kind:name), or `none` (unassigned) |
 | `due` | `overdue`, `today`, `week`, `none` (no deadline) or `all` |
@@ -269,7 +303,7 @@ Body: any of `projectId` (move the task), `title`, `body`, `status`, `priority`,
 `status`, `priority`, `deadline`, `assignees` or `projectId` are recorded as `event` entries in the
 task's history.
 
-CLI: `friday tasks update <id> …`, or `friday tasks done|start|block <id>`
+CLI: `friday tasks update <id> …`, or `friday tasks start|review|test|done|block <id>`
 
 ### DELETE /api/v1/tasks/{id}
 
@@ -553,7 +587,8 @@ CLI: `friday search <words…> [--types] [--project] [--limit]`
 The backup format is `{ format: "friday-backup", version: 1, exportedAt, app: { name, version,
 schemaVersion }, projects, tasks, notes, decisions, links, attachments, tickets, history }`.
 Backups made before codenames, tickets and history existed still restore: `tickets` and `history`
-may be absent, and a project without a `codename` gets one derived from its name.
+may be absent, a project without a `codename` gets one derived from its name, and
+[older task statuses](#task-statuses) are translated.
 
 **Attachments in backups.** A backup holds attachment *metadata* only. The file bytes stay in
 `$FRIDAY_DATA_DIR/attachments`. On restore, an attachment row comes back only when its file is

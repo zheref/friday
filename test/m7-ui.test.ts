@@ -19,7 +19,7 @@ import { type Task, TASK_PRIORITIES, TASK_STATUSES } from "../src/lib/storage/ty
 const LONG = "x".repeat(140);
 const ts = "2026-12-01T10:00:00.000Z";
 const task: Task = {
-  id: "tsk_long1", projectId: "prj_a1b2", title: LONG, body: "", status: "todo", priority: "urgent", deadline: "2026-12-02",
+  id: "tsk_long1", projectId: "prj_a1b2", title: LONG, body: "", status: "pending", priority: "urgent", deadline: "2026-12-02",
   assignees: [{ kind: "agent", name: `agent${LONG}` }, { kind: "person", name: "b" }, { kind: "person", name: "c" }],
   tickets: ["1", "2", "3"].map((n) => ({ id: `tkt_${n}`, taskId: "tsk_long1", provider: "github" as const, key: `owner/${"r".repeat(90)}#${n}`, url: `https://github.com/o/r/issues/${n}`, title: null, createdAt: ts })),
   createdAt: ts, updatedAt: ts,

@@ -6,6 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { TASK_STATUSES } from "../src/lib/task-status.mjs";
+
 const DEFAULT_URL = "http://127.0.0.1:3000";
 let BASE = DEFAULT_URL; // set in main() from --url / FRIDAY_URL, through parseServerUrl()
 let TOKEN = process.env.FRIDAY_ACCESS_TOKEN?.trim() || "";
@@ -30,14 +32,15 @@ export const HELP_SECTIONS = {
   projects delete <id>
   projects export <id> [--out file] [--json]   full project context as Markdown (--json: {markdown, context}; --out writes either)
   Everywhere a project <id> is accepted (--project, --projects, --from, --to too), its codename works as well.`,
-  tasks: `  tasks list [--project <id>] [--status todo,in_progress] [--priority high,urgent]
+  tasks: `  tasks list [--project <id>] [--status pending,ongoing] [--priority high,urgent]
              [--assignee agent | agent:claude | none] [--unassigned] [--due overdue|today|week|none]
              [--today YYYY-MM-DD] [--tz Area/City] [--q text]
   tasks get <id>
   tasks create --project <id> --title <s> [--body <md> | --body-file f.md] [--status] [--priority]
                [--deadline YYYY-MM-DD] [--assignee kind:name ...]
   tasks update <id> [same flags as create; --assignee replaces the list; --deadline none clears]
-  tasks done <id>  |  tasks start <id>  |  tasks block <id>
+  tasks start|review|test|done <id>            status → ongoing | reviewing | testing | completed
+  tasks block <id>                             ongoing, with a blocker in its history (unless it has one)
   tasks delete <id>
   tasks export <id> [--out file] [--json]      one task as Markdown (--json: {markdown, …}; --out writes either)
   tasks ticket list|add|remove …               Jira / GitHub ticket links (same as \`friday tickets …\`, below)
@@ -76,6 +79,7 @@ export const HELP_SECTIONS = {
   attachments delete <id>`,
   bundle: `  bundle [--projects <id,id,...>] [--out file] [--json]
                                                several projects (all when --projects is omitted) as ONE Markdown doc`,
+  skill: `  skill [--out SKILL.md]                       the corporate agent skill (curl only), as Markdown`,
   search: `  search <words...> [--types task,note,decision,project,link] [--project <id>] [--limit 50]
                                                one ranked list across the workspace (the command palette's ranking)`,
 };
@@ -97,7 +101,8 @@ Global: --url <url>      Friday server (default FRIDAY_URL, else http://127.0.0.
         --pretty / --compact   JSON layout (pretty by default)
         --json-body '<json>'   send a raw JSON body for create/update
 Exit:   0 ok · 1 API error (message on stderr) · 2 usage · 3 unreachable · 4 authentication required/failed
-Statuses — project: active|paused|completed|archived · task: todo|in_progress|blocked|done|cancelled
+Statuses — project: active|paused|completed|archived · task: ${TASK_STATUSES.join("|")}
+          (older task statuses still work: todo → pending · in_progress, blocked → ongoing · done → completed · cancelled → backlog)
 Priority: low|medium|high|urgent · Assignee kinds: self|agent|person · Docs: docs/API.md, skills/friday/SKILL.md, skills/friday-corporate/SKILL.md`;
 }
 
@@ -120,7 +125,7 @@ const COMMAND_SWITCHES = {
 const ONE_ARG = new Set([
   "backup import",
   "projects get", "projects update", "projects delete", "projects export",
-  "tasks get", "tasks update", "tasks done", "tasks start", "tasks block", "tasks delete", "tasks export",
+  "tasks get", "tasks update", "tasks start", "tasks review", "tasks test", "tasks done", "tasks block", "tasks delete", "tasks export",
   "notes get", "notes update", "notes delete",
   "decisions get", "decisions update", "decisions delete",
   "links get", "links delete",
@@ -340,6 +345,7 @@ export const ROUTE_COVERAGE = {
   "GET /backup": "backup export",
   "POST /backup": "backup import",
   "GET /backup/limits": "backup limits",
+  "GET /skill": "skill",
   "GET /projects": "projects list",
   "POST /projects": "projects create",
   "GET /projects/:id": "projects get",
@@ -479,6 +485,12 @@ const commands = {
     await writeOrPrint(await res.text(), flags.out);
   },
 
+  skill: async ({ flags }) => {
+    const markdown = await (await request("GET", "/skill", { raw: true })).text();
+    if (JSON_OUT) await printOrWrite({ markdown }, flags.out);
+    else await writeOrPrint(markdown, flags.out);
+  },
+
   search: async ({ pos, flags }) => {
     const q = pos.join(" ").trim();
     if (!q) die("missing <words...> to search for");
@@ -557,8 +569,11 @@ const commands = {
           assignees: assignees(flags),
         }),
       })),
-    done: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "done" } })),
-    start: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "in_progress" } })),
+    done: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "completed" } })),
+    review: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "reviewing" } })),
+    test: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "testing" } })),
+    start: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "ongoing" } })),
+    // "blocked" is an older status: the server makes it ongoing and records the blocker.
     block: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "blocked" } })),
     delete: async ({ pos }) => print(await request("DELETE", `/tasks/${idArg(pos[0], "tsk")}`)),
     export: async ({ pos, flags }) => exportMarkdown(`/tasks/${idArg(pos[0], "tsk")}/export`, flags),

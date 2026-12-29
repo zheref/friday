@@ -108,7 +108,7 @@ describe("pass 11 · 2: an overview Retry after a lost response always sends", (
 // ---- 3. the task panel after a lost response -------------------------------------------------------
 
 describe("pass 11 · 3: the task panel never says Saved over a save whose outcome is unknown", () => {
-  const task = { id: "tsk_aaaa1111", projectId: "prj_aaaa1111", title: "T", body: "A", status: "todo", priority: "medium", assignees: [], deadline: null, createdAt: TS, updatedAt: TS } as unknown as Task;
+  const task = { id: "tsk_aaaa1111", projectId: "prj_aaaa1111", title: "T", body: "A", status: "pending", priority: "medium", assignees: [], deadline: null, createdAt: TS, updatedAt: TS } as unknown as Task;
 
   test("save B over A, revert to A, B's answer lost: the reverted body is still a change to send", () => {
     const d = editDraft(editDraft(openDraft(task), { body: "B" }), { body: "A" });
@@ -131,7 +131,7 @@ describe("pass 11 · 4: the fold cache doesn't thrash when title matches change 
   test('501 × 16K bodies, titles "Acme", "T1".."T500": "a", "ab", "a", "ad" miss ~1 after the first', () => {
     const tasks = Array.from(
       { length: 501 },
-      (_, k) => ({ id: `tsk_${String(k).padStart(8, "0")}`, projectId: "prj_aaaa1111", title: k ? `T${k}` : "Acme", body: `${k}·shift `.padEnd(16_000, "数据 "), status: "todo", priority: "medium", assignees: [], deadline: null, createdAt: TS, updatedAt: TS }) as unknown as Task,
+      (_, k) => ({ id: `tsk_${String(k).padStart(8, "0")}`, projectId: "prj_aaaa1111", title: k ? `T${k}` : "Acme", body: `${k}·shift `.padEnd(16_000, "数据 "), status: "pending", priority: "medium", assignees: [], deadline: null, createdAt: TS, updatedAt: TS }) as unknown as Task,
     );
     const misses = ["a", "ab", "a", "ad", "a", "abc"].map((q) => {
       const before = foldStats.misses;

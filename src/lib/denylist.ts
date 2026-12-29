@@ -15,7 +15,8 @@ import { expandHome } from "./access-config.mjs";
 import { BACKUP_FORMAT } from "./backup";
 import { HISTORY_KINDS } from "./history";
 import { HttpError } from "./http-error";
-import { ASSIGNEE_KINDS, DECISION_STATUSES, LINK_KINDS, PROJECT_STATUSES, TASK_PRIORITIES, TASK_STATUSES } from "./storage/types";
+import { ASSIGNEE_KINDS, DECISION_STATUSES, LINK_KINDS, PROJECT_STATUSES, TASK_PRIORITIES } from "./storage/types";
+import { parseTaskStatus } from "./task-status.mjs";
 import { TICKET_PROVIDERS } from "./tickets";
 
 export const DENYLIST_MESSAGE = "Request blocked by privacy denylist: use project codenames instead of protected names.";
@@ -105,11 +106,12 @@ const MACHINE_FIELD = /^(?:id|projectId|taskId|fromProjectId|toProjectId|sha256)
  * in the field that takes them and only when equal to one, so no other text passes this way.
  */
 const SCHEMA_WORDS = new Map<string, ReadonlySet<string>>([
-  ["status", new Set([...PROJECT_STATUSES, ...TASK_STATUSES, ...DECISION_STATUSES])],
+  ["status", new Set([...PROJECT_STATUSES, ...DECISION_STATUSES])],
   ["priority", new Set(TASK_PRIORITIES)],
   ["kind", new Set([...ASSIGNEE_KINDS, ...LINK_KINDS, ...HISTORY_KINDS])],
   ["provider", new Set(TICKET_PROVIDERS)],
 ]);
+const isSchemaWord = (k: string, x: string) => !!SCHEMA_WORDS.get(k)?.has(x) || (k === "status" && parseTaskStatus(x) !== null);
 /** The backup's envelope, which no record has: `format`, and `app` as this app writes it. */
 const isEnvelope = (k: string, x: unknown) =>
   (k === "format" && x === BACKUP_FORMAT) || (k === "app" && !!x && typeof x === "object" && (x as { name?: unknown }).name === "friday" && Object.keys(x).every((f) => /^(?:name|version|schemaVersion)$/.test(f)) && /^[\d.]{1,20}$/.test(String((x as { version?: unknown }).version)));
@@ -127,7 +129,7 @@ function matches(value: unknown, hit: (text: string) => boolean): boolean {
     } else if (v && typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
         if (keys && hit(k)) return true;
-        if (!keys && typeof x === "string" && ((MACHINE_FIELD.test(k) && MACHINE_VALUE.test(x)) || SCHEMA_WORDS.get(k)?.has(x))) continue;
+        if (!keys && typeof x === "string" && ((MACHINE_FIELD.test(k) && MACHINE_VALUE.test(x)) || isSchemaWord(k, x))) continue;
         if (v === value && isEnvelope(k, x)) continue;
         stack.push({ v: x, keys: keys || k === "metadata" });
       }

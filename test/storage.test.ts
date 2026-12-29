@@ -18,7 +18,7 @@ describe("migrations & pragmas", () => {
     const h = await t.store.health();
     assert.equal(h.ok, true);
     assert.equal(h.backend, "sqlite");
-    assert.equal(h.schemaVersion, 5);
+    assert.equal(h.schemaVersion, 6);
     assert.deepEqual(h.counts, { projects: 0, tasks: 0, notes: 0, decisions: 0, project_links: 0, attachments: 0 });
 
     const raw = new DatabaseSync(t.dbPath);
@@ -37,7 +37,7 @@ describe("migrations & pragmas", () => {
   test("re-opening is idempotent and keeps data", async () => {
     const p = await t.store.createProject({ name: "Persisted" });
     const again = t.reopen();
-    assert.equal((await again.health()).schemaVersion, 5);
+    assert.equal((await again.health()).schemaVersion, 6);
     assert.equal((await again.getProject(p.id))?.name, "Persisted");
   });
 
@@ -103,23 +103,23 @@ describe("tasks & assignees", () => {
         { kind: "person", name: "Ana" },
       ],
     });
-    assert.equal(task.status, "todo");
+    assert.equal(task.status, "pending");
     assert.deepEqual(task.assignees, [
       { kind: "self", name: "me" },
       { kind: "agent", name: "claude" },
       { kind: "person", name: "Ana" },
     ]);
 
-    await t.store.createTask({ projectId: p.id, title: "Other", status: "done", assignees: [{ kind: "agent", name: "codex" }] });
+    await t.store.createTask({ projectId: p.id, title: "Other", status: "completed", assignees: [{ kind: "agent", name: "codex" }] });
 
     assert.equal((await t.store.listTasks({ assignee: { kind: "agent", name: "CLAUDE" } })).length, 1, "name match is case-insensitive");
     assert.equal((await t.store.listTasks({ assignee: { kind: "agent" } })).length, 2);
-    assert.equal((await t.store.listTasks({ status: ["done"] })).length, 1);
+    assert.equal((await t.store.listTasks({ status: ["completed"] })).length, 1);
     assert.equal((await t.store.listTasks({ q: "Do i" })).length, 1);
     assert.equal((await t.store.listTasks({ projectId: p.id })).length, 2);
 
-    const u = await t.store.updateTask(task.id, { status: "in_progress", assignees: [{ kind: "agent", name: "codex" }], deadline: null });
-    assert.equal(u?.status, "in_progress");
+    const u = await t.store.updateTask(task.id, { status: "ongoing", assignees: [{ kind: "agent", name: "codex" }], deadline: null });
+    assert.equal(u?.status, "ongoing");
     assert.equal(u?.deadline, null);
     assert.deepEqual(u?.assignees, [{ kind: "agent", name: "codex" }]);
     const kept = await t.store.updateTask(task.id, { title: "Renamed" });

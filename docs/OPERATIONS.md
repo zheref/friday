@@ -155,6 +155,9 @@ refuses a data dir inside the source checkout.
   transaction and raises the workspace epoch, so open tabs reload instead of writing into the
   restored data. **A replace permanently deletes every attachment file the backup doesn't keep.**
   Copy `~/.friday-data/attachments/` first if those files matter.
+- **Before updating to the six task statuses (schema 6):** make a full copy as above. The first start
+  migrates the database, and older versions of Friday can't write to it, or restore backups made
+  after it. Reload any open tab afterwards.
 - **Moving machines:** stop the server and copy the whole data dir, which is simplest. To move
   with a JSON backup instead, the order matters:
   1. Stop the destination server (`lanctl down friday`).

@@ -34,7 +34,7 @@ const task = (over: Partial<Task> = {}): Task => ({
   projectId: "prj_aaaa1111",
   title: `Task ${n}`,
   body: "",
-  status: "todo",
+  status: "pending",
   priority: "medium",
   deadline: null,
   assignees: [],
@@ -133,26 +133,26 @@ describe("pass 2 · 1: a failed task save keeps the user's draft", () => {
 describe("pass 2 · 2: a failed index refresh can't confirm an optimistic change", () => {
   test("todo → optimistic blocked → /tasks refresh fails → PATCH fails: back to todo", () => {
     const store = new TaskStore();
-    const t = task({ status: "todo" });
+    const t = task({ status: "pending" });
     let ix: IndexState = settlePart(startRound(EMPTY_INDEX_STATE, 1), 1, "tasks", { ok: true, value: [t] });
     store.ingest(ix.data.tasks as Task[]);
 
-    const seq = store.begin(t, { status: "blocked" });
+    const seq = store.begin(t, { status: "reviewing" });
     ix = startRound(ix, 2);
     ix = settlePart(ix, 2, "tasks", { ok: false }); // keeps the previous (server) array
     // The retained list holds the raw SERVER copies, never the optimistic ones…
-    assert.equal((ix.data.tasks as Task[])[0].status, "todo");
+    assert.equal((ix.data.tasks as Task[])[0].status, "pending");
     // …and nothing from a failed part is fed back to the store as server data.
     store.fail(t.id, seq);
-    assert.equal(store.view((ix.data.tasks as Task[])[0]).status, "todo");
+    assert.equal(store.view((ix.data.tasks as Task[])[0]).status, "pending");
   });
 
   test("re-ingesting a copy of the same version never replaces the confirmed one", () => {
     const store = new TaskStore();
-    const t = task({ status: "todo" });
+    const t = task({ status: "pending" });
     store.ingest([t]);
-    assert.equal(store.ingest([{ ...t, status: "blocked" }]), false, "same updatedAt: not newer");
-    assert.equal(store.confirmedCopy(t).status, "todo");
+    assert.equal(store.ingest([{ ...t, status: "reviewing" }]), false, "same updatedAt: not newer");
+    assert.equal(store.confirmedCopy(t).status, "pending");
   });
 });
 
@@ -161,23 +161,23 @@ describe("pass 2 · 2: a failed index refresh can't confirm an optimistic change
 describe("pass 2 · 3: a late GET can't overwrite a confirmed save", () => {
   test("GET captures todo → PATCH to done succeeds → that GET lands: still done", () => {
     const store = new TaskStore();
-    const t = task({ status: "todo" });
+    const t = task({ status: "pending" });
     store.ingest([t]);
     const snapshot = [{ ...t }]; // the index round started before the PATCH
-    const seq = store.begin(t, { status: "done" });
-    store.succeed(t.id, seq, { ...t, status: "done", updatedAt: V2 });
+    const seq = store.begin(t, { status: "completed" });
+    store.succeed(t.id, seq, { ...t, status: "completed", updatedAt: V2 });
     assert.ok(!store.isPending(t.id), "the pending ledger is gone…");
     store.ingest(snapshot); // the delayed /tasks (or project context) answer
-    assert.equal(store.view(snapshot[0]).status, "done", "…but the confirmed version still wins");
+    assert.equal(store.view(snapshot[0]).status, "completed", "…but the confirmed version still wins");
   });
 
   test("a newer server copy (an agent's later edit) still replaces it", () => {
     const store = new TaskStore();
-    const t = task({ status: "todo" });
+    const t = task({ status: "pending" });
     store.ingest([t]);
-    store.succeed(t.id, store.begin(t, { status: "done" }), { ...t, status: "done", updatedAt: V2 });
-    store.ingest([{ ...t, status: "blocked", updatedAt: V3 }]);
-    assert.equal(store.view(t).status, "blocked");
+    store.succeed(t.id, store.begin(t, { status: "completed" }), { ...t, status: "completed", updatedAt: V2 });
+    store.ingest([{ ...t, status: "reviewing", updatedAt: V3 }]);
+    assert.equal(store.view(t).status, "reviewing");
   });
 
   test("storage versions always increase, even within one millisecond or a clock step back", () => {

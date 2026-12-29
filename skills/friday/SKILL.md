@@ -45,17 +45,19 @@ pasted into a model context.
 ```bash
 friday tasks create --project <id> --title "…" --body-file plan.md \
   --priority high --deadline 2027-01-15 --assignee agent:claude --assignee self
-friday tasks start <taskId>        # status → in_progress
-friday tasks block <taskId>        # status → blocked (then say why: tasks comment --kind blocker)
-friday tasks done  <taskId>        # status → done
+friday tasks start  <taskId>       # status → ongoing
+friday tasks review <taskId>       # status → reviewing
+friday tasks test   <taskId>       # status → testing
+friday tasks done   <taskId>       # status → completed
+friday tasks comment <taskId> "Waiting for …" --kind blocker   # stuck: say why (there is no blocked status)
 friday tasks update <taskId> --body-file updated.md   # --body - reads stdin
 friday tasks update <taskId> --assignee agent:claude  # replaces the assignee list
 friday tasks update <taskId> --deadline none          # clears the deadline
 friday tasks list --priority high,urgent --due overdue --tz America/Bogota
-friday tasks list --unassigned --status todo          # up for grabs
+friday tasks list --unassigned --status pending       # up for grabs
 ```
 
-- Status: `todo | in_progress | blocked | done | cancelled`
+- Status, in board order: `backlog` (not committed to) | `pending` (committed, not started) | `ongoing` | `reviewing` | `testing` | `completed`. Older names (`todo`, `in_progress`, `done`, `blocked`, `cancelled`) are translated; answers use the six.
 - Priority: `low | medium | high | urgent`
 - Filters: `--project`, `--status`, `--priority`, `--assignee kind[:name]` or `--unassigned`, `--due overdue|today|week|none` (with `--today YYYY-MM-DD` / `--tz Area/City`), `--q`.
 - Assignee: `kind:name`, kind ∈ `self` (the user) | `agent` (an AI agent) | `person` (another human). `self` alone means the user.
@@ -109,9 +111,9 @@ browser tabs reload instead of writing into the restored data.
 ## Etiquette for agents
 
 1. **Read before write.** Export the project or task first; don't duplicate existing tasks.
-2. **Claim work explicitly.** Add yourself (`agent:<name>`) and set `in_progress` when you start; `done` only when acceptance criteria are met.
+2. **Claim work explicitly.** Add yourself (`agent:<name>`) and set `ongoing` when you start, then `reviewing` and `testing` as it moves on; `completed` only when acceptance criteria are met and it passed testing.
 3. **Log the why.** Non-obvious choices go in `decisions`; findings and scratch go in `notes`.
-4. **Don't delete** projects, tasks, notes or files unless the user asked. Prefer `cancelled` for tasks.
+4. **Don't delete** projects, tasks, notes or files unless the user asked. Move a dropped task to `backlog` and comment why.
 5. **Use codenames.** Never write employer, client or customer names. A 422 "privacy denylist" answer means a protected name was in the text: rewrite it with the codename.
 6. **Never put secrets** (tokens, passwords) in task bodies, notes or attachments.
 
