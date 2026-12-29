@@ -8,13 +8,14 @@ export const dynamic = "force-dynamic";
 
 /**
  * What the restore UI checks before uploading: the size this server accepts, and the format.
- * ?counts adds the workspace's tickets and history entries, which no list endpoint gives in one call.
+ * ?counts adds how many tickets, history entries, sessions, pull requests and recurring records the
+ * workspace holds, which no list endpoint gives in one call.
  */
 export const GET = handle(async (req) =>
   ok({
     maxBytes: maxBackupBytes(),
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
-    ...(new URL(req.url).searchParams.has("counts") ? { counts: await getStorage().countTicketsAndHistory() } : {}),
+    ...(new URL(req.url).searchParams.has("counts") ? { counts: await getStorage().countDetails() } : {}),
   }),
 );

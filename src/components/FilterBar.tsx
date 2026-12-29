@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { DUE_FILTER_LABEL, DUE_FILTERS } from "@/lib/dates";
 import { activeFilterCount, DEFAULT_FILTERS, type TaskFilters, toggleIn, WHO_FILTER_LABEL, WHO_FILTERS } from "@/lib/filters";
 import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/storage/types";
+import { distinctValues, EFFORTS } from "@/lib/task-fields";
 
 import { TASK_STATUS_LABEL } from "./ui";
 
@@ -18,6 +19,9 @@ interface Props {
   deadlines?: boolean;
   /** Show the assignee chips (the Assignments view groups by assignee instead). */
   assignees?: boolean;
+  /** The categories and agents in use, to pick from. */
+  categories?: string[];
+  agents?: string[];
   /** Filter count summary, e.g. "12 of 40". */
   summary?: string;
   searchRef?: React.RefObject<HTMLInputElement | null>;
@@ -51,11 +55,28 @@ function Group({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+/** One value out of those in use; the current one stays listed even when nothing has it any more. */
+function Pick({ label, any, value, options, onChange }: { label: string; any: string; value: string; options: string[]; onChange: (v: string) => void }) {
+  const shown = distinctValues([...options, value]);
+  if (!shown.length) return null;
+  const current = shown.find((o) => o.toLowerCase() === value.toLowerCase()) ?? "";
+  return (
+    <Group label={label}>
+      <select className="field w-auto min-w-0 max-w-64 truncate py-0.5 text-[11px]" aria-label={`Filter by ${label.toLowerCase()}`} value={current} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{any}</option>
+        {shown.map((o) => (
+          <option key={o}>{o}</option>
+        ))}
+      </select>
+    </Group>
+  );
+}
+
 /**
  * Search box + collapsible filter chips. Typing is local and debounced (instant feel, no URL
  * churn on every keystroke); chip clicks apply at once. The caller keeps the URL in sync.
  */
-export function FilterBar({ filters, onChange, owner, statuses = true, deadlines = true, assignees = true, summary, searchRef, open, onOpenChange }: Props) {
+export function FilterBar({ filters, onChange, owner, statuses = true, deadlines = true, assignees = true, categories = [], agents = [], summary, searchRef, open, onOpenChange }: Props) {
   const [q, setQ] = useState(filters.q);
   const latest = useRef(filters);
   latest.current = filters;
@@ -143,6 +164,15 @@ export function FilterBar({ filters, onChange, owner, statuses = true, deadlines
               </Chip>
             ))}
           </Group>
+          <Group label="Effort">
+            {EFFORTS.map((e) => (
+              <Chip key={e} on={filters.effort.includes(e)} onClick={() => set({ effort: toggleIn(filters.effort, e) })}>
+                {e}
+              </Chip>
+            ))}
+          </Group>
+          <Pick label="Category" any="Any category" value={filters.category} options={categories} onChange={(category) => set({ category })} />
+          <Pick label="Agent" any="Any agent" value={filters.agent} options={agents} onChange={(agent) => set({ agent })} />
           {assignees && (
             <Group label="Who">
               {WHO_FILTERS.map((w) => (

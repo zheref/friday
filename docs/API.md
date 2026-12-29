@@ -64,7 +64,7 @@ here (employers, clients, people) can be listed in a file on the server:
 `~/.config/friday/denylist.txt`, or the path in `FRIDAY_DENYLIST_FILE`. One term per line; blank
 lines and lines starting with `#` are ignored. Every write is then checked: all text in JSON bodies
 (including restored backups), attachment filenames, and what Friday derives from them (a codename
-made from a name, or the `me` that `self` stands for), but not file contents. Case is ignored in any
+made from a name, or the `me` that `self` stands for), but not file contents or [link fields](#link-fields). Case is ignored in any
 script (`Straße` also matches `STRASSE`), and so are invisible characters. A match is refused with 422
 and nothing is stored:
 
@@ -81,6 +81,13 @@ Friday records meanwhile say `[protected name]` instead. `GET /backup` answers 4
 gone, with `issues` naming each record and field (never the text). Deleting a history entry that holds
 such a name erases its text for good; this also works on events and on entries already deleted. While
 the list can't be read, deleting a history entry answers 503, since the server can't tell which it is.
+<a id="link-fields"></a>**Link fields are exempt.** Trackers, code hosts and AI consoles sit behind SSO and VPN, so their
+addresses may be stored as they are: a ticket's `input`, `url` and `key`, a pull request's `url` and
+`key`, and a session's `url`, on write, in backups and on restore. The exemption covers only values
+that are links: an http(s) URL, or a key without spaces. Prose put in a link field is still checked, and
+so is all free text, including ticket and pull request titles and session labels. Friday never opens or
+unfurls these URLs. Any other scheme (`javascript:`, `data:`, `file:`…) gets 400.
+
 Ids, checksums and the API's own words (a `status`, `priority`, `kind` or `provider`) are never matched.
 
 **Limits.**
@@ -92,6 +99,10 @@ Ids, checksums and the API's own words (a `status`, `priority`, `kind` or `provi
 | `name` / `title` | 200 / 300 chars | — |
 | Link `note` | 2,000 chars | — |
 | Ticket `title` / `url` | 300 / 2,000 chars | — |
+| `category` / `agent` | 64 / 100 chars | — |
+| Session `url` / `label` | 2,000 / 200 chars | — |
+| Pull request `url` / `key` / `title` | 2,000 / 200 / 300 chars | — |
+| Recurring `notes` / occurrence `note` | 20,000 / 2,000 chars | — |
 | History `body` / `limit` | 20,000 chars / 1–500 (default: all) | — |
 | `metadata` | 64 KiB serialized, 32 levels deep | — |
 | `assignees` | 20 entries, names ≤ 120 chars | — |
@@ -101,7 +112,8 @@ Ids, checksums and the API's own words (a `status`, `priority`, `kind` or `provi
 | Backup export / restore | 100 MB | `FRIDAY_MAX_BACKUP_MB` |
 | Text preview | 256 KiB | — |
 
-**Ids.** The prefix gives the type: `prj_`, `tsk_`, `note_`, `dec_`, `lnk_`, `att_`, `tkt_`, `hst_`. Timestamps
+**Ids.** The prefix gives the type: `prj_`, `tsk_`, `note_`, `dec_`, `lnk_`, `att_`, `tkt_`, `hst_`,
+`ses_`, `pr_`, `rec_`, `occ_`. Timestamps
 are ISO-8601 UTC. A `deadline` is `YYYY-MM-DD`, an ISO datetime, or `null`.
 
 **Enums.**
@@ -115,6 +127,10 @@ are ISO-8601 UTC. A `deadline` is `YYYY-MM-DD`, an ISO datetime, or `null`.
 | Decision status | `proposed` `accepted` `superseded` `rejected` |
 | Link kind | `relates_to` `depends_on` `blocks` `duplicates` `parent_of` |
 | Ticket provider | `jira` `github` |
+| Effort | `XS` `S` `M` `L` `XL` |
+| Pull request provider | `github` `gitlab` `bitbucket` `azure_devops` `other` |
+| Recurring cadence | `daily` `weekly` `monthly` |
+| Occurrence status | `done` `skipped` |
 | History kind | `comment` `update` `blocker` `scope` `decision` `note`; `event` is written by Friday only |
 
 **CLI exit codes.**
@@ -135,18 +151,22 @@ Unauthenticated liveness probe. Returns 200, or 503 when storage is down. It nev
 paths, counts or the token.
 
 ```json
-{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 6 }, "authRequired": false }
+{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 7 }, "authRequired": false }
 ```
 
 CLI: `friday health`
 
 ### GET /api/v1/skill
 
-The corporate agent skill (`skills/friday-corporate/SKILL.md`) as `text/markdown`, read from the
-server's checkout on every request. `?download=1` sends it as an attachment named `SKILL.md`. It
-needs the token like every other route. In the app: **Agent skill** in the sidebar.
+An agent skill as `text/markdown`, read from the server's checkout on every request. It needs the
+token like every other route. In the app: **Agent skill** in the sidebar, with setup steps for each.
 
-CLI: `friday skill [--out SKILL.md]`
+| Param | Meaning |
+|---|---|
+| `variant` | `corporate` (default): `skills/friday-corporate/SKILL.md`. `alfred`: `skills/friday-alfred/SKILL.md`, for the AI on the home network. Anything else gets 400 |
+| `download=1` | Sends it as an attachment named `SKILL.md` |
+
+CLI: `friday skill [--variant corporate|alfred] [--out SKILL.md]`
 
 ### GET /api/v1/auth/session
 
@@ -207,7 +227,7 @@ CLI: `friday projects create --name <s> [--codename] [--description] [--status] 
 ### GET /api/v1/projects/{id}
 
 `{id}` is the project's id or codename. Returns `{ data: Project }`. With `?include=context` it returns the full project context instead:
-`{ project, tasks, notes, decisions, links, attachments }`.
+`{ project, tasks, notes, decisions, links, attachments, recurring }`.
 
 CLI: `friday projects get <id> [--context]`
 
@@ -220,7 +240,7 @@ CLI: `friday projects update <id> [--name] [--codename] [--description] [--statu
 
 ### DELETE /api/v1/projects/{id}
 
-Deletes the project and everything in it: tasks, notes, decisions, links, and attachments with
+Deletes the project and everything in it: tasks, notes, decisions, links, recurring items, and attachments with
 their files. Returns `{ data: { id, deleted: true } }`.
 
 CLI: `friday projects delete <id>`
@@ -236,7 +256,11 @@ CLI: `friday projects export <id> [--out file] [--json]` (`--json --out` writes 
 
 ## Tasks
 
-`Task = { id, projectId, title, body, status, priority, deadline, assignees: { kind, name }[], tickets: TaskTicket[], createdAt, updatedAt }`
+`Task = { id, projectId, title, body, status, priority, deadline, assignees: { kind, name }[], category, effort, estimateMinutes, agent, tickets: TaskTicket[], sessions: TaskSession[], prs: TaskPr[], createdAt, updatedAt }`
+
+`category`, `effort`, `estimateMinutes` and `agent` (which AI works on it) are `null` when not set. In a
+body, `estimateMinutes` is a whole number of minutes; `estimate` takes a duration instead, like `90m`,
+`2h 30m` or `1d 2h` (a day is 8 hours). Send one or the other. `null` or `""` clears any of the four.
 
 <a id="task-statuses"></a>Every board has the same six statuses, in this order. Only `completed`
 counts as finished; the rest are open. A new task is `pending` unless you say otherwise.
@@ -277,18 +301,28 @@ Every filter is optional, and filters combine with AND.
 | `due` | `overdue`, `today`, `week`, `none` (no deadline) or `all` |
 | `today` | `YYYY-MM-DD`: the day `due` is relative to (default: today in `tz`, else the server's zone) |
 | `tz` | IANA zone the datetime deadlines and the default `today` are read in |
+| `category` | Tasks in this category (case ignored) |
+| `effort` | Comma-separated efforts |
+| `agent` | Tasks with this agent (case ignored) |
 | `q` | Text match on title/body (≤ 200 chars) |
 
 Returns `{ data: Task[] }`.
 
-CLI: `friday tasks list [--project] [--status] [--priority] [--assignee | --unassigned] [--due] [--today] [--tz] [--q]`
+CLI: `friday tasks list [--project] [--status] [--priority] [--assignee | --unassigned] [--due] [--today] [--tz] [--q] [--category] [--effort] [--agent]`
 
 ### POST /api/v1/tasks
 
-Body `{ projectId, title (≤300), body?, status?, priority?, deadline?, assignees? }`. Returns
-201 `{ data: Task }`.
+Body `{ projectId, title (≤300), body?, status?, priority?, deadline?, assignees?, category?, effort?, estimateMinutes? | estimate?, agent? }`.
+Returns 201 `{ data: Task }`.
 
-CLI: `friday tasks create --project <id> --title <s> [--body | --body-file] [--status] [--priority] [--deadline] [--assignee kind:name]`
+CLI: `friday tasks create --project <id> --title <s> [--body | --body-file] [--status] [--priority] [--deadline] [--assignee kind:name] [--category] [--effort] [--estimate "2h 30m"] [--agent]`
+
+### POST /api/v1/projects/{id}/tasks
+
+The same as `POST /tasks`, with the project (id or codename) in the path; the body has no `projectId`.
+An unknown project gets 404.
+
+CLI: `friday tasks create --project <id> --title <s> …`
 
 ### GET /api/v1/tasks/{id}
 
@@ -299,7 +333,8 @@ CLI: `friday tasks get <id>`
 ### PATCH /api/v1/tasks/{id}
 
 Body: any of `projectId` (move the task), `title`, `body`, `status`, `priority`, `deadline`
-(`null` clears it), `assignees` (replaces the list). Returns `{ data: Task }`. Changes to
+(`null` clears it), `assignees` (replaces the list), `category`, `effort`, `estimateMinutes` or
+`estimate`, `agent`. Returns `{ data: Task }`. Changes to
 `status`, `priority`, `deadline`, `assignees` or `projectId` are recorded as `event` entries in the
 task's history.
 
@@ -315,7 +350,7 @@ CLI: `friday tasks delete <id>`
 ### GET /api/v1/tasks/{id}/export
 
 Returns one task as `text/markdown`. Accepts `?download` and `?format=json` (`{ markdown, … }`).
-Linked tickets are on a `Ticket:` line near the top. A task with history has a `## Catch up`
+Category, effort, estimate, agent, and linked tickets, pull requests and sessions are near the top. A task with history has a `## Catch up`
 section: its latest blockers first, then its 10 latest entries.
 
 CLI: `friday tasks export <id> [--out file] [--json]`
@@ -356,6 +391,57 @@ The second id is the ticket's `tkt_…`. Returns `{ data: { id, deleted: true } 
 
 CLI: `friday tickets remove <taskId> <ticketId>`, or `friday tasks ticket remove …`
 
+## Task pull requests
+
+`TaskPr = { id, taskId, provider, key, url, title, createdAt }`. A reference only, like a ticket: Friday
+stores the URL exactly as sent and never opens it. Tasks carry theirs in `prs`. Linking and unlinking
+each record an `event` in the task's history.
+
+### GET /api/v1/tasks/{id}/prs
+
+Returns `{ data: TaskPr[] }`, oldest link first.
+
+CLI: `friday prs list <taskId>`
+
+### POST /api/v1/tasks/{id}/prs
+
+Body `{ url, key?, title? }`. The provider and key are read from the URL, for example
+`https://github.com/acme/api/pull/42` gives `github` · `acme/api#42`; a URL of a site Friday doesn't know is
+`other`. A `key` you send replaces the one read. Returns 201 `{ data: TaskPr }`. A URL that isn't http(s)
+gets 400, one the task already has 409.
+
+CLI: `friday prs add <taskId> <url> [--key <repo#42>] [--title <s>]`
+
+### DELETE /api/v1/tasks/{id}/prs/{id}
+
+The second id is the `pr_…` one. Returns `{ data: { id, deleted: true } }`.
+
+CLI: `friday prs remove <taskId> <prId>`
+
+## Task sessions
+
+`TaskSession = { id, taskId, label, url, createdAt }`: links to the AI sessions that worked on a task.
+Stored and recorded in the history the same way as pull requests. Tasks carry theirs in `sessions`.
+
+### GET /api/v1/tasks/{id}/sessions
+
+Returns `{ data: TaskSession[] }`, oldest link first.
+
+CLI: `friday sessions list <taskId>`
+
+### POST /api/v1/tasks/{id}/sessions
+
+Body `{ url, label? }`. Returns 201 `{ data: TaskSession }`. A URL that isn't http(s) gets 400, one the
+task already has 409.
+
+CLI: `friday sessions add <taskId> <url> [--label <s>]`
+
+### DELETE /api/v1/tasks/{id}/sessions/{id}
+
+The second id is the `ses_…` one. Returns `{ data: { id, deleted: true } }`.
+
+CLI: `friday sessions remove <taskId> <sessionId>`
+
 ## Task history
 
 `TaskHistoryEntry = { id, taskId, kind, body (Markdown), createdAt, updatedAt, deletedAt }`
@@ -395,6 +481,82 @@ backups. Returns `{ data: { id, deleted: true } }`. An `event` gets 400. An entr
 the [privacy denylist](#privacy-denylist) is different: its text is erased, whatever its kind.
 
 CLI: `friday tasks history delete <taskId> <entryId>`
+
+## Recurring items
+
+`RecurringItem = { id, projectId, title, notes (Markdown), cadence, weekdays, monthDay, timeOfDay, timezone, active, createdAt, updatedAt }`
+· `RecurringOccurrence = { id, recurringItemId, periodKey, status: "done" | "skipped", note, actedAt }`
+
+Recurring items are not tasks, and no task list ever includes them. A **period** is one calendar day the
+item falls on, in its own `timezone`, named by its `periodKey` (`YYYY-MM-DD`). A period with no
+occurrence is open.
+
+| Field | Meaning |
+|---|---|
+| `cadence` | `daily`, `weekly` (needs `weekdays`) or `monthly` (needs `monthDay`) |
+| `weekdays` | Distinct integers, 0 (Sunday) to 6 (Saturday) |
+| `monthDay` | 1–31; shorter months use their last day |
+| `timeOfDay` | `HH:MM`, or `null` for any time that day |
+| `timezone` | IANA name (default `America/Bogota`) |
+| `active` | `false` pauses it: nothing is due |
+
+### GET /api/v1/projects/{id}/recurring
+
+Returns `{ data: RecurringItem[] }`, paused ones included.
+
+CLI: `friday recurring list --project <id>`
+
+### POST /api/v1/projects/{id}/recurring
+
+Body `{ title (≤300), cadence, weekdays?, monthDay?, timeOfDay?, timezone?, notes?, active? }`. Returns 201
+`{ data: RecurringItem }`. A schedule that names no day gets 400.
+
+CLI: `friday recurring create --project <id> --title <s> --cadence daily|weekly|monthly [--weekdays mon,thu] [--month-day] [--time HH:MM] [--tz] [--notes] [--active]`
+
+### GET /api/v1/recurring/{id}
+
+Returns `{ data: RecurringItem & { history: RecurringOccurrence[] } }`, newest period first.
+
+CLI: `friday recurring get <id>`
+
+### PATCH /api/v1/recurring/{id}
+
+Body: any of the fields above. Returns `{ data: RecurringItem }`. The history stays when the schedule
+changes.
+
+CLI: `friday recurring update <id> …`
+
+### DELETE /api/v1/recurring/{id}
+
+Deletes the item and its history. Returns `{ data: { id, deleted: true } }`.
+
+CLI: `friday recurring delete <id>`
+
+### POST /api/v1/recurring/{id}/occurrences
+
+Body `{ status: "done" | "skipped", periodKey?, note? }`. Without a `periodKey` it marks the period due
+now. Returns 201 `{ data: RecurringOccurrence }`, or 200 when it replaces what the period had. Nothing
+due yet and no `periodKey` gets 400, as does a day the item doesn't fall on.
+
+CLI: `friday recurring done <id> [--period YYYY-MM-DD] [--note <s>]`, or `friday recurring skip <id> …`
+
+### DELETE /api/v1/recurring/{id}/occurrences/{id}
+
+The last part is the `periodKey`. Undo: the period is open again. Returns `{ data: { id, periodKey, deleted: true } }`; 404 if it wasn't marked.
+
+CLI: `friday recurring undo <id> <YYYY-MM-DD>`
+
+### GET /api/v1/recurring/due
+
+| Param | Meaning |
+|---|---|
+| `window` | `today` (default), or `week`: today and the six days after it |
+| `projectId` | One project (id or codename; default: all) |
+
+Returns `{ data: { item, periodKey, state, occurrence }[] }` for active items. `state` is `overdue`, `due`,
+`upcoming`, `done` or `skipped`. Of the periods missed before today, only the latest is listed.
+
+CLI: `friday recurring due [--window today|week] [--project <id>]`
 
 ## Notes
 
@@ -585,9 +747,9 @@ CLI: `friday search <words…> [--types] [--project] [--limit]`
 ## Backup & restore
 
 The backup format is `{ format: "friday-backup", version: 1, exportedAt, app: { name, version,
-schemaVersion }, projects, tasks, notes, decisions, links, attachments, tickets, history }`.
-Backups made before codenames, tickets and history existed still restore: `tickets` and `history`
-may be absent, a project without a `codename` gets one derived from its name, and
+schemaVersion }, projects, tasks, notes, decisions, links, attachments, tickets, history,
+sessions, prs, recurringItems, recurringOccurrences }`. Backups made before some of these existed still
+restore: every collection from `tickets` on may be absent, a project without a `codename` gets one derived from its name, and
 [older task statuses](#task-statuses) are translated.
 
 A backup holds up to 100,000 rows per collection, and up to 200,000 in `history`: translating older
@@ -651,7 +813,8 @@ CLI: `friday backup import <file.json> [--replace]`
 
 Returns what a restore accepts: `{ data: { maxBytes, format: "friday-backup", version: 1 } }`.
 The restore dialog checks a chosen file against these values before uploading it. With `?counts` the
-answer also has `counts: { tickets, history }`: every one stored, deleted entries included.
+answer also has `counts: { tickets, history, sessions, prs, recurringItems, recurringOccurrences }`: every
+one stored, deleted history entries included.
 
 CLI: `friday backup limits`
 

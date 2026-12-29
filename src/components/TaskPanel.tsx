@@ -1,7 +1,7 @@
 "use client";
 
 import { Copy, Download, Paperclip, Trash2, X } from "lucide-react";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useId, useReducer, useRef, useState } from "react";
 
 import { api, copyText } from "@/lib/client";
 import {
@@ -12,17 +12,20 @@ import {
   TASK_PRIORITIES,
   type Task,
 } from "@/lib/storage/types";
+import { type Effort, EFFORTS, ESTIMATE_HINT, formatEstimate, MAX_AGENT, MAX_CATEGORY, parseEstimate } from "@/lib/task-fields";
 import { TASK_STATUS_INFO } from "@/lib/task-status.mjs";
 
 import type { TaskPatch } from "@/lib/board";
 import { deadlineDay } from "@/lib/dates";
 import { draftReducer, openDraft, SaveGate, submittedRevs } from "@/lib/draft";
-import { taskChanges } from "@/lib/workspace-state";
+import { INLINE_FIELDS, InlineEdit, type InlineField, VIEWING } from "@/lib/inline-edit";
+import { taskChanges, type TaskEdit } from "@/lib/workspace-state";
 
 import { AttachmentList, DropOverlay, UploadQueue, uploadHint, useFileDrop, usePasteFiles, useUploader } from "./Attachments";
 import { Glyph, TaskStatusIcon } from "./icons";
-import { MarkdownEditor } from "./Markdown";
+import { BodyField, TitleField } from "./InlineFields";
 import { TaskHistory } from "./TaskHistory";
+import { PrEditor, SessionEditor } from "./TaskLinks";
 import { TicketEditor } from "./Tickets";
 import { TASK_STATUS_LABEL, useToast } from "./ui";
 
@@ -36,13 +39,16 @@ type Props = {
   shownStatus: Task["status"];
   /** null = not loaded (the task's project isn't the open one yet). */
   attachments: Attachment[] | null;
+  /** The categories and agents the task's project already uses, offered while typing. */
+  categories?: string[];
+  agents?: string[];
   onClose: () => void;
   onChanged: () => void;
   /** Optimistic single-field update (status chips); resolves false when it was rolled back. */
   onPatch: (patch: TaskPatch) => Promise<boolean>;
 };
 
-export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, onPatch }: Props) {
+export function TaskPanel({ task, shownStatus, attachments, categories = [], agents = [], onClose, onChanged, onPatch }: Props) {
   const toast = useToast();
   const [d, dispatch] = useReducer(draftReducer<Task>, task, openDraft);
   const draft = d.value;
@@ -50,7 +56,10 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
   const [kind, setKind] = useState<AssigneeKind>("agent");
   const [who, setWho] = useState("");
   const [saving, setSaving] = useState(false);
-  const titleRef = useRef<HTMLInputElement>(null);
+  // Typed but not (yet) a duration; null shows the draft's own value.
+  const [estimateText, setEstimateText] = useState<string | null>(null);
+  const badEstimate = estimateText !== null && parseEstimate(estimateText) === undefined;
+  const listId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   // Opened outside its project (Deadlines, Assignments, Search): the panel loads its own files.
   const [ownFiles, setOwnFiles] = useState<Attachment[] | null>(null);
@@ -97,25 +106,72 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
     };
   }, []);
 
-  async function save() {
-    if (!draft.title.trim()) return toast("Title can’t be empty", "error");
-    if (!dirty || !gate.tryStart()) return;
+  // The draft as of the latest render, for code that waited on a save.
+  const latest = useRef(d);
+  latest.current = d;
+
+  /** Save the edited fields, or only `only`. True once what was asked for is stored, with nothing newer typed since. */
+  async function save(only: readonly string[] | null = null): Promise<boolean> {
+    const wanted = (k: string) => only === null || only.includes(k);
+    const send = Object.fromEntries(Object.entries(edits).filter(([k]) => wanted(k))) as TaskEdit;
+    if (wanted("title") && !draft.title.trim()) return toast("Title can’t be empty", "error"), false;
+    if (wanted("estimateMinutes") && badEstimate) return toast(`Estimate: write a duration ${ESTIMATE_HINT}`, "error"), false;
+    if (gate.busy) return false;
+    if (!Object.keys(send).length) return true;
+    gate.tryStart();
     setSaving(true);
     // Same optimistic, per-task serialized path as board moves (the failure toast comes from it).
     // The draft is untouched either way: on success the confirmed copy catches up with it.
     // On success, only the field REVISIONS that were sent become untouched again: a field the
     // user edited while the save was in flight keeps their newer value (and stays dirty).
-    const sent = submittedRevs(d, edits);
-    const ok = await onPatch(edits).finally(() => gate.end());
-    if (!alive.current) return;
+    const sent = submittedRevs(d, send);
+    const ok = await onPatch(send).finally(() => gate.end());
+    if (!alive.current) return false;
     setSaving(false);
-    const keys = Object.keys(edits);
+    const keys = Object.keys(send);
     if (ok) {
       dispatch({ t: "confirm", sent });
       setUncertain((u) => new Set([...u].filter((k) => !keys.includes(k))));
       toast("Task saved");
     } else setUncertain((u) => new Set([...u, ...keys])); // may have committed: keep Save on
+    const revs = latest.current.revs as Record<string, number | undefined>;
+    return ok && keys.every((k) => revs[k] === undefined || revs[k] === (sent as Record<string, number>)[k]);
   }
+
+  // Title and body are read until the user asks to edit one (lib/inline-edit.ts).
+  const [editing, setEditing] = useState(VIEWING);
+  const editingNow = useRef(editing);
+  const inline = new InlineEdit({
+    editing: () => editingNow.current,
+    setEditing: (next) => setEditing((editingNow.current = next)),
+    saving: () => gate.busy,
+    revert: (field) => dispatch({ t: "revert", fields: [field] }),
+    save: (fields) => save(fields),
+  });
+  const saveAll = async () => {
+    if (await save()) (setEstimateText(null), setEditing((editingNow.current = VIEWING)));
+  };
+  // Focus stays in the panel, so Escape keeps meaning this panel: on the panel when it opens, and
+  // back on the edit button when an editor closes.
+  const panel = useRef<HTMLElement>(null);
+  const titleEdit = useRef<HTMLButtonElement>(null);
+  const bodyEdit = useRef<HTMLButtonElement>(null);
+  const was = useRef(VIEWING);
+  useEffect(() => {
+    const closed = INLINE_FIELDS.find((f) => was.current[f] && !editing[f]);
+    was.current = editing;
+    if (closed) (closed === "title" ? titleEdit : bodyEdit).current?.focus();
+    else if (!panel.current?.contains(document.activeElement)) panel.current?.focus();
+  }, [editing]);
+  const inlineProps = (field: InlineField) => ({
+    editing: editing[field],
+    value: draft[field],
+    saving,
+    onEdit: () => inline.open(field),
+    onChange: (v: string) => edit({ [field]: v }),
+    onSave: () => void inline.save(field),
+    onCancel: () => void inline.cancel(field),
+  });
 
   async function quickStatus(status: Task["status"]) {
     // A quick action, not a draft edit: it saves on its own and shows through `shownStatus`.
@@ -153,17 +209,22 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
 
   return (
     <aside
-      className="fixed inset-y-0 right-0 z-30 flex w-full max-w-xl flex-col border-l border-line bg-surface/98 shadow-2xl backdrop-blur"
+      ref={panel}
+      tabIndex={-1}
+      className="fixed inset-y-0 right-0 z-30 flex w-full max-w-xl flex-col border-l border-line bg-surface/98 shadow-2xl outline-none backdrop-blur"
       aria-label="Task details"
       {...drop.props}
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && (e.key === "s" || e.key === "Enter")) {
           e.preventDefault();
-          save();
+          void saveAll();
         }
         if (e.key === "Escape") {
           e.stopPropagation();
-          onClose();
+          // An open editor first; the panel itself once nothing is being edited.
+          const open = INLINE_FIELDS.filter((f) => editing[f]);
+          if (open.length) open.forEach((f) => inline.cancel(f));
+          else onClose();
         }
       }}
     >
@@ -184,14 +245,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
       </header>
 
       <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-        <input
-          ref={titleRef}
-          autoFocus
-          className="w-full bg-transparent text-lg font-semibold tracking-tight text-ink outline-none placeholder:text-muted"
-          value={draft.title}
-          onChange={(e) => edit({ title: e.target.value })}
-          aria-label="Title"
-        />
+        <TitleField {...inlineProps("title")} editRef={titleEdit} />
 
         <div className="flex flex-wrap gap-1.5">
           {TASK_STATUS_INFO.map(({ id: s, description }) => (
@@ -230,6 +284,49 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
               // The day the deadline falls on HERE (a datetime deadline can be another UTC day).
               value={deadlineDay(draft.deadline) ?? ""}
               onChange={(e) => edit({ deadline: e.target.value || null })}
+            />
+          </label>
+          <label className="space-y-1.5">
+            <span className="label">Category</span>
+            <input className="field" list={`${listId}-categories`} maxLength={MAX_CATEGORY} placeholder="None" value={draft.category ?? ""} onChange={(e) => edit({ category: e.target.value || null })} />
+            <datalist id={`${listId}-categories`}>
+              {categories.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+          </label>
+          <label className="space-y-1.5">
+            <span className="label">Agent</span>
+            <input className="field" list={`${listId}-agents`} maxLength={MAX_AGENT} placeholder="None" value={draft.agent ?? ""} onChange={(e) => edit({ agent: e.target.value || null })} />
+            <datalist id={`${listId}-agents`}>
+              {agents.map((a) => (
+                <option key={a} value={a} />
+              ))}
+            </datalist>
+          </label>
+          <label className="space-y-1.5">
+            <span className="label">Effort</span>
+            <select className="field" value={draft.effort ?? ""} onChange={(e) => edit({ effort: (e.target.value || null) as Effort | null })}>
+              <option value="">Not set</option>
+              {EFFORTS.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1.5">
+            <span className="label">Estimate</span>
+            <input
+              className={`field ${badEstimate ? "border-danger/60" : ""}`}
+              placeholder="2h 30m"
+              title={`A duration ${ESTIMATE_HINT}`}
+              aria-invalid={badEstimate}
+              value={estimateText ?? formatEstimate(draft.estimateMinutes)}
+              onChange={(e) => {
+                setEstimateText(e.target.value);
+                const minutes = parseEstimate(e.target.value);
+                if (minutes !== undefined) edit({ estimateMinutes: minutes });
+              }}
+              onBlur={() => !badEstimate && setEstimateText(null)}
             />
           </label>
         </div>
@@ -271,14 +368,11 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
           </div>
         </div>
 
-        <TicketEditor task={task} onChanged={onChanged} />
+        <BodyField {...inlineProps("body")} editRef={bodyEdit} />
 
-        <MarkdownEditor
-          label="Body"
-          value={draft.body}
-          placeholder="Context, acceptance criteria, - [ ] checklists, links…"
-          onChange={(body) => edit({ body })}
-        />
+        <TicketEditor task={task} onChanged={onChanged} />
+        <PrEditor task={task} onChanged={onChanged} />
+        <SessionEditor task={task} onChanged={onChanged} />
 
         <div className="space-y-2">
           <div className="flex items-center justify-between">
@@ -317,8 +411,8 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
         <span className="ml-auto text-[11px] text-muted">
           <span className="kbd">⌘S</span> save · <span className="kbd">Esc</span> close
         </span>
-        <button className="btn-accent" disabled={!dirty || saving} onClick={save}>
-          {saving ? "Saving…" : dirty ? "Save" : "Saved"}
+        <button className="btn-accent" disabled={!(dirty || badEstimate) || saving} onClick={() => void saveAll()}>
+          {saving ? "Saving…" : dirty || badEstimate ? "Save" : "Saved"}
         </button>
       </footer>
     </aside>

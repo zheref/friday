@@ -1,6 +1,7 @@
 // Task history: the kinds, their labels, and the wording of the entries Friday records itself.
 // Pure and client-safe.
 
+import { PR_PROVIDER_LABEL, type PrProvider } from "./prs";
 import { type FormerStatus, parseTaskStatus, TASK_STATUS_LABEL } from "./task-status.mjs";
 
 export const HISTORY_KINDS = ["comment", "update", "blocker", "scope", "decision", "note", "event"] as const;
@@ -56,6 +57,10 @@ export function describeTaskChanges(before: Tracked, after: Tracked, project?: {
 }
 
 export const ticketEvent = (action: "linked" | "unlinked", t: { provider: string; key: string }, redact = asIs) => `Ticket ${action}: ${redact(t.key)} (${t.provider})`;
+
+export const prEvent = (action: "linked" | "unlinked", p: { provider: PrProvider; key: string }, redact = asIs) => `PR ${action}: ${redact(p.key)} (${PR_PROVIDER_LABEL[p.provider]})`;
+/** The label only: the event is checked text, and the URL isn't. */
+export const sessionEvent = (action: "linked" | "unlinked", s: { label: string | null }, redact = asIs) => `Session ${action}${s.label ? `: ${redact(s.label)}` : ""}`;
 
 const FORMER_NOTE: Record<FormerStatus, { kind: "blocker" | "event"; full: string; short: string }> = {
   blocked: { kind: "blocker", full: "This task was marked as blocked. Blocked is no longer a status: the task is Ongoing, and what blocks it is kept in its history.", short: "Blocked" },

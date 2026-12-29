@@ -1,5 +1,7 @@
 // Browser-side REST client for /api/v1. The UI uses exactly the API agents use.
 import type { UserHistoryKind } from "./history";
+import type { DueOccurrence, DueWindow, OccurrenceStatus } from "./recurring";
+import type { SkillVariant } from "./skill-variants";
 import type {
   Attachment,
   Decision,
@@ -7,13 +9,18 @@ import type {
   Project,
   ProjectContext,
   ProjectLink,
+  RecurringItem,
+  RecurringOccurrence,
+  RecurringUpdate,
   Task,
   TaskHistoryEntry,
+  TaskPr,
+  TaskSession,
   TaskTicket,
 } from "./storage/types";
 
 import { OFFLINE_WRITE_MESSAGE, serverMaybeReachable as reachable, WorkspaceEpoch, writeBlocked } from "./client-store";
-import type { ImportReport } from "./backup";
+import type { ImportReport, OptionalCollection } from "./backup";
 import { FOCUS_TRAP_ALLOW } from "./focus-trap";
 
 /** The workspace epoch every response reports: subscribe to learn of a replaced workspace. */
@@ -171,8 +178,8 @@ export const api = {
   seed: () => call<{ projects: Project[] }>("/seed", { method: "POST" }),
 
   /** The restore size limit and backup format this server accepts. */
-  /** Tickets and history entries (events and deleted ones too): what a restore would replace. */
-  backupCounts: () => call<{ counts: { tickets: number; history: number } }>("/backup/limits?counts").then((r) => r.counts),
+  /** Tickets, history (events and deleted entries too), sessions, PRs, recurring: what a restore would replace. */
+  backupCounts: () => call<{ counts: Record<OptionalCollection, number> }>("/backup/limits?counts").then((r) => r.counts),
   backupLimits: () => call<{ maxBytes: number; format: string; version: number }>("/backup/limits"),
   /** The whole workspace as backup JSON (text), checked before any download starts. */
   backupText: () => text("/backup", "Backup"),
@@ -196,8 +203,8 @@ export const api = {
   /** Several projects as one Markdown bundle; null = every project. */
   exportBundle: (projectIds: string[] | null) => text(`/export${projectIds ? `?projectIds=${projectIds.map(encodeURIComponent).join(",")}` : ""}`, "Bundle"),
 
-  /** The corporate agent skill, as Markdown. */
-  skill: () => text("/skill", "Agent skill", "text/markdown"),
+  /** An agent skill, as Markdown. */
+  skill: (variant: SkillVariant) => text(`/skill?variant=${variant}`, "Agent skill", "text/markdown"),
 
   /** Every task in the workspace (Deadlines / Assignments views, palette index). */
   tasks: () => call<Task[]>("/tasks"),
@@ -211,6 +218,19 @@ export const api = {
   /** `input`: a pasted key or URL (parseTicketReference). */
   addTicket: (taskId: string, input: { input: string; title?: string }) => call<TaskTicket>(`/tasks/${taskId}/tickets`, { method: "POST", body: body(input) }),
   removeTicket: (taskId: string, ticketId: string) => call(`/tasks/${taskId}/tickets/${ticketId}`, { method: "DELETE" }),
+  addSession: (taskId: string, input: { url: string; label?: string }) => call<TaskSession>(`/tasks/${taskId}/sessions`, { method: "POST", body: body(input) }),
+  removeSession: (taskId: string, id: string) => call(`/tasks/${taskId}/sessions/${id}`, { method: "DELETE" }),
+  addPr: (taskId: string, input: { url: string; title?: string }) => call<TaskPr>(`/tasks/${taskId}/prs`, { method: "POST", body: body(input) }),
+  removePr: (taskId: string, id: string) => call(`/tasks/${taskId}/prs/${id}`, { method: "DELETE" }),
+
+  recurringDue: (window: DueWindow, projectId?: string) => call<DueOccurrence[]>(`/recurring/due?window=${window}${projectId ? `&projectId=${projectId}` : ""}`),
+  recurringItem: (id: string) => call<RecurringItem & { history: RecurringOccurrence[] }>(`/recurring/${id}`),
+  createRecurring: (projectId: string, input: RecurringUpdate) => call<RecurringItem>(`/projects/${projectId}/recurring`, { method: "POST", body: body(input) }),
+  updateRecurring: (id: string, input: RecurringUpdate) => call<RecurringItem>(`/recurring/${id}`, { method: "PATCH", body: body(input) }),
+  deleteRecurring: (id: string) => call(`/recurring/${id}`, { method: "DELETE" }),
+  markOccurrence: (id: string, input: { periodKey: string; status: OccurrenceStatus; note?: string }) =>
+    call<RecurringOccurrence>(`/recurring/${id}/occurrences`, { method: "POST", body: body(input) }),
+  undoOccurrence: (id: string, periodKey: string) => call(`/recurring/${id}/occurrences/${periodKey}`, { method: "DELETE" }),
   history: (taskId: string, limit: number) => call<TaskHistoryEntry[]>(`/tasks/${taskId}/history?limit=${limit}`),
   addHistory: (taskId: string, input: { kind: UserHistoryKind; body: string }) => call<TaskHistoryEntry>(`/tasks/${taskId}/history`, { method: "POST", body: body(input) }),
   updateHistory: (taskId: string, id: string, input: { kind?: UserHistoryKind; body?: string }) =>

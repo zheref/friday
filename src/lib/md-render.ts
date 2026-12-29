@@ -32,7 +32,7 @@ function inline(nodes: Inline[], key = "i"): ReactNode[] {
         return h(n.t, { key: id }, inline(n.c, id));
       case "link":
         return isExternalHref(n.href)
-          ? h("a", { key: id, href: n.href, target: "_blank", rel: "noopener noreferrer nofollow" }, inline(n.c, id))
+          ? h("a", { key: id, href: n.href, target: "_blank", rel: "noopener noreferrer nofollow", referrerPolicy: "no-referrer" }, inline(n.c, id))
           : h("a", { key: id, href: n.href }, inline(n.c, id));
     }
   });

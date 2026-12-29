@@ -4,6 +4,7 @@
 import { DUE_FILTERS, type DueFilter, matchesDue } from "./dates";
 import { fold, foldCached, reserveFoldCache } from "./search";
 import { TASK_PRIORITIES, type Task, type TaskPriority, type TaskStatus } from "./storage/types";
+import { type Effort, EFFORTS } from "./task-fields";
 import { isFinished, parseTaskStatus } from "./task-status.mjs";
 
 export { isFinished };
@@ -28,16 +29,27 @@ export interface TaskFilters {
   priority: TaskPriority[];
   who: WhoFilter;
   due: DueFilter;
+  /** One category or agent, whatever the case; "" is any. */
+  category: string;
+  agent: string;
+  effort: Effort[];
   /** Show completed tasks when no explicit status is chosen. */
   done: boolean;
 }
 
-export const DEFAULT_FILTERS: TaskFilters = Object.freeze({ q: "", status: [], priority: [], who: "all", due: "all", done: false }) as TaskFilters;
+export const DEFAULT_FILTERS: TaskFilters = Object.freeze({ q: "", status: [], priority: [], who: "all", due: "all", category: "", agent: "", effort: [], done: false }) as TaskFilters;
 
 export function matchesWho(task: Pick<Task, "assignees">, who: WhoFilter): boolean {
   if (who === "all") return true;
   if (who === "unassigned") return task.assignees.length === 0;
   return task.assignees.some((a) => a.kind === who);
+}
+
+const sameText = (a: string | null, b: string) => a !== null && a.toLowerCase() === b.trim().toLowerCase();
+
+/** The planning filters: category, effort and agent. */
+export function matchesPlanning(t: Pick<Task, "category" | "effort" | "agent">, f: Pick<TaskFilters, "category" | "effort" | "agent">): boolean {
+  return (!f.category.trim() || sameText(t.category, f.category)) && (!f.agent.trim() || sameText(t.agent, f.agent)) && (!f.effort.length || (t.effort !== null && f.effort.includes(t.effort)));
 }
 
 const queryWords = (q: string) => fold(q).split(/\s+/).filter(Boolean);
@@ -76,6 +88,7 @@ export function filterTasks<T extends Task>(tasks: T[], f: TaskFilters, today: s
       (!f.priority.length || f.priority.includes(t.priority)) &&
       matchesWho(t, f.who) &&
       matchesDue(t.deadline, f.due, today) &&
+      matchesPlanning(t, f) &&
       matchesWords(t, words),
   );
 }
@@ -99,13 +112,16 @@ export function activeFilterCount(f: TaskFilters): number {
     (f.priority.length ? 1 : 0) +
     (f.who !== "all" ? 1 : 0) +
     (f.due !== "all" ? 1 : 0) +
+    (f.category ? 1 : 0) +
+    (f.agent ? 1 : 0) +
+    (f.effort.length ? 1 : 0) +
     (f.done ? 1 : 0)
   );
 }
 
 // ---- URL state ---------------------------------------------------------------------
 //
-// ?q=text&status=pending,ongoing&priority=high,urgent&who=agent&due=week&done=1
+// ?q=text&status=pending,ongoing&priority=high,urgent&who=agent&due=week&category=Backend&effort=S,M&agent=claude&done=1
 // Statuses from before the six are translated, so old bookmarks keep working.
 // Unknown or invalid values are dropped (a hand-edited URL never breaks the page).
 
@@ -122,6 +138,9 @@ export function filtersFromParams(p: URLSearchParams): TaskFilters {
     priority: csv(p.get("priority"), TASK_PRIORITIES),
     who: one(p.get("who"), WHO_FILTERS, "all"),
     due: one(p.get("due"), DUE_FILTERS, "all"),
+    category: (p.get("category") ?? "").slice(0, 100),
+    agent: (p.get("agent") ?? "").slice(0, 100),
+    effort: csv(p.get("effort"), EFFORTS),
     done: p.get("done") === "1",
   };
 }
@@ -135,6 +154,9 @@ export function filtersToParams(f: TaskFilters, p: URLSearchParams = new URLSear
   set("priority", f.priority.length ? f.priority.join(",") : null);
   set("who", f.who !== "all" ? f.who : null);
   set("due", f.due !== "all" ? f.due : null);
+  set("category", f.category || null);
+  set("agent", f.agent || null);
+  set("effort", f.effort.length ? f.effort.join(",") : null);
   set("done", f.done ? "1" : null);
   return out;
 }

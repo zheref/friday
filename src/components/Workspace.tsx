@@ -15,6 +15,7 @@ import {
   type LucideIcon,
   Paperclip,
   Plus,
+  Repeat,
   Scale,
   Search,
   Sparkles,
@@ -58,6 +59,7 @@ import { CODENAME_RULE, isCodename, MAX_CODENAME } from "@/lib/codename";
 import { deadlineBucket } from "@/lib/dates";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, filtersToParams, isFinished, type TaskFilters } from "@/lib/filters";
+import { distinctValues } from "@/lib/task-fields";
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
 import { PROJECT_STATUSES, type Project, type ProjectContext, type Task } from "@/lib/storage/types";
@@ -74,6 +76,7 @@ import { CommandPalette, type PaletteAction } from "./CommandPalette";
 import { FilterBar } from "./FilterBar";
 import { Glyph, ProjectStatusIcon, TaskStatusIcon } from "./icons";
 import { MarkdownEditor, MarkdownView } from "./Markdown";
+import { RecurringDueView, RecurringLane } from "./Recurring";
 import { SearchView } from "./SearchView";
 import { DecisionsSection, FilesSection, LinksSection, NotesSection } from "./Sections";
 import { SkillDialog } from "./SkillDialog";
@@ -87,7 +90,7 @@ type Tab = (typeof TABS)[number];
 const TAB_ICON: Record<Tab, LucideIcon> = { tasks: ListChecks, notes: StickyNote, decisions: Scale, links: Link2, files: Paperclip };
 
 /** Top-level views. "project" is the default (no ?view=). */
-const VIEWS = ["project", "deadlines", "assignments", "search"] as const;
+const VIEWS = ["project", "deadlines", "recurring", "assignments", "search"] as const;
 type View = (typeof VIEWS)[number];
 
 const isTyping = (el: EventTarget | null) =>
@@ -583,6 +586,7 @@ function WorkspaceInner() {
       { id: "new-project", label: "New project", keywords: "add create", hint: "p", run: () => setTimeout(() => newProjectRef.current?.focus(), 30) },
       { id: "go-projects", label: "Go to Projects", keywords: "switch view home", run: () => goView("project") },
       { id: "go-deadlines", label: "Go to Deadlines", keywords: "switch view due overdue today calendar", hint: "g d", run: () => goView("deadlines") },
+      { id: "go-recurring", label: "Go to Today / This Week", keywords: "switch view recurring due overdue daily weekly monthly", hint: "g r", run: () => goView("recurring") },
       { id: "go-assignments", label: "Go to Assignments", keywords: "switch view who agents people assignee", hint: "g a", run: () => goView("assignments") },
       { id: "go-search", label: "Search everything", keywords: "switch view find", hint: "g s", run: () => goView("search") },
       {
@@ -601,7 +605,7 @@ function WorkspaceInner() {
       },
       { id: "export-backup", label: "Export backup", keywords: "download json save", run: exportBackup },
       { id: "backup-restore", label: "Backup & restore…", keywords: "import restore upload json replace workspace", run: () => setBackup(true) },
-      { id: "agent-skill", label: "Agent skill (SKILL.md)…", keywords: "corporate ai agent copy download curl markdown", run: () => setSkill(true) },
+      { id: "agent-skill", label: "Agent skill (SKILL.md)…", keywords: "corporate alfred intranet ai agent copy download curl markdown", run: () => setSkill(true) },
       { id: "toggle-filter", label: filtersOpen ? "Hide filters" : "Show filters", keywords: "toggle filter status priority assignee due", hint: "f", run: toggleFilters },
       ...(activeFilterCount(filters) ? [{ id: "clear-filters", label: "Clear filters", keywords: "reset filter", run: () => setFilters(filtersFromParams(new URLSearchParams())) }] : []),
       {
@@ -635,7 +639,7 @@ function WorkspaceInner() {
       // "g" then a letter: go to a view.
       if (Date.now() - chord.current < 900) {
         chord.current = 0;
-        const v = ({ p: "project", d: "deadlines", a: "assignments", s: "search" } as const)[e.key as "p" | "d" | "a" | "s"];
+        const v = ({ p: "project", d: "deadlines", r: "recurring", a: "assignments", s: "search" } as const)[e.key as "p" | "d" | "r" | "a" | "s"];
         if (v) {
           e.preventDefault();
           goView(v);
@@ -772,7 +776,10 @@ function WorkspaceInner() {
 
   // The header counts what the list and board show (server copies + pending changes).
   const statusTally = useMemo(() => statusCounts(projectTasks), [projectTasks]);
-  const filterProps = { filters, onChange: setFilters, owner, open: filtersOpen, onOpenChange: setFiltersOpen, searchRef: filterRef };
+  // What the filters and the task panel offer: the values in use, here or in every project.
+  const planningOf = (list: Task[]) => ({ categories: distinctValues(list.map((t) => t.category)), agents: distinctValues(list.map((t) => t.agent)) });
+  const filterOptions = useMemo(() => planningOf(view === "project" ? projectTasks : allTasks), [view, projectTasks, allTasks]);
+  const filterProps = { ...filterOptions, filters, onChange: setFilters, owner, open: filtersOpen, onOpenChange: setFiltersOpen, searchRef: filterRef };
   // The cross-project views filter once per change (summary and list share the pass).
   const deadlineTasks = useMemo(
     () => (view === "deadlines" ? filterTasks(allTasks, { ...filters, due: "all" }, today) : []),
@@ -818,6 +825,7 @@ function WorkspaceInner() {
           {(
             [
               ["deadlines", "Deadlines", overdue ? <span className="ml-auto font-mono text-[10px] text-danger">{overdue}</span> : null],
+              ["recurring", "Today / This Week", null],
               ["assignments", "Assignments", null],
               ["search", "Search", null],
             ] as const
@@ -830,7 +838,7 @@ function WorkspaceInner() {
                   view === v ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"
                 }`}
               >
-                <Glyph icon={v === "deadlines" ? CalendarClock : v === "assignments" ? Users : Search} className={view === v ? "text-cyan" : "text-muted"} />
+                <Glyph icon={v === "deadlines" ? CalendarClock : v === "recurring" ? Repeat : v === "assignments" ? Users : Search} className={view === v ? "text-cyan" : "text-muted"} />
                 {label}
                 {extra}
               </button>
@@ -840,7 +848,7 @@ function WorkspaceInner() {
             <button
               onClick={() => setSkill(true)}
               aria-haspopup="dialog"
-              title="The skill that teaches an AI agent on another machine to use this Friday"
+              title="Step-by-step setup and the skill that teaches an AI on another machine to use this Friday"
               className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
             >
               <Glyph icon={Bot} className="text-muted" />
@@ -934,9 +942,10 @@ function WorkspaceInner() {
         {view !== "project" ? (
           <>
             <header className="border-b border-line px-8 pb-4 pt-6">
-              <h1 className="text-2xl font-semibold tracking-tight">{{ deadlines: "Deadlines", assignments: "Assignments", search: "Search", project: "" }[view]}</h1>
+              <h1 className="text-2xl font-semibold tracking-tight">{{ deadlines: "Deadlines", recurring: "Today / This Week", assignments: "Assignments", search: "Search", project: "" }[view]}</h1>
               <p className="mt-1 text-xs text-muted">
                 {view === "deadlines" && "Every project, by when it’s due. Tick to finish; edit dates inline."}
+                {view === "recurring" && "Recurring items in every project: overdue, due, and coming up."}
                 {view === "assignments" && "Who’s on what — you, your agents, your people. Reassign inline."}
                 {view === "search" && "Tasks, notes, decisions, links and projects — ranked together."}
               </p>
@@ -953,6 +962,8 @@ function WorkspaceInner() {
                     onChange={(s, types) => nav({ s: s.trim() ? s : null, types: types.length ? types.join(",") : null })}
                     onPick={pick}
                   />
+                ) : view === "recurring" ? (
+                  <RecurringDueView projects={projects ?? []} rev={indexRev} onOpenProject={select} />
                 ) : !indexTasks ? (
                   index.status.tasks === "failed" ? (
                     <IndexError offline={offline} onRetry={retryIndex} />
@@ -1139,7 +1150,12 @@ function WorkspaceInner() {
                           Drag cards between columns · or focus a card: <span className="kbd">←→↑↓</span> move · <span className="kbd">⇧←/→</span> or{" "}
                           <span className="kbd">1–6</span> change status · <span className="kbd">↵</span> open
                         </p>
-                        {projectTasks.length ? <Board tasks={visibleTasks} onMove={moveTask} onOpen={openTask} /> : <Empty icon={ListChecks}>No tasks yet. Add one above.</Empty>}
+                        <div className="flex min-w-0 flex-col gap-3 xl:flex-row">
+                          <div className="min-w-0 flex-1">
+                            {projectTasks.length ? <Board tasks={visibleTasks} onMove={moveTask} onOpen={openTask} /> : <Empty icon={ListChecks}>No tasks yet. Add one above.</Empty>}
+                          </div>
+                          <RecurringLane key={ctx.project.id} projectId={ctx.project.id} items={ctx.recurring} onChanged={refresh} />
+                        </div>
                       </>
                     ) : (
                       <>
@@ -1183,6 +1199,7 @@ function WorkspaceInner() {
           key={openTaskObj.id}
           task={openTaskObj}
           attachments={ctx && ctx.project.id === openTaskObj.projectId ? ctx.attachments.filter((a) => a.taskId === openTaskObj.id) : null}
+          {...planningOf((ctx?.project.id === openTaskObj.projectId ? projectTasks : allTasks).filter((t) => t.projectId === openTaskObj.projectId))}
           onClose={closeTask}
           onChanged={refresh}
           onPatch={(patch) => patchTask(openTaskObj, patch)}
@@ -1500,7 +1517,7 @@ function HelpOverlay({ onClose }: { onClose: () => void }) {
     ["n", "New task"],
     ["[ / ]", "Previous / next project"],
     ["1–5", "Switch tab"],
-    ["g d / g a / g s", "Deadlines / Assignments / Search"],
+    ["g d / g r / g a / g s", "Deadlines / Today / Assignments / Search"],
     ["/", "Filter tasks"],
     ["f", "Show / hide filters"],
     ["b", "Board / list"],

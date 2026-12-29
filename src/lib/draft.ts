@@ -76,9 +76,21 @@ export function confirmDraft<T extends object>(d: Draft<T>, sent: Revs<T>): Draf
   return { ...d, revs };
 }
 
+/** Forget the user's edits to these fields: they follow the server copy again. */
+export function revertDraft<T extends object>(d: Draft<T>, fields: readonly (keyof T)[]): Draft<T> {
+  const value = { ...d.value };
+  const revs = { ...d.revs };
+  for (const k of fields) {
+    value[k] = d.base[k];
+    delete revs[k];
+  }
+  return { ...d, value, revs };
+}
+
 export type DraftAction<T extends object> =
   | { t: "open"; base: T }
   | { t: "edit"; patch: Partial<T> }
+  | { t: "revert"; fields: readonly (keyof T)[] }
   | { t: "rebase"; incoming: T }
   | { t: "confirm"; sent: Revs<T> };
 
@@ -89,6 +101,8 @@ export function draftReducer<T extends object>(d: Draft<T>, a: DraftAction<T>): 
       return openDraft(a.base);
     case "edit":
       return editDraft(d, a.patch);
+    case "revert":
+      return revertDraft(d, a.fields);
     case "rebase":
       return rebaseDraft(d, a.incoming);
     case "confirm":

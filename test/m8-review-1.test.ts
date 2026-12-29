@@ -22,7 +22,7 @@ const legacy = (statuses: string[], history: object[]) => ({
   format: "friday-backup", version: 1, exportedAt: TS, app: { name: "friday", version: "0.1.0", schemaVersion: 5 },
   projects: [{ id: "prj_aaaa1111", name: "Atlas", description: "", status: "active", metadata: {}, createdAt: TS, updatedAt: TS }],
   tasks: statuses.map((status, i) => ({ id: `tsk_aaaa000${i}`, projectId: "prj_aaaa1111", title: status, body: "", status, priority: "medium", deadline: null, assignees: [], createdAt: TS, updatedAt: TS })),
-  notes: [], decisions: [], links: [], attachments: [], tickets: [], history,
+  notes: [], decisions: [], links: [], attachments: [], tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [], history,
 });
 const entry = (i: number, taskId: string, at = TS) => ({ id: `hst_${String(i).padStart(12, "0")}`, taskId, kind: "event", body: "x", createdAt: at, updatedAt: at, deletedAt: null });
 
@@ -68,7 +68,7 @@ describe("1: a last history entry at the very last timestamp", () => {
       for (let run = 0; run < 2; run++) {
         toV5();
         const s = t.reopen();
-        assert.equal((await s.health()).schemaVersion, 6);
+        assert.equal((await s.health()).schemaVersion, 7);
         assert.deepEqual(await Promise.all(ids.map(async (id) => (await s.getTask(id))!.status)), ["ongoing", "backlog"]);
         for (const id of ids) assert.equal((await s.listHistory(id))!.filter((h) => /no longer a status/.test(h.body)).length, 1, `run ${run}`);
       }
@@ -138,14 +138,14 @@ describe("3: friday skill against something that isn't Friday", () => {
 describe("4 and 5: the UI", () => {
   test("the skill preview can shrink, so Copy and Download stay on screen", async () => {
     const { SkillDialog } = await import("../src/components/SkillDialog.tsx");
-    const pre = renderToStaticMarkup(createElement(SkillDialog, { onClose: () => {} })).match(/<pre[^>]*class="([^"]*)"/)![1].split(" ");
+    const pre = renderToStaticMarkup(createElement(SkillDialog, { onClose: () => {} })).match(/<pre[^>]*aria-label="SKILL\.md"[^>]*class="([^"]*)"/)![1].split(" ");
     assert.ok(pre.includes("min-h-0") && pre.includes("flex-1"));
     assert.deepEqual(pre.filter((c) => c.startsWith("min-h-")), ["min-h-0"]);
   });
 
   test('Assignments says "show 1 completed"', async () => {
     const { AssignmentsView } = await import("../src/components/Views.tsx");
-    const task = (id: string, status: string) => ({ id, projectId: "prj_aaaa1111", title: id, body: "", status, priority: "medium", assignees: [{ kind: "person", name: "Ana" }], tickets: [], deadline: null, createdAt: TS, updatedAt: TS }) as Task;
+    const task = (id: string, status: string) => ({ id, projectId: "prj_aaaa1111", title: id, body: "", status, priority: "medium", assignees: [{ kind: "person", name: "Ana" }], tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [], deadline: null, createdAt: TS, updatedAt: TS }) as Task;
     const tasks = [task("tsk_aaaa0001", "ongoing"), task("tsk_aaaa0002", "completed")];
     const props = { tasks, allTasks: tasks, projects: [], owner: "", onPatch: () => {}, onOpen: () => {} } as unknown as Parameters<typeof AssignmentsView>[0];
     const html = renderToStaticMarkup(createElement(AssignmentsView, props));

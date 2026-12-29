@@ -17,6 +17,11 @@ import { HISTORY_KINDS } from "./history";
 import { HttpError } from "./http-error";
 import { ASSIGNEE_KINDS, DECISION_STATUSES, LINK_KINDS, PROJECT_STATUSES, TASK_PRIORITIES } from "./storage/types";
 import { parseTaskStatus } from "./task-status.mjs";
+import { isTimeZone } from "./dates";
+import { isExternalUrl } from "./external-url";
+import { isPrKey, PR_PROVIDERS } from "./prs";
+import { CADENCES, OCCURRENCE_STATUSES } from "./recurring";
+import { EFFORTS } from "./task-fields";
 import { TICKET_PROVIDERS } from "./tickets";
 
 export const DENYLIST_MESSAGE = "Request blocked by privacy denylist: use project codenames instead of protected names.";
@@ -100,18 +105,20 @@ export function denylistTest(): (text: string) => boolean {
  * Generated ids and checksums are random characters, not names: a short term would match some of
  * them by chance, and nobody could fix that record. Only their exact generated shape is exempt.
  */
-const MACHINE_FIELD = /^(?:id|projectId|taskId|fromProjectId|toProjectId|sha256)$/;
+const MACHINE_FIELD = /^(?:id|projectId|taskId|fromProjectId|toProjectId|recurringItemId|sha256)$/;
 /**
  * Likewise the schema's own words ("Eve" is not in a history entry of kind "event"): exempt only
  * in the field that takes them and only when equal to one, so no other text passes this way.
  */
 const SCHEMA_WORDS = new Map<string, ReadonlySet<string>>([
-  ["status", new Set([...PROJECT_STATUSES, ...DECISION_STATUSES])],
+  ["status", new Set([...PROJECT_STATUSES, ...DECISION_STATUSES, ...OCCURRENCE_STATUSES])],
   ["priority", new Set(TASK_PRIORITIES)],
   ["kind", new Set([...ASSIGNEE_KINDS, ...LINK_KINDS, ...HISTORY_KINDS])],
-  ["provider", new Set(TICKET_PROVIDERS)],
+  ["provider", new Set([...TICKET_PROVIDERS, ...PR_PROVIDERS])],
+  ["effort", new Set(EFFORTS)],
+  ["cadence", new Set(CADENCES)],
 ]);
-const isSchemaWord = (k: string, x: string) => !!SCHEMA_WORDS.get(k)?.has(x) || (k === "status" && parseTaskStatus(x) !== null);
+const isSchemaWord = (k: string, x: string) => !!SCHEMA_WORDS.get(k)?.has(x) || (k === "status" && parseTaskStatus(x) !== null) || (k === "timezone" && isTimeZone(x));
 /** The backup's envelope, which no record has: `format`, and `app` as this app writes it. */
 const isEnvelope = (k: string, x: unknown) =>
   (k === "format" && x === BACKUP_FORMAT) || (k === "app" && !!x && typeof x === "object" && (x as { name?: unknown }).name === "friday" && Object.keys(x).every((f) => /^(?:name|version|schemaVersion)$/.test(f)) && /^[\d.]{1,20}$/.test(String((x as { version?: unknown }).version)));
@@ -138,20 +145,54 @@ function matches(value: unknown, hit: (text: string) => boolean): boolean {
   return false;
 }
 
-/** Throws 422 when any text in `payload` contains a protected name (case-insensitive). */
-export function assertAllowedByDenylist(payload: unknown): void {
-  if (matches(payload, denylistTest())) throw new HttpError(422, DENYLIST_MESSAGE);
+/**
+ * Canonical links are stored verbatim: the platforms they point at sit behind their own sign-in,
+ * and a link is useless with a name cut out of it. So these fields, in these places only, are not
+ * checked, as long as they hold a URL or a one-word key: prose sent there is checked like any other
+ * text, and the same name anywhere else is still refused.
+ */
+const LINK_FIELDS: Record<string, readonly string[]> = {
+  tickets: ["key", "url"],
+  prs: ["key", "url"],
+  sessions: ["url"],
+};
+
+function omit(row: unknown, fields: readonly string[]): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return row;
+  const isLink = (v: unknown) => typeof v === "string" && (isExternalUrl(v.trim()) || isPrKey(v.trim()));
+  return Object.fromEntries(Object.entries(row).filter(([k, v]) => !(fields.includes(k) && isLink(v))));
+}
+
+/** Throws 422 when any text in `payload` contains a protected name (case-insensitive). `links`: top-level link fields, not checked. */
+export function assertAllowedByDenylist(payload: unknown, links: readonly string[] = []): void {
+  if (matches(links.length ? omit(payload, links) : payload, denylistTest())) throw new HttpError(422, DENYLIST_MESSAGE);
+}
+
+/** A backup's text without the link fields of its link collections. */
+function withoutLinks(snap: unknown): unknown {
+  if (!snap || typeof snap !== "object" || Array.isArray(snap)) return snap;
+  const linked = Object.entries(LINK_FIELDS).flatMap(([c, fields]) => {
+    const rows = (snap as Record<string, unknown>)[c];
+    return Array.isArray(rows) ? [[c, rows.map((r) => omit(r, fields))]] : [];
+  });
+  return { ...snap, ...Object.fromEntries(linked) };
+}
+
+/** The same check for a whole backup. */
+export function assertBackupAllowed(snap: unknown): void {
+  assertAllowedByDenylist(withoutLinks(snap));
 }
 
 /**
  * Where a backup holds protected names: "tasks[0] (tsk_…).title", never the text. Null when it
- * holds none, i.e. exactly when assertAllowedByDenylist() would accept it back.
+ * holds none, i.e. exactly when assertBackupAllowed() would accept it back.
  */
 export function protectedInBackup(snap: object, max = 200): string[] | null {
   const hit = denylistTest();
-  if (!matches(snap, hit)) return null;
+  const text = withoutLinks(snap) as object;
+  if (!matches(text, hit)) return null;
   const found: string[] = [];
-  for (const [collection, rows] of Object.entries(snap)) {
+  for (const [collection, rows] of Object.entries(text)) {
     if (!Array.isArray(rows)) continue;
     for (const [i, row] of rows.entries()) {
       for (const [field, value] of Object.entries(row as object)) {
@@ -188,7 +229,7 @@ export function eventPrivacy(): { redact: (name: string) => string; line: (text:
     redact: (name) => (hit && !hit(name) ? name : PROTECTED_NAME),
     line: (text) => {
       if (hit && !hit(text)) return text;
-      const generic = /^(?:\w+ changed|Ticket (?:un)?linked)/.exec(text)?.[0];
+      const generic = /^(?:\w+ changed|(?:Ticket|PR|Session) (?:un)?linked)/.exec(text)?.[0];
       return generic && !hit?.(generic) ? generic : null;
     },
   };

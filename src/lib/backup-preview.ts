@@ -1,12 +1,14 @@
 // What the restore dialog shows before anything is sent: is this file a backup this server will
 // take, what's in it, and what restoring it would replace. Pure and client-safe — the same
 // validateBackup() the server runs, so a file that passes here passes there.
-import { BackupValidationError, validateBackup, type WorkspaceSnapshot } from "./backup";
+import { BackupValidationError, OPTIONAL_COLLECTIONS, type OptionalCollection, validateBackup, type WorkspaceSnapshot } from "./backup";
 
-export const RECORD_KINDS = ["projects", "tasks", "notes", "decisions", "links", "attachments", "tickets", "history"] as const;
+export const RECORD_KINDS = ["projects", "tasks", "notes", "decisions", "links", "attachments", ...OPTIONAL_COLLECTIONS] as const;
 export type RecordKind = (typeof RECORD_KINDS)[number];
-/** Tickets and history are absent when there are none (older backups have no such collections). */
-export type Counts = Record<Exclude<RecordKind, "tickets" | "history">, number> & { tickets?: number; history?: number };
+type CoreKind = Exclude<RecordKind, OptionalCollection>;
+/** The later collections are absent when they hold nothing (older backups don't have them). */
+export type Counts = Record<CoreKind, number> & Partial<Record<OptionalCollection, number>>;
+const isOptional = (k: RecordKind): k is OptionalCollection => (OPTIONAL_COLLECTIONS as readonly string[]).includes(k);
 
 export type BackupPreview =
   | { ok: true; counts: Counts; exportedAt: string; appVersion: string; snapshot: WorkspaceSnapshot }
@@ -14,11 +16,11 @@ export type BackupPreview =
 
 const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`;
 
-type Lists = { [K in Exclude<RecordKind, "tickets" | "history">]: readonly unknown[] } & { tickets?: readonly unknown[]; history?: readonly unknown[] };
+type Lists = Record<CoreKind, readonly unknown[]> & Partial<Record<OptionalCollection, readonly unknown[]>>;
 /** Count each collection; `counted` gives the ones the caller only has a number for. */
-export const countsOf = (s: Lists, counted: { tickets?: number; history?: number } = {}): Counts =>
+export const countsOf = (s: Lists, counted: Partial<Record<OptionalCollection, number>> = {}): Counts =>
   Object.fromEntries(
-    RECORD_KINDS.map((k) => [k, (counted as Partial<Record<RecordKind, number>>)[k] ?? s[k]?.length ?? 0] as const).filter(([k, n]) => n > 0 || (k !== "tickets" && k !== "history")),
+    RECORD_KINDS.map((k) => [k, (counted as Partial<Record<RecordKind, number>>)[k] ?? s[k]?.length ?? 0] as const).filter(([k, n]) => n > 0 || !isOptional(k)),
   ) as Counts;
 
 /** Check a chosen file: size first (before reading it), then JSON, then the backup schema. */
@@ -86,7 +88,14 @@ export async function readBackupFile(file: BackupFile, maxBytes: number): Promis
 
 /** "2 projects, 14 tasks, …" — non-zero kinds only; "nothing" when empty. */
 export function describeCounts(c: Counts): string {
-  const label = (k: RecordKind, n: number) => (k === "history" ? `history ${n === 1 ? "entry" : "entries"}` : n === 1 ? k.slice(0, -1) : k);
+  const NAMES: Partial<Record<RecordKind, [one: string, many: string]>> = {
+    history: ["history entry", "history entries"],
+    sessions: ["session link", "session links"],
+    prs: ["PR link", "PR links"],
+    recurringItems: ["recurring item", "recurring items"],
+    recurringOccurrences: ["recurring completion", "recurring completions"],
+  };
+  const label = (k: RecordKind, n: number) => NAMES[k]?.[n === 1 ? 0 : 1] ?? (n === 1 ? k.slice(0, -1) : k);
   const parts = RECORD_KINDS.flatMap((k) => (c[k] ? [`${c[k]} ${label(k, c[k])}`] : []));
   return parts.length ? parts.join(", ") : "nothing";
 }
@@ -94,11 +103,11 @@ export function describeCounts(c: Counts): string {
 export const isEmptyWorkspace = (c: Counts) => RECORD_KINDS.every((k) => !c[k]);
 
 /**
- * The tickets and history a replace would delete with nothing in the backup to take their place:
+ * The later kinds of record a replace would delete with nothing in the backup to take their place:
  * a backup from before they existed otherwise looks as complete as the workspace. Null when none.
  */
 export function lostWithoutReplacement(current: Counts, incoming: Counts): string | null {
   const lost = { projects: 0, tasks: 0, notes: 0, decisions: 0, links: 0, attachments: 0 } as Counts;
-  for (const k of ["tickets", "history"] as const) if (current[k] && !incoming[k]) lost[k] = current[k];
+  for (const k of OPTIONAL_COLLECTIONS) if (current[k] && !incoming[k]) lost[k] = current[k];
   return isEmptyWorkspace(lost) ? null : describeCounts(lost);
 }

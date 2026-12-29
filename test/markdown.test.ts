@@ -25,7 +25,7 @@ const task: Task = {
   priority: "high",
   deadline: "2027-01-15",
   assignees: [{ kind: "self", name: "me" }, { kind: "agent", name: "claude" }],
-  tickets: [],
+  tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [],
   createdAt: "2026-12-02T10:00:00.000Z",
   updatedAt: "2026-12-21T10:00:00.000Z",
 };

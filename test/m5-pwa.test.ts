@@ -267,7 +267,7 @@ describe("M5 · restore dialog checks a file before anything is sent", () => {
     assert.equal(describeCounts({ projects: 0, tasks: 0, notes: 0, decisions: 0, links: 0, attachments: 0 }), "nothing");
     assert.equal(isEmptyWorkspace(p.counts), false);
     const src = read("src/lib/backup-preview.ts");
-    assert.ok(src.includes('import { BackupValidationError, validateBackup, type WorkspaceSnapshot } from "./backup";'));
+    assert.ok(/import \{[^}]*\bvalidateBackup\b[^}]*\} from "\.\/backup";/.test(src));
   });
 
   test("dialog: replace needs an explicit acknowledgement, names what's lost, explains attachments, reloads after", () => {

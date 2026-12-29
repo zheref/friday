@@ -8,11 +8,11 @@ import type { Decision, Note, Task } from "./storage/types";
 
 // ---- edits ------------------------------------------------------------------------------------
 
-export const TASK_EDIT_FIELDS = ["title", "body", "status", "priority", "deadline", "assignees"] as const;
+export const TASK_EDIT_FIELDS = ["title", "body", "status", "priority", "deadline", "assignees", "category", "effort", "estimateMinutes", "agent"] as const;
 type EditField = (typeof TASK_EDIT_FIELDS)[number];
 export type TaskEdit = Partial<Pick<Task, EditField>>;
 
-const norm = (f: keyof Task, v: unknown) => (f === "deadline" ? v || null : v);
+const norm = (f: keyof Task, v: unknown) => (f === "deadline" ? v || null : f === "category" || f === "agent" ? (v as string | null)?.trim() || null : v);
 
 /**
  * What the task panel's Save sends: only fields the user touched (draft.ts revisions) that differ

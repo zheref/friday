@@ -242,7 +242,7 @@ describe("privacy denylist", () => {
       blocked(await call("POST", "notes", { body: { projectId: "atlas", title: "x", body: "Zorblatt" } }), "note");
       blocked(await call("POST", "decisions", { body: { projectId: "atlas", title: "x", context: "Zorblatt" } }), "decision");
       blocked(await call("POST", "links", { body: { fromProjectId: "atlas", toProjectId: "borealis", note: "Zorblatt" } }), "link");
-      blocked(await call("POST", "tasks/[id]/tickets", { params: { id: task.id }, body: { input: "https://jira.zorblatt.test/browse/A-1" } }), "ticket");
+      blocked(await call("POST", "tasks/[id]/tickets", { params: { id: task.id }, body: { input: "https://jira.zorblatt.test/browse/A-1", title: "Zorblatt login" } }), "ticket title");
       blocked(await call("POST", "tasks/[id]/history", { params: { id: task.id }, body: { body: "Zorblatt" } }), "history");
       const fd = new FormData();
       fd.set("file", new File(["x"], "zorblatt.txt"));

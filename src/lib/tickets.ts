@@ -1,5 +1,6 @@
 // Ticket references: what someone pastes → { provider, key, url }. Pure and client-safe: the
 // panel validates with the same parser the API runs. Nothing is ever fetched from Jira/GitHub.
+import { isExternalUrl, MAX_URL } from "./external-url";
 
 export const TICKET_PROVIDERS = ["jira", "github"] as const;
 export type TicketProvider = (typeof TICKET_PROVIDERS)[number];
@@ -12,7 +13,7 @@ export interface TicketReference {
   url: string | null;
 }
 
-export const MAX_TICKET_URL = 2000;
+export const MAX_TICKET_URL = MAX_URL;
 export const MAX_TICKET_TITLE = 300;
 export const TICKET_HINT = "a Jira key (ABC-123), a Jira /browse/ URL, owner/repo#45, or a GitHub issue / pull request URL";
 
@@ -26,15 +27,7 @@ const GITHUB_PATH = new RegExp(`^/(${OWNER})/(${REPO})/(issues|pull)/([1-9]\\d{0
 export const isTicketKey = (provider: TicketProvider, key: string) => (provider === "jira" ? JIRA_KEY : GITHUB_KEY).test(key);
 
 /** http(s) only and without credentials: ticket URLs become links in the UI and in exports. */
-export function isTicketUrl(v: unknown): v is string {
-  if (typeof v !== "string" || v.length > MAX_TICKET_URL || /[\s<>"\\\u0000-\u001f\u007f]/.test(v)) return false;
-  try {
-    const u = new URL(v);
-    return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password && !!u.hostname;
-  } catch {
-    return false;
-  }
-}
+export const isTicketUrl = isExternalUrl;
 
 /** Parse a pasted reference; null when it isn't one of the supported forms. */
 export function parseTicketReference(input: string): TicketReference | null {

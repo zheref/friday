@@ -54,12 +54,13 @@ friday tasks update <taskId> --body-file updated.md   # --body - reads stdin
 friday tasks update <taskId> --assignee agent:claude  # replaces the assignee list
 friday tasks update <taskId> --deadline none          # clears the deadline
 friday tasks list --priority high,urgent --due overdue --tz America/Bogota
+friday tasks update <taskId> --category backend --effort M --estimate "2h 30m" --agent "Claude Code"   # none clears
 friday tasks list --unassigned --status pending       # up for grabs
 ```
 
 - Status, in board order: `backlog` (not committed to) | `pending` (committed, not started) | `ongoing` | `reviewing` | `testing` | `completed`. Older names (`todo`, `in_progress`, `done`, `blocked`, `cancelled`) are translated; answers use the six.
 - Priority: `low | medium | high | urgent`
-- Filters: `--project`, `--status`, `--priority`, `--assignee kind[:name]` or `--unassigned`, `--due overdue|today|week|none` (with `--today YYYY-MM-DD` / `--tz Area/City`), `--q`.
+- Filters: `--project`, `--status`, `--priority`, `--assignee kind[:name]` or `--unassigned`, `--due overdue|today|week|none` (with `--today YYYY-MM-DD` / `--tz Area/City`), `--category`, `--effort XS,S,M,L,XL`, `--agent`, `--q`.
 - Assignee: `kind:name`, kind ∈ `self` (the user) | `agent` (an AI agent) | `person` (another human). `self` alone means the user.
 
 ```bash
@@ -69,9 +70,21 @@ friday tasks history list <taskId> --limit 20       # newest first; changes and 
 friday tasks history edit <taskId> <entryId> "…"    # or: history delete (soft)
 friday tickets add <taskId> ABC-123                 # or owner/repo#45, or a Jira / GitHub URL
 friday tickets list <taskId>                        # friday tickets remove <taskId> <ticketId>
+friday prs add <taskId> https://github.com/acme/api/pull/42 --title "…"      # prs list | remove
+friday sessions add <taskId> <url> --label "…"      # the AI session that worked on it; sessions list | remove
 ```
 
 - Bodies are Markdown. Keep acceptance criteria as `- [ ]` checklists and tick them as you go.
+
+## Recurring items (separate from tasks)
+
+```bash
+friday recurring due --window week                  # overdue, due and coming up, in every project
+friday recurring done <id> --note "…"               # the period due now; --period YYYY-MM-DD names another
+friday recurring skip <id>                          # undo <id> <YYYY-MM-DD> reopens it
+friday recurring create --project <id> --title "Weekly status" --cadence weekly --weekdays fri --time 16:00
+friday recurring list --project <id>                # get | update | delete <id>
+```
 
 ## Notes, decisions, links, attachments
 
@@ -114,7 +127,7 @@ browser tabs reload instead of writing into the restored data.
 2. **Claim work explicitly.** Add yourself (`agent:<name>`) and set `ongoing` when you start, then `reviewing` and `testing` as it moves on; `completed` only when acceptance criteria are met and it passed testing.
 3. **Log the why.** Non-obvious choices go in `decisions`; findings and scratch go in `notes`.
 4. **Don't delete** projects, tasks, notes or files unless the user asked. Move a dropped task to `backlog` and comment why.
-5. **Use codenames.** Never write employer, client or customer names. A 422 "privacy denylist" answer means a protected name was in the text: rewrite it with the codename.
+5. **Use codenames.** Never write employer, client or customer names in free text. Ticket, pull request and session links are exempt: store the real URLs. A 422 "privacy denylist" answer means a protected name was in the text: rewrite it with the codename.
 6. **Never put secrets** (tokens, passwords) in task bodies, notes or attachments.
 
 ## REST API (if the CLI isn't available)
@@ -132,8 +145,12 @@ On a gated server send `Authorization: Bearer $FRIDAY_ACCESS_TOKEN`.
 | seed | `POST /seed` (`?force=1`) |
 | backup | `GET /backup` · `POST /backup` (`?mode=replace`) · `GET /backup/limits` |
 | projects | `GET/POST /projects` · `GET/PATCH/DELETE /projects/:id` (`?include=context`) · `GET /projects/:id/export` (Markdown; `?format=json`) |
-| tasks | `GET /tasks?projectId=&status=a,b&priority=&assignee=agent:claude|none&due=&today=&tz=&q=` · `POST /tasks` · `GET/PATCH/DELETE /tasks/:id` · `GET /tasks/:id/export` |
+| tasks | `GET /tasks?projectId=&status=a,b&priority=&assignee=agent:claude|none&due=&today=&tz=&q=` · `POST /tasks` (or `POST /projects/:id/tasks`) · `GET/PATCH/DELETE /tasks/:id` · `GET /tasks/:id/export` |
 | task tickets | `GET/POST /tasks/:id/tickets` (`{input}` or `{provider,key,url?}`) · `DELETE /tasks/:id/tickets/:ticketId` |
+| task pull requests | `GET/POST /tasks/:id/prs` (`{url,key?,title?}`) · `DELETE /tasks/:id/prs/:prId` |
+| task sessions | `GET/POST /tasks/:id/sessions` (`{url,label?}`) · `DELETE /tasks/:id/sessions/:sessionId` |
+| recurring | `GET/POST /projects/:id/recurring` · `GET/PATCH/DELETE /recurring/:id` · `GET /recurring/due?window=today|week` · `POST /recurring/:id/occurrences` (`{status,periodKey?,note?}`) · `DELETE /recurring/:id/occurrences/:periodKey` |
+| agent skills | `GET /skill?variant=corporate|alfred` |
 | task history | `GET/POST /tasks/:id/history` (`?kind=&limit=&includeDeleted=1`; `{kind?,body}`) · `PATCH/DELETE /tasks/:id/history/:entryId` |
 | notes | `GET /notes?projectId=` · `POST /notes` · `GET/PATCH/DELETE /notes/:id` |
 | decisions | `GET /decisions?projectId=` · `POST /decisions` · `GET/PATCH/DELETE /decisions/:id` |

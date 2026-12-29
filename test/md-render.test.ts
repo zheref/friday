@@ -34,7 +34,7 @@ const ALLOWED_TAGS = new Set([
   "div", "p", "br", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "del", "code", "pre", "blockquote", "hr",
   "ul", "ol", "li", "label", "input", "a", "table", "thead", "tbody", "tr", "th", "td",
 ]);
-const ALLOWED_ATTRS = new Set(["href", "target", "rel", "class", "type", "checked", "disabled", "readOnly", "start", "data-lang", "aria-label"]);
+const ALLOWED_ATTRS = new Set(["referrerPolicy", "href", "target", "rel", "class", "type", "checked", "disabled", "readOnly", "start", "data-lang", "aria-label"]);
 
 describe("markdown preview: supported syntax", () => {
   test("headings, emphasis, inline code, strike", () => {
@@ -85,7 +85,7 @@ describe("markdown preview: supported syntax", () => {
   test("links: inline, autolinks and bare URLs (external ones open safely)", () => {
     assert.equal(
       html("[docs](https://example.com/a_(b)) <mailto:x@y.z> see https://example.com/path)."),
-      '<div><p><a href="https://example.com/a_(b)" target="_blank" rel="noopener noreferrer nofollow">docs</a> <a href="mailto:x@y.z" target="_blank" rel="noopener noreferrer nofollow">mailto:x@y.z</a> see <a href="https://example.com/path" target="_blank" rel="noopener noreferrer nofollow">https://example.com/path</a>).</p></div>',
+      '<div><p><a href="https://example.com/a_(b)" target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer">docs</a> <a href="mailto:x@y.z" target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer">mailto:x@y.z</a> see <a href="https://example.com/path" target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer">https://example.com/path</a>).</p></div>',
     );
     assert.equal(html("[here](#notes) [rel](./x.md)"), '<div><p><a href="#notes">here</a> <a href="./x.md">rel</a></p></div>');
   });
@@ -145,7 +145,7 @@ describe("markdown preview: XSS-safe by construction", () => {
   });
 
   test("images never become <img> — they render as a plain link to the image", () => {
-    assert.equal(html("![chart](https://x.example/c.png)"), '<div><p><a href="https://x.example/c.png" target="_blank" rel="noopener noreferrer nofollow">🖼 chart</a></p></div>');
+    assert.equal(html("![chart](https://x.example/c.png)"), '<div><p><a href="https://x.example/c.png" target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer">🖼 chart</a></p></div>');
   });
 
   test("safeHref allowlist", () => {

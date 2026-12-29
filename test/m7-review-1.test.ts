@@ -214,10 +214,12 @@ describe("P1 · attachments are checked as they are stored", () => {
     assert.deepEqual(await store().listAttachments({}), []);
     assert.equal((await upload("plan.txt")).status, 201);
   });
-  test("a ticket reference is checked as parsed (percent-encoded host)", async () => {
+  test("a ticket link is exempt, however its host is written; its title is not", async () => {
     deny("acme");
-    const r = await call("POST", "tasks/[id]/tickets", { params: { id: task.id }, body: { input: "https://jira.ac%6De.test/browse/A-1" } });
+    const input = "https://jira.ac%6De.test/browse/A-1";
+    const r = await call("POST", "tasks/[id]/tickets", { params: { id: task.id }, body: { input, title: "Acme login" } });
     assert.deepEqual([r.status, r.message], [422, DENYLIST_MESSAGE]);
+    assert.equal((await call("POST", "tasks/[id]/tickets", { params: { id: task.id }, body: { input } })).status, 201);
   });
 });
 
@@ -256,7 +258,7 @@ describe("P2 · restore counts include tickets and history", () => {
     const full = previewBackup(JSON.stringify(snap));
     assert.ok(full.ok);
     assert.equal(describeCounts(full.counts), "1 project, 1 task, 1 ticket, 2 history entries");
-    assert.deepEqual((await call("GET", "backup/limits", { query: "?counts" })).data.counts, { tickets: 1, history: 2 }, "the same numbers, deleted entries included");
+    assert.deepEqual((await call("GET", "backup/limits", { query: "?counts" })).data.counts, { tickets: 1, history: 2, sessions: 0, prs: 0, recurringItems: 0, recurringOccurrences: 0 }, "the same numbers, deleted entries included");
 
     delete snap.tickets;
     delete snap.history;

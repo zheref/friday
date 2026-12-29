@@ -5,13 +5,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-import { BACKUP_FORMAT, BACKUP_VERSION, BackupValidationError, type ImportReport, MAX_HISTORY_ROWS, serializeBackup, type WorkspaceSnapshot } from "../backup";
+import { BACKUP_FORMAT, BACKUP_VERSION, BackupValidationError, type ImportReport, MAX_HISTORY_ROWS, OPTIONAL_COLLECTIONS, type OptionalCollection, serializeBackup, type WorkspaceSnapshot } from "../backup";
 import { CODENAME_RULE, deriveAllowedCodename, deriveCodename, isCodename } from "../codename";
 import { APP_VERSION } from "../config";
 import { assertAllowedByDenylist, denylistTest, eventPrivacy, holdsProtectedName, PROTECTED_NAME } from "../denylist";
-import { describeTaskChanges, formerStatusNote, ticketEvent } from "../history";
+import { describeTaskChanges, formerStatusNote, prEvent, sessionEvent, ticketEvent } from "../history";
 import { isSafeFilename, toSafeFilename } from "../limits";
 import { SYMMETRIC_LINK_KINDS } from "../links";
+import { DEFAULT_TIMEZONE, isScheduledOn, mergeSchedule, scheduleProblem } from "../recurring";
 import { DEFAULT_TASK_STATUS, parseTaskStatus, TASK_LIST_ORDER, TASK_STATUSES } from "../task-status.mjs";
 import {
   type Assignee,
@@ -29,13 +30,20 @@ import {
   type Note,
   type NoteCreate,
   type NoteUpdate,
+  type OccurrenceMark,
+  type PrCreate,
   type Project,
   type ProjectContext,
   type ProjectCreate,
   type ProjectLink,
   type ProjectStatus,
   type ProjectUpdate,
+  type RecurringCreate,
+  type RecurringItem,
+  type RecurringOccurrence,
+  type RecurringUpdate,
   type SampleWorkspace,
+  type SessionCreate,
   type StorageAdapter,
   StorageError,
   type StorageHealth,
@@ -43,6 +51,8 @@ import {
   type TaskCreate,
   type TaskFilter,
   type TaskHistoryEntry,
+  type TaskPr,
+  type TaskSession,
   type TaskTicket,
   type TaskUpdate,
   type TicketCreate,
@@ -216,6 +226,61 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
       CREATE INDEX idx_tasks_project ON tasks(project_id, status);
     `);
   },
+  // v7 — Milestone 9: planning fields, AI sessions, pull requests, recurring items. Every step
+  // checks first, so running it on a database that already has some of it changes nothing.
+  (db) => {
+    const have = new Set((db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((c) => c.name));
+    const columns = {
+      category: "TEXT",
+      effort: "TEXT CHECK (effort IN ('XS','S','M','L','XL'))",
+      estimate_minutes: "INTEGER CHECK (estimate_minutes > 0)",
+      agent: "TEXT",
+    };
+    for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS task_sessions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        url TEXT NOT NULL,
+        label TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (task_id, url)
+      );
+      CREATE TABLE IF NOT EXISTS task_prs (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK (provider IN ('github','gitlab','bitbucket','azure_devops','other')),
+        key TEXT NOT NULL,
+        url TEXT NOT NULL,
+        title TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (task_id, url)
+      );
+      CREATE TABLE IF NOT EXISTS recurring_items (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        cadence TEXT NOT NULL CHECK (cadence IN ('daily','weekly','monthly')),
+        weekdays TEXT NOT NULL DEFAULT '[]',
+        month_day INTEGER CHECK (month_day BETWEEN 1 AND 31),
+        time_of_day TEXT,
+        timezone TEXT NOT NULL DEFAULT 'America/Bogota',
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_recurring_project ON recurring_items(project_id);
+      CREATE TABLE IF NOT EXISTS recurring_occurrences (
+        id TEXT PRIMARY KEY,
+        recurring_item_id TEXT NOT NULL REFERENCES recurring_items(id) ON DELETE CASCADE,
+        period_key TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('done','skipped')),
+        note TEXT,
+        acted_at TEXT NOT NULL,
+        UNIQUE (recurring_item_id, period_key)
+      );`);
+  },
 ];
 
 /** The denylist's test, or null when the list can't be read (for work that can't be refused). */
@@ -256,6 +321,15 @@ function noteFormerStatus(db: DatabaseSync, taskId: string, former: FormerStatus
           .get({ taskId, body: note.body });
   if (!known) insertHistory(db, taskId, note.kind, note.body, (last) => (last !== null && Date.parse(last) >= MAX_TIMESTAMP_MS ? last : laterThan(last)));
 }
+
+const DETAIL_TABLES: Record<OptionalCollection, string> = {
+  tickets: "task_tickets",
+  history: "task_history",
+  sessions: "task_sessions",
+  prs: "task_prs",
+  recurringItems: "recurring_items",
+  recurringOccurrences: "recurring_occurrences",
+};
 
 /** SQLite's bound-parameter ceiling is 32,766 here; stay far below it. */
 const PARAM_BATCH = 500;
@@ -530,13 +604,40 @@ export class SqliteStorageAdapter implements StorageAdapter {
     };
   }
 
-  private ticketsFor(taskIds: string[]): Map<string, TaskTicket[]> {
-    const map = new Map<string, TaskTicket[]>();
+  private toSession(r: Row): TaskSession {
+    return { id: String(r.id), taskId: String(r.task_id), url: String(r.url), label: r.label == null ? null : String(r.label), createdAt: String(r.created_at) };
+  }
+
+  private toPr(r: Row): TaskPr {
+    return {
+      id: String(r.id),
+      taskId: String(r.task_id),
+      provider: r.provider as TaskPr["provider"],
+      key: String(r.key),
+      url: String(r.url),
+      title: r.title == null ? null : String(r.title),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  private ticketsFor(taskIds: string[]) {
+    return this.detailsFor("task_tickets", taskIds, (r) => this.toTicket(r));
+  }
+  private sessionsFor(taskIds: string[]) {
+    return this.detailsFor("task_sessions", taskIds, (r) => this.toSession(r));
+  }
+  private prsFor(taskIds: string[]) {
+    return this.detailsFor("task_prs", taskIds, (r) => this.toPr(r));
+  }
+
+  /** Each task's rows of one of its link tables, oldest first. */
+  private detailsFor<T extends { taskId: string }>(table: "task_tickets" | "task_sessions" | "task_prs", taskIds: string[], read: (r: Row) => T): Map<string, T[]> {
+    const map = new Map<string, T[]>();
     for (let start = 0; start < taskIds.length; start += PARAM_BATCH) {
       const params: Row = {};
       const keys = taskIds.slice(start, start + PARAM_BATCH).map((t, i) => ((params[`t${i}`] = t), `$t${i}`));
-      for (const r of this.all(`SELECT * FROM task_tickets WHERE task_id IN (${keys.join(",")}) ORDER BY task_id, created_at, id`, params)) {
-        const t = this.toTicket(r);
+      for (const r of this.all(`SELECT * FROM ${table} WHERE task_id IN (${keys.join(",")}) ORDER BY task_id, created_at, id`, params)) {
+        const t = read(r);
         const list = map.get(t.taskId);
         if (list) list.push(t);
         else map.set(t.taskId, [t]);
@@ -549,6 +650,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const ids = rows.map((r) => String(r.id));
     const assignees = this.assigneesFor(ids);
     const tickets = this.ticketsFor(ids);
+    const sessions = this.sessionsFor(ids);
+    const prs = this.prsFor(ids);
     return rows.map((r) => ({
       id: String(r.id),
       projectId: String(r.project_id),
@@ -558,7 +661,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
       priority: r.priority as Task["priority"],
       deadline: r.deadline == null ? null : String(r.deadline),
       assignees: assignees.get(String(r.id)) ?? [],
+      category: r.category == null ? null : String(r.category),
+      effort: (r.effort ?? null) as Task["effort"],
+      estimateMinutes: r.estimate_minutes == null ? null : Number(r.estimate_minutes),
+      agent: r.agent == null ? null : String(r.agent),
       tickets: tickets.get(String(r.id)) ?? [],
+      sessions: sessions.get(String(r.id)) ?? [],
+      prs: prs.get(String(r.id)) ?? [],
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     }));
@@ -636,8 +745,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const id = newId("tsk");
     const ts = now();
     this.run(
-      `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, created_at, updated_at)
-       VALUES ($id, $projectId, $title, $body, $status, $priority, $deadline, $ts, $ts)`,
+      `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, category, effort, estimate_minutes, agent, created_at, updated_at)
+       VALUES ($id, $projectId, $title, $body, $status, $priority, $deadline, $category, $effort, $estimate, $agent, $ts, $ts)`,
       {
         id,
         projectId: input.projectId,
@@ -646,6 +755,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
         status: input.status ?? DEFAULT_TASK_STATUS,
         priority: input.priority ?? "medium",
         deadline: input.deadline ?? null,
+        category: input.category || null,
+        effort: input.effort ?? null,
+        estimate: input.estimateMinutes ?? null,
+        agent: input.agent || null,
         ts,
       },
     );
@@ -665,7 +778,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         const next = { ...cur, ...stripUndefined(changes) };
         this.run(
           `UPDATE tasks SET project_id=$projectId, title=$title, body=$body, status=$status, priority=$priority,
-             deadline=$deadline, updated_at=$ts WHERE id=$id`,
+             deadline=$deadline, category=$category, effort=$effort, estimate_minutes=$estimate, agent=$agent, updated_at=$ts WHERE id=$id`,
           {
             id,
             projectId: next.projectId,
@@ -674,6 +787,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
             status: next.status,
             priority: next.priority,
             deadline: next.deadline ?? null,
+            category: next.category || null,
+            effort: next.effort,
+            estimate: next.estimateMinutes,
+            agent: next.agent || null,
             ts: laterThan(cur.updatedAt),
           },
         );
@@ -748,6 +865,228 @@ export class SqliteStorageAdapter implements StorageAdapter {
       this.run("DELETE FROM task_tickets WHERE id = $ticketId", { ticketId });
       this.writeTicketEvent(taskId, "unlinked", this.toTicket(r));
       this.touchTask(taskId);
+      return true;
+    });
+  }
+
+  // ---- AI sessions and pull requests ----------------------------------------
+
+  /**
+   * Insert one link of a task: refused when the task already has that URL, stamped later than its
+   * others (so "oldest first" never ties), recorded as an event.
+   */
+  private addTaskUrl(table: "task_sessions" | "task_prs", id: string, taskId: string, url: string, fields: Row, event: (redact: (s: string) => string) => string): Row | null {
+    return this.guard(() =>
+      this.tx(() => {
+        if (!this.taskExists(taskId)) return null;
+        if (this.get(`SELECT 1 AS x FROM ${table} WHERE task_id = $taskId AND url = $url`, { taskId, url })) {
+          throw new StorageError("That URL is already linked to this task", "conflict");
+        }
+        const last = this.get(`SELECT MAX(created_at) AS at FROM ${table} WHERE task_id = $taskId`, { taskId })?.at;
+        const names = Object.keys(fields);
+        this.run(`INSERT INTO ${table} (id, task_id, url, created_at, ${names.join(", ")}) VALUES ($id, $taskId, $url, $ts, ${names.map((n) => `$${n}`).join(", ")})`, {
+          ...fields,
+          id,
+          taskId,
+          url,
+          ts: laterThan(typeof last === "string" ? last : null),
+        });
+        const privacy = eventPrivacy();
+        this.writeEvent(taskId, privacy.line(event(privacy.redact)));
+        this.touchTask(taskId);
+        return this.get(`SELECT * FROM ${table} WHERE id = $id`, { id })!;
+      }),
+    );
+  }
+
+  private removeTaskUrl(table: "task_sessions" | "task_prs", id: string, taskId: string, event: (r: Row, redact: (s: string) => string) => string): boolean {
+    return this.tx(() => {
+      const r = this.get(`SELECT * FROM ${table} WHERE id = $id AND task_id = $taskId`, { id, taskId });
+      if (!r) return false;
+      this.run(`DELETE FROM ${table} WHERE id = $id`, { id });
+      const privacy = eventPrivacy();
+      this.writeEvent(taskId, privacy.line(event(r, privacy.redact)));
+      this.touchTask(taskId);
+      return true;
+    });
+  }
+
+  async listSessions(taskId: string): Promise<TaskSession[] | null> {
+    return this.taskExists(taskId) ? (this.sessionsFor([taskId]).get(taskId) ?? []) : null;
+  }
+
+  async addSession(taskId: string, input: SessionCreate): Promise<TaskSession | null> {
+    const label = input.label || null;
+    const r = this.addTaskUrl("task_sessions", newId("ses"), taskId, input.url, { label }, (redact) => sessionEvent("linked", { label }, redact));
+    return r && this.toSession(r);
+  }
+
+  async removeSession(taskId: string, sessionId: string): Promise<boolean> {
+    return this.removeTaskUrl("task_sessions", sessionId, taskId, (r, redact) => sessionEvent("unlinked", this.toSession(r), redact));
+  }
+
+  async listPrs(taskId: string): Promise<TaskPr[] | null> {
+    return this.taskExists(taskId) ? (this.prsFor([taskId]).get(taskId) ?? []) : null;
+  }
+
+  async addPr(taskId: string, input: PrCreate): Promise<TaskPr | null> {
+    const { provider, key, url } = input;
+    const r = this.addTaskUrl("task_prs", newId("pr"), taskId, url, { provider, key, title: input.title || null }, (redact) => prEvent("linked", input, redact));
+    return r && this.toPr(r);
+  }
+
+  async removePr(taskId: string, prId: string): Promise<boolean> {
+    return this.removeTaskUrl("task_prs", prId, taskId, (r, redact) => prEvent("unlinked", this.toPr(r), redact));
+  }
+
+  // ---- recurring items ------------------------------------------------------
+
+  private toRecurring(r: Row): RecurringItem {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      title: String(r.title),
+      notes: String(r.notes),
+      cadence: r.cadence as RecurringItem["cadence"],
+      weekdays: parseJson<number[]>(r.weekdays, []),
+      monthDay: r.month_day == null ? null : Number(r.month_day),
+      timeOfDay: r.time_of_day == null ? null : String(r.time_of_day),
+      timezone: String(r.timezone),
+      active: Number(r.active) === 1,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  private toOccurrence(r: Row): RecurringOccurrence {
+    return {
+      id: String(r.id),
+      recurringItemId: String(r.recurring_item_id),
+      periodKey: String(r.period_key),
+      status: r.status as RecurringOccurrence["status"],
+      note: r.note == null ? null : String(r.note),
+      actedAt: String(r.acted_at),
+    };
+  }
+
+  /** Insert or replace an item's row (inside the caller's transaction); refuses a schedule that names no day. */
+  private writeRecurring(i: RecurringItem) {
+    const problem = scheduleProblem(i);
+    if (problem) throw new StorageError(problem, "invalid");
+    this.run(
+      `INSERT INTO recurring_items (id, project_id, title, notes, cadence, weekdays, month_day, time_of_day, timezone, active, created_at, updated_at)
+       VALUES ($id, $p, $title, $notes, $cadence, $weekdays, $monthDay, $timeOfDay, $timezone, $active, $c, $u)
+       ON CONFLICT (id) DO UPDATE SET title=$title, notes=$notes, cadence=$cadence, weekdays=$weekdays, month_day=$monthDay,
+         time_of_day=$timeOfDay, timezone=$timezone, active=$active, updated_at=$u`,
+      {
+        id: i.id, p: i.projectId, title: i.title, notes: i.notes, cadence: i.cadence, weekdays: JSON.stringify(i.weekdays), monthDay: i.monthDay,
+        timeOfDay: i.timeOfDay, timezone: i.timezone, active: i.active ? 1 : 0, c: i.createdAt, u: i.updatedAt,
+      },
+    );
+  }
+
+  async listRecurring(filter: { projectId?: string } = {}): Promise<RecurringItem[]> {
+    return this.all(`SELECT * FROM recurring_items ${filter.projectId ? "WHERE project_id = $p" : ""} ORDER BY active DESC, title COLLATE NOCASE, id`, filter.projectId ? { p: filter.projectId } : {}).map((r) =>
+      this.toRecurring(r),
+    );
+  }
+
+  async getRecurring(id: string): Promise<RecurringItem | null> {
+    return this.readRecurring(id);
+  }
+
+  private readRecurring(id: string): RecurringItem | null {
+    const r = this.get("SELECT * FROM recurring_items WHERE id = $id", { id });
+    return r ? this.toRecurring(r) : null;
+  }
+
+  async createRecurring(input: RecurringCreate): Promise<RecurringItem> {
+    return this.guard(() =>
+      this.tx(() => {
+        this.requireProject(input.projectId);
+        const id = newId("rec");
+        const ts = now();
+        this.writeRecurring({
+          id,
+          projectId: input.projectId,
+          title: input.title,
+          notes: input.notes ?? "",
+          ...mergeSchedule(null, stripUndefined(input)),
+          timeOfDay: input.timeOfDay ?? null,
+          timezone: input.timezone ?? DEFAULT_TIMEZONE,
+          active: input.active ?? true,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+        this.touchProject(input.projectId);
+        return this.readRecurring(id)!;
+      }),
+    );
+  }
+
+  async updateRecurring(id: string, input: RecurringUpdate): Promise<RecurringItem | null> {
+    return this.guard(() =>
+      this.tx(() => {
+        const cur = this.readRecurring(id);
+        if (!cur) return null;
+        const changes = stripUndefined(input);
+        this.writeRecurring({ ...cur, ...changes, ...mergeSchedule(cur, changes), updatedAt: laterThan(cur.updatedAt) });
+        this.touchProject(cur.projectId);
+        return this.readRecurring(id);
+      }),
+    );
+  }
+
+  async deleteRecurring(id: string): Promise<boolean> {
+    return this.tx(() => {
+      const cur = this.readRecurring(id);
+      if (!cur) return false;
+      this.run("DELETE FROM recurring_items WHERE id = $id", { id });
+      this.touchProject(cur.projectId);
+      return true;
+    });
+  }
+
+  async listOccurrences(filter: { recurringItemId?: string; projectId?: string; since?: string } = {}): Promise<RecurringOccurrence[]> {
+    const where: string[] = [];
+    const params: Row = {};
+    const add = (sql: string, name: string, value: string | undefined) => {
+      if (value === undefined) return;
+      where.push(sql);
+      params[name] = value;
+    };
+    add("recurring_item_id = $item", "item", filter.recurringItemId);
+    add("recurring_item_id IN (SELECT id FROM recurring_items WHERE project_id = $project)", "project", filter.projectId);
+    add("period_key >= $since", "since", filter.since);
+    return this.all(`SELECT * FROM recurring_occurrences ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY period_key DESC, id`, params).map((r) => this.toOccurrence(r));
+  }
+
+  async markOccurrence(itemId: string, input: OccurrenceMark): Promise<{ occurrence: RecurringOccurrence; created: boolean } | null> {
+    return this.guard(() =>
+      this.tx(() => {
+        const item = this.readRecurring(itemId);
+        if (!item) return null;
+        const at = { itemId, periodKey: input.periodKey };
+        const row = () => this.get("SELECT * FROM recurring_occurrences WHERE recurring_item_id = $itemId AND period_key = $periodKey", at);
+        const created = !row();
+        // A recorded day can still be corrected after the schedule moved away from it.
+        if (created && !isScheduledOn(item, input.periodKey)) throw new StorageError(`This item isn't scheduled on ${input.periodKey}`, "invalid");
+        this.run(
+          `INSERT INTO recurring_occurrences (id, recurring_item_id, period_key, status, note, acted_at) VALUES ($id, $itemId, $periodKey, $status, $note, $ts)
+           ON CONFLICT (recurring_item_id, period_key) DO UPDATE SET status = $status, note = $note, acted_at = $ts`,
+          { ...at, id: newId("occ"), status: input.status, note: input.note || null, ts: now() },
+        );
+        this.touchProject(item.projectId);
+        return { occurrence: this.toOccurrence(row()!), created };
+      }),
+    );
+  }
+
+  async clearOccurrence(itemId: string, periodKey: string): Promise<boolean> {
+    return this.tx(() => {
+      const item = this.readRecurring(itemId);
+      if (!item || !this.run("DELETE FROM recurring_occurrences WHERE recurring_item_id = $itemId AND period_key = $periodKey", { itemId, periodKey }).changes) return false;
+      this.touchProject(item.projectId);
       return true;
     });
   }
@@ -1204,9 +1543,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return ids.map((id) => this.readProject(id)!);
   }
 
-  async countTicketsAndHistory(): Promise<{ tickets: number; history: number }> {
-    const r = this.get("SELECT (SELECT COUNT(*) FROM task_tickets) AS tickets, (SELECT COUNT(*) FROM task_history) AS history")!;
-    return { tickets: Number(r.tickets), history: Number(r.history) };
+  async countDetails(): Promise<Record<OptionalCollection, number>> {
+    const r = this.get(`SELECT ${OPTIONAL_COLLECTIONS.map((c) => `(SELECT COUNT(*) FROM ${DETAIL_TABLES[c]}) AS ${c}`).join(", ")}`)!;
+    return Object.fromEntries(OPTIONAL_COLLECTIONS.map((c) => [c, Number(r[c])])) as Record<OptionalCollection, number>;
   }
 
   async isEmpty(): Promise<boolean> {
@@ -1232,14 +1571,18 @@ export class SqliteStorageAdapter implements StorageAdapter {
       exportedAt: now(),
       app: { name: "friday", version: appVersion, schemaVersion: Number(user_version) },
       projects: this.all("SELECT * FROM projects ORDER BY created_at, id").map((r) => this.toProject(r)),
-      // Tickets have their own collection: a task row stays the shape older backups have.
-      tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")).map(({ tickets: _, ...t }) => t),
+      // Tickets, sessions and pull requests have their own collections.
+      tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")).map(({ tickets: _t, sessions: _s, prs: _p, ...t }) => t),
       notes: this.all("SELECT * FROM notes ORDER BY created_at, id").map((r) => this.toNote(r)),
       decisions: this.all("SELECT * FROM decisions ORDER BY created_at, id").map((r) => this.toDecision(r)),
       links: this.all("SELECT * FROM project_links ORDER BY created_at, id").map((r) => this.toLink(r)),
       attachments: this.all("SELECT * FROM attachments ORDER BY created_at, id").map((r) => this.toAttachment(r)),
       tickets: this.all("SELECT * FROM task_tickets ORDER BY created_at, id").map((r) => this.toTicket(r)),
       history: this.all("SELECT * FROM task_history ORDER BY created_at, id").map((r) => this.toHistory(r)),
+      sessions: this.all("SELECT * FROM task_sessions ORDER BY created_at, id").map((r) => this.toSession(r)),
+      prs: this.all("SELECT * FROM task_prs ORDER BY created_at, id").map((r) => this.toPr(r)),
+      recurringItems: this.all("SELECT * FROM recurring_items ORDER BY created_at, id").map((r) => this.toRecurring(r)),
+      recurringOccurrences: this.all("SELECT * FROM recurring_occurrences ORDER BY period_key, id").map((r) => this.toOccurrence(r)),
     };
   }
 
@@ -1309,7 +1652,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         this.run("UPDATE meta SET value = $e WHERE key = 'epoch'", { e: String(Math.max(Date.now(), prevEpoch + 1)) });
         if (!empty) {
           // Children first is unnecessary with cascades, but explicit is clearer.
-          for (const t of ["task_history", "task_tickets", "task_assignees", "attachments", "project_links", "decisions", "notes", "tasks", "projects"]) {
+          for (const t of [...Object.values(DETAIL_TABLES).reverse(), "task_assignees", "attachments", "project_links", "decisions", "notes", "tasks", "projects"]) {
             this.db.exec(`DELETE FROM ${t}`);
           }
         }
@@ -1331,9 +1674,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
           if (!status) throw new StorageError(`Task ${t.id} has an unknown status`, "invalid");
           if (status.former) former.push([t.id, status.former]);
           this.run(
-            `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, created_at, updated_at)
-             VALUES ($id, $p, $title, $body, $status, $priority, $deadline, $c, $u)`,
-            { id: t.id, p: t.projectId, title: t.title, body: t.body, status: status.status, priority: t.priority, deadline: t.deadline, c: t.createdAt, u: t.updatedAt },
+            `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, category, effort, estimate_minutes, agent, created_at, updated_at)
+             VALUES ($id, $p, $title, $body, $status, $priority, $deadline, $category, $effort, $estimate, $agent, $c, $u)`,
+            {
+              id: t.id, p: t.projectId, title: t.title, body: t.body, status: status.status, priority: t.priority, deadline: t.deadline,
+              category: t.category ?? null, effort: t.effort ?? null, estimate: t.estimateMinutes ?? null, agent: t.agent ?? null, c: t.createdAt, u: t.updatedAt,
+            },
           );
           this.writeAssignees(t.id, t.assignees);
         }
@@ -1341,6 +1687,22 @@ export class SqliteStorageAdapter implements StorageAdapter {
           this.run(
             "INSERT INTO task_tickets (id, task_id, provider, key, url, title, created_at) VALUES ($id, $t, $provider, $key, $url, $title, $c)",
             { id: t.id, t: t.taskId, provider: t.provider, key: t.key, url: t.url, title: t.title, c: t.createdAt },
+          );
+        }
+        for (const s of snap.sessions ?? []) {
+          this.run("INSERT INTO task_sessions (id, task_id, url, label, created_at) VALUES ($id, $t, $url, $label, $c)", { id: s.id, t: s.taskId, url: s.url, label: s.label, c: s.createdAt });
+        }
+        for (const p of snap.prs ?? []) {
+          this.run(
+            "INSERT INTO task_prs (id, task_id, provider, key, url, title, created_at) VALUES ($id, $t, $provider, $key, $url, $title, $c)",
+            { id: p.id, t: p.taskId, provider: p.provider, key: p.key, url: p.url, title: p.title, c: p.createdAt },
+          );
+        }
+        for (const i of snap.recurringItems ?? []) this.writeRecurring(i);
+        for (const o of snap.recurringOccurrences ?? []) {
+          this.run(
+            "INSERT INTO recurring_occurrences (id, recurring_item_id, period_key, status, note, acted_at) VALUES ($id, $i, $k, $status, $note, $at)",
+            { id: o.id, i: o.recurringItemId, k: o.periodKey, status: o.status, note: o.note, at: o.actedAt },
           );
         }
         for (const h of snap.history ?? []) {
@@ -1404,8 +1766,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         decisions: snap.decisions.length,
         links: snap.links.length,
         attachments: keepAttachments.length,
-        ...(snap.tickets?.length ? { tickets: snap.tickets.length } : {}),
-        ...(snap.history?.length ? { history: snap.history.length } : {}),
+        ...Object.fromEntries(OPTIONAL_COLLECTIONS.flatMap((c) => (snap[c]?.length ? [[c, snap[c].length]] : []))),
       },
       skippedAttachments,
     };
@@ -1424,12 +1785,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
   async getProjectContext(id: string): Promise<ProjectContext | null> {
     const project = await this.getProject(id);
     if (!project) return null;
-    const [tasks, notes, decisions, links, attachments, all] = await Promise.all([
+    const [tasks, notes, decisions, links, attachments, recurring, all] = await Promise.all([
       this.listTasks({ projectId: id }),
       this.listNotes({ projectId: id }),
       this.listDecisions({ projectId: id }),
       this.listLinks({ projectId: id }),
       this.listAttachments({ projectId: id }),
+      this.listRecurring({ projectId: id }),
       this.listProjects(),
     ]);
     const byId = new Map(all.map((p) => [p.id, p]));
@@ -1439,6 +1801,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       notes,
       decisions,
       attachments,
+      recurring,
       links: {
         outgoing: links.filter((l) => l.fromProjectId === id).map((l) => ({ ...l, project: byId.get(l.toProjectId) ?? null })),
         incoming: links.filter((l) => l.toProjectId === id).map((l) => ({ ...l, project: byId.get(l.fromProjectId) ?? null })),

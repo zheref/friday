@@ -1,5 +1,4 @@
 import { ENUMS, HttpError, handle, idParam, notFound, ok, oneOf, readJson, str } from "@/lib/api";
-import { assertAllowedByDenylist } from "@/lib/denylist";
 import { getStorage } from "@/lib/storage";
 import { isTicketUrl, MAX_TICKET_TITLE, MAX_TICKET_URL, parseTicketReference, TICKET_HINT } from "@/lib/tickets";
 
@@ -15,10 +14,13 @@ export const GET = handle<P>(async (_req, { id }) => {
   return ok(tickets);
 });
 
-/** { input, title? } — a pasted key or URL — or, explicitly, { provider, key, url?, title? }. */
+/**
+ * { input, title? } — a pasted key or URL — or, explicitly, { provider, key, url?, title? }. The
+ * reference itself isn't checked for protected names: it must parse as a key or a URL below.
+ */
 export const POST = handle<P>(async (req, { id }) => {
   idParam(id, "Task", "tsk");
-  const b = await readJson(req, { allowed: ["input", "provider", "key", "url", "title"] });
+  const b = await readJson(req, { allowed: ["input", "provider", "key", "url", "title"], links: ["input", "key", "url"] });
   const explicit = b.provider !== undefined || b.key !== undefined || b.url !== undefined;
   if (b.input !== undefined && explicit) throw new HttpError(400, 'Send either "input" or "provider" + "key" (+ "url"), not both');
   if (b.input === undefined && !explicit) throw new HttpError(400, `"input" is required: ${TICKET_HINT}`);
@@ -31,8 +33,6 @@ export const POST = handle<P>(async (req, { id }) => {
   if (provider && ref.provider !== provider) throw new HttpError(400, `"key" is not a ${provider} ticket`);
   const url = str(b, "url", { max: MAX_TICKET_URL })?.trim();
   if (url && !isTicketUrl(url)) throw new HttpError(400, '"url" must be an http(s) URL without credentials');
-
-  assertAllowedByDenylist(ref); // parsing decodes: "ac%6De.test" in the input is "acme.test" here
 
   const ticket = await getStorage().addTicket(id, {
     provider: ref.provider,

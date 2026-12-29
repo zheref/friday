@@ -1,5 +1,5 @@
 import {
-  assignees, ENUMS, handle, idParam, notFound, nullableDate, ok, oneOf, optionalProject, readJson, requiredIfPresent, str, taskStatus,
+  handle, idParam, notFound, ok, optionalProject, readJson, requiredIfPresent, TASK_FIELDS, taskFields,
 } from "@/lib/api";
 import { getStorage } from "@/lib/storage";
 
@@ -17,15 +17,11 @@ export const GET = handle<P>(async (_req, { id }) => {
 
 export const PATCH = handle<P>(async (req, { id }) => {
   idParam(id, "Task", "tsk");
-  const b = await readJson(req, { allowed: ["projectId", "title", "body", "status", "priority", "deadline", "assignees"] });
+  const b = await readJson(req, { allowed: ["projectId", ...TASK_FIELDS] });
   const t = await getStorage().updateTask(id, {
     projectId: await optionalProject(b, "projectId"),
     title: requiredIfPresent(b, "title", 300),
-    body: str(b, "body"),
-    ...taskStatus(b),
-    priority: oneOf(b, "priority", ENUMS.TASK_PRIORITIES),
-    deadline: nullableDate(b, "deadline"),
-    assignees: assignees(b),
+    ...taskFields(b),
   });
   if (!t) throw notFound("Task");
   return ok(t);

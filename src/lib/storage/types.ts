@@ -1,12 +1,15 @@
 // Friday domain model + the storage contract every backend must honour.
 // Nothing outside src/lib/storage should know which backend is in use.
 
-import type { ImportReport, WorkspaceSnapshot } from "../backup";
+import type { ImportReport, OptionalCollection, WorkspaceSnapshot } from "../backup";
 import type { HistoryKind, UserHistoryKind } from "../history";
 import { type FormerStatus, TASK_STATUSES, type TaskStatus } from "../task-status.mjs";
+import type { PrProvider } from "../prs";
+import type { RecurringItem, RecurringOccurrence, Schedule } from "../recurring";
+import type { Effort } from "../task-fields";
 import type { TicketProvider } from "../tickets";
 
-export type { FormerStatus, HistoryKind, TaskStatus, TicketProvider, UserHistoryKind };
+export type { Effort, FormerStatus, HistoryKind, PrProvider, RecurringItem, RecurringOccurrence, TaskStatus, TicketProvider, UserHistoryKind };
 export { TASK_STATUSES };
 
 export const PROJECT_STATUSES = ["active", "paused", "completed", "archived"] as const;
@@ -51,6 +54,26 @@ export interface TaskTicket {
   createdAt: string;
 }
 
+/** A link to an AI session that worked on a task. */
+export interface TaskSession {
+  id: string;
+  taskId: string;
+  url: string;
+  label: string | null;
+  createdAt: string;
+}
+
+/** A link to a pull request (never fetched). `key` is short: "api#42". */
+export interface TaskPr {
+  id: string;
+  taskId: string;
+  provider: PrProvider;
+  key: string;
+  url: string;
+  title: string | null;
+  createdAt: string;
+}
+
 export interface TaskHistoryEntry {
   id: string;
   taskId: string;
@@ -71,7 +94,15 @@ export interface Task {
   priority: TaskPriority;
   deadline: string | null; // ISO date (YYYY-MM-DD) or datetime
   assignees: Assignee[];
-  tickets: TaskTicket[]; // oldest link first
+  category: string | null;
+  effort: Effort | null;
+  estimateMinutes: number | null;
+  /** The AI agent (and session) that works on it, e.g. "Claude Code · Yuno"; assignees are separate. */
+  agent: string | null;
+  // Links, oldest first.
+  tickets: TaskTicket[];
+  sessions: TaskSession[];
+  prs: TaskPr[];
   createdAt: string;
   updatedAt: string;
 }
@@ -128,8 +159,8 @@ export type ProjectUpdate = Partial<Pick<Project, "name" | "codename" | "descrip
 interface AsFormer {
   formerStatus?: FormerStatus;
 }
-export type TaskCreate = Pick<Task, "projectId" | "title"> &
-  Partial<Pick<Task, "body" | "status" | "priority" | "deadline" | "assignees">> & AsFormer;
+type TaskFields = Pick<Task, "body" | "status" | "priority" | "deadline" | "assignees" | "category" | "effort" | "estimateMinutes" | "agent">;
+export type TaskCreate = Pick<Task, "projectId" | "title"> & Partial<TaskFields> & AsFormer;
 /** Records to create together; each names its project by position in `projects`. */
 export interface SampleWorkspace {
   projects: ProjectCreate[];
@@ -139,7 +170,7 @@ export interface SampleWorkspace {
   links: (Omit<LinkCreate, "fromProjectId" | "toProjectId"> & { from: number; to: number })[];
 }
 
-export type TaskUpdate = Partial<Pick<Task, "title" | "body" | "status" | "priority" | "deadline" | "assignees" | "projectId">> & AsFormer;
+export type TaskUpdate = Partial<TaskFields & Pick<Task, "title" | "projectId">> & AsFormer;
 
 export interface TaskFilter {
   projectId?: string;
@@ -152,6 +183,14 @@ export interface TaskFilter {
 }
 
 export type TicketCreate = Pick<TaskTicket, "provider" | "key"> & Partial<Pick<TaskTicket, "url" | "title">>;
+
+export type SessionCreate = Pick<TaskSession, "url"> & Partial<Pick<TaskSession, "label">>;
+export type PrCreate = Pick<TaskPr, "provider" | "key" | "url"> & Partial<Pick<TaskPr, "title">>;
+
+type RecurringFields = Schedule & Pick<RecurringItem, "notes" | "timeOfDay" | "timezone" | "active">;
+export type RecurringCreate = Pick<RecurringItem, "projectId" | "title" | "cadence"> & Partial<RecurringFields>;
+export type RecurringUpdate = Partial<RecurringFields & Pick<RecurringItem, "title">>;
+export type OccurrenceMark = Pick<RecurringOccurrence, "periodKey" | "status"> & Partial<Pick<RecurringOccurrence, "note">>;
 
 export interface HistoryFilter {
   kind?: HistoryKind[];
@@ -188,6 +227,7 @@ export interface ProjectContext {
   decisions: Decision[];
   links: { outgoing: (ProjectLink & { project: Project | null })[]; incoming: (ProjectLink & { project: Project | null })[] };
   attachments: Attachment[];
+  recurring: RecurringItem[];
 }
 
 export interface StorageHealth {
@@ -223,11 +263,32 @@ export interface StorageAdapter {
   updateTask(id: string, input: TaskUpdate): Promise<Task | null>;
   deleteTask(id: string): Promise<boolean>;
 
-  // Tickets and history belong to one task: a task (or an entry of another task) that doesn't
-  // exist is null / false. Linking, unlinking and tracked task changes record `event` entries.
+  // Tickets, sessions, pull requests and history belong to one task: a task (or an entry of another
+  // task) that doesn't exist is null / false. Linking, unlinking and tracked task changes record
+  // `event` entries.
   listTickets(taskId: string): Promise<TaskTicket[] | null>;
   addTicket(taskId: string, input: TicketCreate): Promise<TaskTicket | null>;
   removeTicket(taskId: string, ticketId: string): Promise<boolean>;
+  listSessions(taskId: string): Promise<TaskSession[] | null>;
+  addSession(taskId: string, input: SessionCreate): Promise<TaskSession | null>;
+  removeSession(taskId: string, sessionId: string): Promise<boolean>;
+  listPrs(taskId: string): Promise<TaskPr[] | null>;
+  addPr(taskId: string, input: PrCreate): Promise<TaskPr | null>;
+  removePr(taskId: string, prId: string): Promise<boolean>;
+
+  // Recurring items are their own records, never tasks.
+  listRecurring(filter?: { projectId?: string }): Promise<RecurringItem[]>;
+  getRecurring(id: string): Promise<RecurringItem | null>;
+  createRecurring(input: RecurringCreate): Promise<RecurringItem>;
+  /** Refuses (invalid) a change that would leave no valid schedule. */
+  updateRecurring(id: string, input: RecurringUpdate): Promise<RecurringItem | null>;
+  deleteRecurring(id: string): Promise<boolean>;
+  /** Newest period first. `since`: only periods from that day on. */
+  listOccurrences(filter?: { recurringItemId?: string; projectId?: string; since?: string }): Promise<RecurringOccurrence[]>;
+  /** Record a period as done or skipped, replacing what it had. Null: no such item. Refuses (invalid) a day the item isn't scheduled on. */
+  markOccurrence(itemId: string, input: OccurrenceMark): Promise<{ occurrence: RecurringOccurrence; created: boolean } | null>;
+  /** Undo: forget what was recorded for a period. */
+  clearOccurrence(itemId: string, periodKey: string): Promise<boolean>;
 
   /** Newest first, without soft-deleted entries unless asked. */
   listHistory(taskId: string, filter?: HistoryFilter): Promise<TaskHistoryEntry[] | null>;
@@ -267,8 +328,8 @@ export interface StorageAdapter {
   isEmpty(): Promise<boolean>;
   /** Create a set of linked records in one transaction: a refused one leaves nothing behind. */
   createSample(sample: SampleWorkspace): Promise<Project[]>;
-  /** Every stored ticket and history entry, deleted ones included (as a backup holds them). */
-  countTicketsAndHistory(): Promise<{ tickets: number; history: number }>;
+  /** Every stored record that no list endpoint gives in one call (as a backup holds them). */
+  countDetails(): Promise<Record<OptionalCollection, number>>;
   /** Full, consistent snapshot of every record (attachment metadata only). */
   exportWorkspace(appVersion: string): Promise<WorkspaceSnapshot>;
   /**

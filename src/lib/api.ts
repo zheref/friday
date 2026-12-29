@@ -15,14 +15,19 @@ import {
   DECISION_STATUSES,
   LINK_KINDS,
   PROJECT_STATUSES,
+  type RecurringUpdate,
   StorageError,
   TASK_PRIORITIES,
   TASK_STATUSES,
+  type TaskUpdate,
   UnsupportedStorageAdapterError,
   getStorage,
 } from "./storage";
 import { forWorkspace, STALE_WRITE_MESSAGE } from "./storage/write-context";
 import { type FormerStatus, parseTaskStatus, type TaskStatus } from "./task-status.mjs";
+import { isExternalUrl, MAX_URL } from "./external-url";
+import { CADENCES, isMonthDay, isTimeOfDay, isTimeZone, isWeekdays, isYmd, MAX_RECURRING_NOTES, OCCURRENCE_STATUSES } from "./recurring";
+import { EFFORTS, ESTIMATE_HINT, isEstimate, MAX_AGENT, MAX_CATEGORY, MAX_ESTIMATE, parseEstimate } from "./task-fields";
 import { TICKET_PROVIDERS } from "./tickets";
 
 export { HttpError };
@@ -209,8 +214,10 @@ export async function readFormLimited(req: Request, max: number): Promise<FormDa
 /**
  * A JSON object body: size-capped, unknown fields refused, and checked against the privacy
  * denylist (`denylist: false` only for a body that is never stored — the login token).
+ * `links` names the canonical link fields of this body, which are stored verbatim and not checked:
+ * the route must refuse any value there that isn't a URL or a key.
  */
-export async function readJson(req: Request, opts: { allowed?: readonly string[]; maxBytes?: number; denylist?: boolean } = {}): Promise<Record<string, unknown>> {
+export async function readJson(req: Request, opts: { allowed?: readonly string[]; maxBytes?: number; denylist?: boolean; links?: readonly string[] } = {}): Promise<Record<string, unknown>> {
   const type = req.headers.get("content-type") ?? "";
   if (!type.toLowerCase().includes("application/json")) throw new HttpError(415, "Expected Content-Type: application/json");
   const text = await readTextLimited(req, opts.maxBytes ?? MAX_JSON_BYTES);
@@ -227,7 +234,7 @@ export async function readJson(req: Request, opts: { allowed?: readonly string[]
       throw new HttpError(400, `Unknown field(s): ${unknown.join(", ")}. Allowed: ${opts.allowed.join(", ")}`);
     }
   }
-  if (opts.denylist !== false) assertAllowedByDenylist(body);
+  if (opts.denylist !== false) assertAllowedByDenylist(body, opts.links);
   return body as Record<string, unknown>;
 }
 
@@ -405,6 +412,75 @@ export function parseAssignee(v: unknown): Assignee {
   return { kind: kind as Assignee["kind"], name: name.trim() };
 }
 
+/** A short label that `null` or "" clears: one line, and checked as stored (joined lines can spell a name). */
+function label(b: Body, key: string, max: number): string | null | undefined {
+  if (b[key] === null) return null;
+  // Room for the spaces around it: the limit is on what is stored.
+  const v = str(b, key, { max: max * 4 })?.replace(/\s+/g, " ").trim();
+  if (v === undefined) return undefined;
+  if (v.length > max) throw new HttpError(400, `"${key}" exceeds ${max} characters`);
+  assertAllowedByDenylist(v);
+  return v || null;
+}
+
+/** `estimateMinutes` (a number) or `estimate` ("2h 30m"); null or "" clears. */
+function estimate(b: Body): number | null | undefined {
+  const { estimateMinutes: minutes, estimate: text } = b;
+  if (minutes !== undefined && text !== undefined) throw new HttpError(400, 'Send either "estimateMinutes" or "estimate", not both');
+  if (minutes === null || text === null) return null;
+  if (minutes !== undefined) {
+    if (!isEstimate(minutes)) throw new HttpError(400, `"estimateMinutes" must be a whole number from 1 to ${MAX_ESTIMATE}, or null`);
+    return minutes;
+  }
+  if (text === undefined) return undefined;
+  const parsed = typeof text === "string" ? parseEstimate(text) : undefined;
+  if (parsed === undefined) throw new HttpError(400, `"estimate" must be a duration ${ESTIMATE_HINT}`);
+  return parsed;
+}
+
+/** Everything a task holds besides its project and title: the fields every task route accepts. */
+export const TASK_FIELDS = ["title", "body", "status", "priority", "deadline", "assignees", "category", "effort", "estimateMinutes", "estimate", "agent"] as const;
+export function taskFields(b: Body): Omit<TaskUpdate, "title" | "projectId"> {
+  return {
+    body: str(b, "body"),
+    ...taskStatus(b),
+    priority: oneOf(b, "priority", TASK_PRIORITIES),
+    deadline: nullableDate(b, "deadline"),
+    assignees: assignees(b),
+    category: label(b, "category", MAX_CATEGORY),
+    effort: b.effort === null || b.effort === "" ? null : oneOf(b, "effort", EFFORTS),
+    estimateMinutes: estimate(b),
+    agent: label(b, "agent", MAX_AGENT),
+  };
+}
+
+/** An http(s) link, stored exactly as sent. */
+export function externalUrl(b: Body, key = "url"): string {
+  const url = str(b, key, { required: true, max: MAX_URL });
+  if (!isExternalUrl(url)) throw new HttpError(400, `"${key}" must be an http(s) URL without credentials`);
+  return url;
+}
+
+export const RECURRING_FIELDS = ["title", "notes", "cadence", "weekdays", "monthDay", "timeOfDay", "timezone", "active"] as const;
+export function recurringFields(b: Body): Omit<RecurringUpdate, "title"> {
+  const check = <T>(key: string, valid: (v: unknown) => v is T, rule: string): T | undefined => {
+    const v = b[key];
+    if (v === undefined) return undefined;
+    if (!valid(v)) throw new HttpError(400, `"${key}" must be ${rule}`);
+    return v;
+  };
+  const clears = b.timeOfDay === null || b.timeOfDay === "";
+  return {
+    notes: str(b, "notes", { max: MAX_RECURRING_NOTES }),
+    cadence: oneOf(b, "cadence", CADENCES),
+    weekdays: b.weekdays === null ? [] : check("weekdays", isWeekdays, "an array of distinct integers from 0 (Sunday) to 6 (Saturday)"),
+    monthDay: b.monthDay === null ? null : check("monthDay", isMonthDay, "an integer from 1 to 31"),
+    timeOfDay: clears ? null : check("timeOfDay", isTimeOfDay, 'a 24-hour time like "09:00", or null'),
+    timezone: check("timezone", (v): v is string => isTimeZone(v as string), "an IANA timezone name, e.g. America/Bogota"),
+    active: check("active", (v): v is boolean => typeof v === "boolean", "true or false"),
+  };
+}
+
 export function csvParam<T extends string>(url: URL, key: string, allowed: readonly T[]): T[] | undefined {
   const raw = url.searchParams.get(key);
   if (!raw) return undefined;
@@ -413,7 +489,8 @@ export function csvParam<T extends string>(url: URL, key: string, allowed: reado
   return parts as T[];
 }
 
-export const ENUMS = { PROJECT_STATUSES, TASK_STATUSES, TASK_PRIORITIES, DECISION_STATUSES, LINK_KINDS, HISTORY_KINDS, USER_HISTORY_KINDS, TICKET_PROVIDERS };
+export const ENUMS = { PROJECT_STATUSES, TASK_STATUSES, TASK_PRIORITIES, DECISION_STATUSES, LINK_KINDS, HISTORY_KINDS, USER_HISTORY_KINDS, TICKET_PROVIDERS, CADENCES, OCCURRENCE_STATUSES, EFFORTS };
+export { isYmd };
 
 export function markdownResponse(md: string, filename: string, download: boolean) {
   return new Response(md, {

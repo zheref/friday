@@ -1,14 +1,13 @@
 import {
-  assignees, ENUMS, HttpError, handle, nullableDate, ok, oneOf, parseAssignee, queryProject, queryTaskStatuses, readJson, requiredProject, str, taskStatus,
+  csvParam, ENUMS, HttpError, handle, ok, parseAssignee, queryProject, queryTaskStatuses, readJson, requiredProject, str, TASK_FIELDS, taskFields,
 } from "@/lib/api";
 import { matchesDue } from "@/lib/dates";
+import { matchesPlanning } from "@/lib/filters";
 import { parseTaskQueryExtras, QueryError } from "@/lib/query-params";
 import { ASSIGNEE_KINDS, type AssigneeKind, getStorage } from "@/lib/storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const TASK_FIELDS = ["projectId", "title", "body", "status", "priority", "deadline", "assignees"] as const;
 
 export const GET = handle(async (req) => {
   const url = new URL(req.url);
@@ -37,19 +36,16 @@ export const GET = handle(async (req) => {
     unassigned: extras.unassigned,
     q,
   });
-  return ok(extras.due ? tasks.filter((t) => matchesDue(t.deadline, extras.due!, extras.today, extras.tz)) : tasks);
+  const planning = { category: url.searchParams.get("category") ?? "", effort: csvParam(url, "effort", ENUMS.EFFORTS) ?? [], agent: url.searchParams.get("agent") ?? "" };
+  return ok(tasks.filter((t) => matchesPlanning(t, planning) && (!extras.due || matchesDue(t.deadline, extras.due, extras.today, extras.tz))));
 });
 
 export const POST = handle(async (req) => {
-  const b = await readJson(req, { allowed: TASK_FIELDS });
+  const b = await readJson(req, { allowed: ["projectId", ...TASK_FIELDS] });
   const task = await getStorage().createTask({
     projectId: await requiredProject(b, "projectId"),
     title: str(b, "title", { required: true, max: 300 }),
-    body: str(b, "body"),
-    ...taskStatus(b),
-    priority: oneOf(b, "priority", ENUMS.TASK_PRIORITIES),
-    deadline: nullableDate(b, "deadline"),
-    assignees: assignees(b),
+    ...taskFields(b),
   });
   return ok(task, 201);
 });

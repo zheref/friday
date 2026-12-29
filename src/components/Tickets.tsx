@@ -4,6 +4,7 @@ import { Plus, X } from "lucide-react";
 import { useState } from "react";
 
 import { api } from "@/lib/client";
+import { EXTERNAL_LINK } from "@/lib/external-url";
 import type { Task, TaskTicket } from "@/lib/storage/types";
 import { MAX_TICKET_TITLE, parseTicketReference, TICKET_HINT } from "@/lib/tickets";
 
@@ -85,7 +86,7 @@ export function TicketEditor({ task, onChanged }: { task: Task; onChanged: () =>
           return (
             <span key={t.id} title={describe(t)} className="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-line bg-surface-2 py-0.5 pl-2.5 pr-1 text-xs">
               {t.url ? (
-                <a href={t.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-w-0 items-center gap-1.5 text-ink hover:text-cyan">
+                <a href={t.url} {...EXTERNAL_LINK} className="inline-flex min-w-0 items-center gap-1.5 text-ink hover:text-cyan">
                   {chip}
                 </a>
               ) : (

@@ -67,7 +67,7 @@ describe("2: the dialog only offers Markdown", () => {
       return res;
     };
     try {
-      return await api.skill();
+      return await api.skill("corporate");
     } finally {
       globalThis.fetch = saved;
     }
@@ -78,7 +78,7 @@ describe("2: the dialog only offers Markdown", () => {
   });
 
   test("Download saves the text that was checked", async () => {
-    assert.match(read("src/components/SkillDialog.tsx"), /disabled=\{text === null\} onClick=\{\(\) => text !== null && saveText\(text, "SKILL\.md"/);
+    assert.match(read("src/components/SkillDialog.tsx"), /disabled=\{!ready\} onClick=\{\(\) => text !== null && saveText\(text, "SKILL\.md"/);
     const g = globalThis as Record<string, unknown>;
     const had = g.document;
     const create = URL.createObjectURL;
@@ -106,7 +106,7 @@ describe("3: only the notes a restore really adds count towards the history limi
       const rows = Array.from({ length: MAX_HISTORY_ROWS }, (_, i) => entry(i));
       rows[0] = entry(0, { kind: "blocker", body: "Waiting" });
       await t.store.importWorkspace(validateBackup(legacy(["blocked"], rows)));
-      assert.equal((await t.store.countTicketsAndHistory()).history, MAX_HISTORY_ROWS);
+      assert.equal((await t.store.countDetails()).history, MAX_HISTORY_ROWS);
       rows[0] = entry(0, { kind: "blocker", body: "Resolved", deletedAt: TS });
       await assert.rejects(t.store.importWorkspace(validateBackup(legacy(["blocked"], rows)), { replace: true }), /history would have 200001 rows/);
 const { history } = await t.store.exportWorkspace("x");

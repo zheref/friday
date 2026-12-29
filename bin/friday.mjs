@@ -34,11 +34,13 @@ export const HELP_SECTIONS = {
   Everywhere a project <id> is accepted (--project, --projects, --from, --to too), its codename works as well.`,
   tasks: `  tasks list [--project <id>] [--status pending,ongoing] [--priority high,urgent]
              [--assignee agent | agent:claude | none] [--unassigned] [--due overdue|today|week|none]
-             [--today YYYY-MM-DD] [--tz Area/City] [--q text]
+             [--today YYYY-MM-DD] [--tz Area/City] [--q text] [--category <s>] [--effort S,M] [--agent <s>]
   tasks get <id>
   tasks create --project <id> --title <s> [--body <md> | --body-file f.md] [--status] [--priority]
-               [--deadline YYYY-MM-DD] [--assignee kind:name ...]
-  tasks update <id> [same flags as create; --assignee replaces the list; --deadline none clears]
+               [--deadline YYYY-MM-DD] [--assignee kind:name ...] [--category <s>] [--effort XS|S|M|L|XL]
+               [--estimate "2h 30m"] [--agent "Claude Code · Yuno"]
+  tasks update <id> [same flags as create; --assignee replaces the list; none clears --deadline,
+               --category, --effort, --estimate and --agent]
   tasks start|review|test|done <id>            status → ongoing | reviewing | testing | completed
   tasks block <id>                             ongoing, with a blocker in its history (unless it has one)
   tasks delete <id>
@@ -56,6 +58,22 @@ export const HELP_SECTIONS = {
                                                issue / pull request URL
   tickets add <taskId> --provider jira|github --key <key> [--ticket-url <url>] [--title <s>]
   tickets remove <taskId> <ticketId>`,
+  sessions: `  sessions list <taskId>                       links to the AI sessions that worked on a task
+  sessions add <taskId> <url> [--label <s>]
+  sessions remove <taskId> <sessionId>`,
+  prs: `  prs list <taskId>                            pull requests (GitHub, GitLab, Bitbucket, Azure DevOps, or any URL)
+  prs add <taskId> <url> [--key <repo#42>] [--title <s>]   the key is read from the URL unless given
+  prs remove <taskId> <prId>`,
+  recurring: `  recurring list --project <id>                a project's recurring items
+  recurring due [--window today|week] [--project <id>]     what is overdue, due and coming up
+  recurring get <id>                           with its history
+  recurring create --project <id> --title <s> --cadence daily|weekly|monthly [--weekdays mon,thu] [--month-day 1-31]
+                   [--time HH:MM] [--tz Area/City] [--notes <md>] [--active true|false]
+  recurring update <id> [same flags as create, without --project; --time none clears]
+  recurring delete <id>
+  recurring done <id> [--period YYYY-MM-DD] [--note <s>]   the period due now, unless --period names another
+  recurring skip <id> [--period YYYY-MM-DD] [--note <s>]
+  recurring undo <id> <YYYY-MM-DD>             the period is open again`,
   notes: `  notes list [--project <id>]
   notes get <id>
   notes create --project <id> --title <s> [--body <md> | --body-file f.md]
@@ -79,7 +97,8 @@ export const HELP_SECTIONS = {
   attachments delete <id>`,
   bundle: `  bundle [--projects <id,id,...>] [--out file] [--json]
                                                several projects (all when --projects is omitted) as ONE Markdown doc`,
-  skill: `  skill [--out SKILL.md]                       the corporate agent skill (curl only), as Markdown`,
+  skill: `  skill [--variant corporate|alfred] [--out SKILL.md]
+                                               an agent skill (curl only) as Markdown: corporate (default) or Alfred's`,
   search: `  search <words...> [--types task,note,decision,project,link] [--project <id>] [--limit 50]
                                                one ranked list across the workspace (the command palette's ranking)`,
 };
@@ -103,7 +122,7 @@ Global: --url <url>      Friday server (default FRIDAY_URL, else http://127.0.0.
 Exit:   0 ok · 1 API error (message on stderr) · 2 usage · 3 unreachable · 4 authentication required/failed
 Statuses — project: active|paused|completed|archived · task: ${TASK_STATUSES.join("|")}
           (older task statuses still work: todo → pending · in_progress, blocked → ongoing · done → completed · cancelled → backlog)
-Priority: low|medium|high|urgent · Assignee kinds: self|agent|person · Docs: docs/API.md, skills/friday/SKILL.md, skills/friday-corporate/SKILL.md`;
+Priority: low|medium|high|urgent · Assignee kinds: self|agent|person · Docs: docs/API.md, skills/friday/SKILL.md, skills/friday-corporate/SKILL.md, skills/friday-alfred/SKILL.md`;
 }
 
 // ---- arg parsing ------------------------------------------------------------
@@ -129,6 +148,7 @@ const ONE_ARG = new Set([
   "notes get", "notes update", "notes delete",
   "decisions get", "decisions update", "decisions delete",
   "links get", "links delete",
+  "recurring get", "recurring update", "recurring delete", "recurring done", "recurring skip",
   "attachments get", "attachments upload", "attachments download", "attachments preview", "attachments delete",
   "help",
 ]);
@@ -137,6 +157,9 @@ const MORE_ARGS = {
   "tasks history list": 1, "tasks history add": 2, "tasks history edit": 3, "tasks history delete": 2,
   "tasks ticket list": 1, "tasks ticket add": 2, "tasks ticket remove": 2,
   "tickets list": 1, "tickets add": 2, "tickets remove": 2,
+  "sessions list": 1, "sessions add": 2, "sessions remove": 2,
+  "prs list": 1, "prs add": 2, "prs remove": 2,
+  "recurring undo": 2,
 };
 /** Commands whose positionals are free text (the search words). */
 const ANY_ARGS = new Set(["search"]);
@@ -293,7 +316,9 @@ function meta(flags) {
 }
 
 const assignees = (flags) => flags.assignee?.flatMap((a) => a.split(",").map((s) => s.trim()).filter(Boolean));
-const deadline = (v) => (v === undefined ? undefined : v === "none" || v === "" ? null : v);
+/** "none" (or "") clears a field; absent leaves it alone. */
+const clearable = (v) => (v === undefined ? undefined : v === "none" || v === "" ? null : v);
+const planning = (flags) => ({ category: clearable(flags.category), effort: clearable(flags.effort), estimate: clearable(flags.estimate), agent: clearable(flags.agent) });
 const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 const jsonBody = (flags, fallback) => (flags["json-body"] ? JSON.parse(flags["json-body"]) : clean(fallback));
 
@@ -354,6 +379,7 @@ export const ROUTE_COVERAGE = {
   "GET /projects/:id/export": "projects export",
   "GET /tasks": "tasks list",
   "POST /tasks": "tasks create",
+  "POST /projects/:id/tasks": "tasks create", // the same request with the project in its path
   "GET /tasks/:id": "tasks get",
   "PATCH /tasks/:id": "tasks update",
   "DELETE /tasks/:id": "tasks delete",
@@ -361,6 +387,20 @@ export const ROUTE_COVERAGE = {
   "GET /tasks/:id/tickets": "tickets list",
   "POST /tasks/:id/tickets": "tickets add",
   "DELETE /tasks/:id/tickets/:id": "tickets remove",
+  "GET /tasks/:id/sessions": "sessions list",
+  "POST /tasks/:id/sessions": "sessions add",
+  "DELETE /tasks/:id/sessions/:id": "sessions remove",
+  "GET /tasks/:id/prs": "prs list",
+  "POST /tasks/:id/prs": "prs add",
+  "DELETE /tasks/:id/prs/:id": "prs remove",
+  "GET /projects/:id/recurring": "recurring list",
+  "POST /projects/:id/recurring": "recurring create",
+  "GET /recurring/due": "recurring due",
+  "GET /recurring/:id": "recurring get",
+  "PATCH /recurring/:id": "recurring update",
+  "DELETE /recurring/:id": "recurring delete",
+  "POST /recurring/:id/occurrences": "recurring done",
+  "DELETE /recurring/:id/occurrences/:id": "recurring undo",
   "GET /tasks/:id/history": "tasks history list",
   "POST /tasks/:id/history": "tasks history add",
   "PATCH /tasks/:id/history/:id": "tasks history edit",
@@ -418,6 +458,63 @@ const tickets = {
   },
   remove: async ({ pos }) =>
     print(await request("DELETE", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/tickets/${idArg(pos[1], "tkt", "<ticketId>")}`)),
+};
+
+/** A task's links of one kind: AI sessions, pull requests. */
+const taskLinks = (kind, prefix, idName, fields) => ({
+  list: async ({ pos }) => print(await request("GET", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/${kind}`)),
+  add: async ({ pos, flags }) => {
+    const task = idArg(pos[0], "tsk", "<taskId>");
+    if (!flags["json-body"]) need(pos[1], "<url>");
+    print(await request("POST", `/tasks/${task}/${kind}`, { json: jsonBody(flags, { url: pos[1], ...fields(flags) }) }));
+  },
+  remove: async ({ pos }) => print(await request("DELETE", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/${kind}/${idArg(pos[1], prefix, idName)}`)),
+});
+
+const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+/** "mon,thu" or "1,4" → [1, 4] */
+function weekdays(v) {
+  if (v === undefined) return undefined;
+  return v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).map((s) => {
+    const n = /^[0-6]$/.test(s) ? Number(s) : s.length >= 3 ? WEEKDAYS.findIndex((d) => s.startsWith(d)) : -1;
+    if (n < 0) die(`--weekdays takes days like mon,thu (or 0-6, 0 = Sunday), got "${s}"`);
+    return n;
+  });
+}
+
+function recurringBody(flags) {
+  const day = flags["month-day"];
+  if (day !== undefined && !/^\d{1,2}$/.test(day)) die(`--month-day must be 1-31, got "${day}"`);
+  if (flags.active !== undefined && !TRUE_WORDS.has(flags.active) && !FALSE_WORDS.has(flags.active)) die("--active must be true or false");
+  return {
+    title: flags.title,
+    notes: flags.notes,
+    cadence: flags.cadence,
+    weekdays: weekdays(flags.weekdays),
+    monthDay: day === undefined ? undefined : Number(day),
+    timeOfDay: clearable(flags.time),
+    timezone: flags.tz,
+    active: flags.active === undefined ? undefined : TRUE_WORDS.has(flags.active),
+  };
+}
+
+const mark = (status) => async ({ pos, flags }) =>
+  print(await request("POST", `/recurring/${idArg(pos[0], "rec")}/occurrences`, { json: jsonBody(flags, { status, periodKey: flags.period, note: flags.note }) }));
+
+const recurring = {
+  list: async ({ flags }) => print(await request("GET", `/projects/${projectRef(need(flags.project, "--project"))}/recurring`)),
+  due: async ({ flags }) => print(await request("GET", `/recurring/due${qs({ window: flags.window, projectId: flags.project })}`)),
+  get: async ({ pos }) => print(await request("GET", `/recurring/${idArg(pos[0], "rec")}`)),
+  create: async ({ flags }) => print(await request("POST", `/projects/${projectRef(need(flags.project, "--project"))}/recurring`, { json: jsonBody(flags, recurringBody(flags)) })),
+  update: async ({ pos, flags }) => print(await request("PATCH", `/recurring/${idArg(pos[0], "rec")}`, { json: jsonBody(flags, recurringBody(flags)) })),
+  delete: async ({ pos }) => print(await request("DELETE", `/recurring/${idArg(pos[0], "rec")}`)),
+  done: mark("done"),
+  skip: mark("skipped"),
+  undo: async ({ pos }) => {
+    const id = idArg(pos[0], "rec");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(need(pos[1], "<YYYY-MM-DD>"))) die(`the period must be a date like 2027-01-15, got "${pos[1]}"`);
+    print(await request("DELETE", `/recurring/${id}/occurrences/${pos[1]}`));
+  },
 };
 
 async function addHistory({ pos, flags }) {
@@ -486,7 +583,7 @@ const commands = {
   },
 
   skill: async ({ flags }) => {
-    const res = await request("GET", "/skill", { raw: true });
+    const res = await request("GET", `/skill${qs({ variant: flags.variant })}`, { raw: true });
     // As for exports: a 200 that isn't the skill never replaces an existing file.
     if ((res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() !== "text/markdown") {
       die("skill: the server did not return Markdown; is --url a Friday server? Nothing was written.", 1);
@@ -546,6 +643,9 @@ const commands = {
             today: flags.today,
             tz: flags.tz,
             q: flags.q,
+            category: flags.category,
+            effort: flags.effort,
+            agent: flags.agent,
           })}`,
         ),
       ),
@@ -558,8 +658,9 @@ const commands = {
           body: readBody(flags),
           status: flags.status,
           priority: flags.priority,
-          deadline: deadline(flags.deadline),
+          deadline: clearable(flags.deadline),
           assignees: assignees(flags),
+          ...planning(flags),
         }),
       })),
     update: async ({ pos, flags }) =>
@@ -570,8 +671,9 @@ const commands = {
           body: readBody(flags),
           status: flags.status,
           priority: flags.priority,
-          deadline: deadline(flags.deadline),
+          deadline: clearable(flags.deadline),
           assignees: assignees(flags),
+          ...planning(flags),
         }),
       })),
     done: async ({ pos }) => print(await request("PATCH", `/tasks/${idArg(pos[0], "tsk")}`, { json: { status: "completed" } })),
@@ -588,6 +690,9 @@ const commands = {
   },
 
   tickets,
+  sessions: taskLinks("sessions", "ses", "<sessionId>", (flags) => ({ label: flags.label })),
+  prs: taskLinks("prs", "pr", "<prId>", (flags) => ({ key: flags.key, title: flags.title })),
+  recurring,
 
   notes: {
     list: async ({ flags }) => print(await request("GET", `/notes${qs({ projectId: flags.project })}`)),

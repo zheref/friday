@@ -3,7 +3,11 @@
 // records always give byte-identical Markdown (explicit orderings with id tie-breaks, no clock).
 
 import { HISTORY_LABEL } from "./history";
-import type { Attachment, Decision, Note, Project, ProjectContext, Task, TaskHistoryEntry, TaskTicket } from "./storage/types";
+import { urlHost } from "./external-url";
+import { PR_PROVIDER_LABEL } from "./prs";
+import { describeSchedule } from "./recurring";
+import type { Attachment, Decision, Note, Project, ProjectContext, RecurringItem, Task, TaskHistoryEntry, TaskTicket } from "./storage/types";
+import { formatEstimate } from "./task-fields";
 import { isFinished, TASK_LIST_ORDER, TASK_STATUS_LABEL } from "./task-status.mjs";
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
@@ -47,7 +51,7 @@ const sortAttachments = (as: Attachment[]) => [...as].sort((a, b) => desc(a.crea
 /** The newest change among a project and its records: the snapshot's "as of" (not the clock). */
 function asOf(ctx: ProjectContext) {
   let latest = ctx.project.updatedAt;
-  for (const r of [...ctx.tasks, ...ctx.notes, ...ctx.decisions]) if (r.updatedAt > latest) latest = r.updatedAt;
+  for (const r of [...ctx.tasks, ...ctx.notes, ...ctx.decisions, ...ctx.recurring]) if (r.updatedAt > latest) latest = r.updatedAt;
   for (const a of ctx.attachments) if (a.createdAt > latest) latest = a.createdAt;
   return latest;
 }
@@ -69,6 +73,39 @@ function demote(md: string, by: number) {
 
 const assigneeText = (t: Task) =>
   t.assignees.length ? t.assignees.map((a) => `${a.name} (${a.kind})`).join(", ") : "unassigned";
+
+/** A Markdown link whose text and URL can't end it early. */
+const mdLink = (text: string, url: string) => `[${oneLine(text).replace(/[\\[\]]/g, "\\$&")}](${url.replace(/\(/g, "%28").replace(/\)/g, "%29")})`;
+
+/** Category, effort, estimate, agent, pull requests and sessions: only the ones that are set. */
+function planningLines(t: Task): string[] {
+  const facts = [
+    ["Category", t.category && oneLine(t.category)],
+    ["Effort", t.effort],
+    ["Estimate", formatEstimate(t.estimateMinutes)],
+  ].filter(([, v]) => v);
+  return [
+    ...(facts.length ? [`- ${facts.map(([k, v]) => `**${k}:** ${v}`).join(" · ")}`] : []),
+    ...(t.agent ? [`- **Agent:** ${oneLine(t.agent)}`] : []),
+    ...(t.prs.length ? [`- **Pull requests:** ${t.prs.map((p) => `${mdLink(p.key, p.url)} (${PR_PROVIDER_LABEL[p.provider]})${p.title ? ` — ${oneLine(p.title)}` : ""}`).join(", ")}`] : []),
+    ...(t.sessions.length ? [`- **Sessions:** ${t.sessions.map((s) => mdLink(s.label ?? urlHost(s.url), s.url)).join(", ")}`] : []),
+  ];
+}
+
+/** Schedules only: what is due depends on the clock, and exports don't. */
+function recurringBlock(items: RecurringItem[]): string[] {
+  if (!items.length) return [];
+  const sorted = [...items].sort((a, b) => Number(b.active) - Number(a.active) || a.title.localeCompare(b.title) || byId(a, b));
+  return [
+    "",
+    "## Recurring",
+    "",
+    ...sorted.map((r) => {
+      const notes = r.notes.trim() ? `\n  ${demote(r.notes, 2).replace(/\n(?=[^\n])/g, "\n  ")}` : "";
+      return `- **${oneLine(r.title)}** — ${describeSchedule(r)} (${r.timezone})${r.active ? "" : " · paused"} · id \`${r.id}\`${notes}`;
+    }),
+  ];
+}
 
 /** "[ABC-123](url) (jira) — title, owner/repo#45 (github)" */
 function ticketText(tickets: TaskTicket[]) {
@@ -115,6 +152,7 @@ function taskBlock(t: Task, level: number, attachments: Attachment[] = []) {
     `- **Status:** ${TASK_STATUS_LABEL[t.status]} · **Priority:** ${t.priority}`,
     `- **Deadline:** ${day(t.deadline)}`,
     `- **Assignees:** ${assigneeText(t)}`,
+    ...planningLines(t),
     `- **Updated:** ${day(t.updatedAt)}`,
   ];
   if (t.body.trim()) lines.push("", demote(t.body, level));
@@ -133,6 +171,7 @@ export function taskToMarkdown(task: Task, project: Project | null, attachments:
     `- **Priority:** ${task.priority}`,
     `- **Deadline:** ${day(task.deadline)}`,
     `- **Assignees:** ${assigneeText(task)}`,
+    ...planningLines(task),
     `- **Created:** ${day(task.createdAt)} · **Updated:** ${day(task.updatedAt)}`,
     ...catchUp(history),
     "",
@@ -209,6 +248,8 @@ function projectBody(ctx: ProjectContext): string {
     out.push("", `### ${TASK_STATUS_LABEL[status]} (${group.length})`);
     for (const t of group) out.push("", taskBlock(t, 4, attByTask.get(t.id)));
   }
+
+  out.push(...recurringBlock(ctx.recurring));
 
   out.push("", "## Decisions log");
   if (!decisions.length) out.push("", "_No decisions recorded._");

@@ -8,6 +8,7 @@ import type { Task } from "@/lib/storage/types";
 import { isFinished, TASK_STATUS_INFO } from "@/lib/task-status.mjs";
 
 import { TaskStatusIcon } from "./icons";
+import { PlanningChips, PrChips } from "./TaskLinks";
 import { TicketChips } from "./Tickets";
 import { Assignees, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
 
@@ -152,7 +153,9 @@ export function Board({ tasks, onMove, onOpen }: Props) {
                     <div className="mt-1.5 flex min-w-0 flex-wrap items-center overflow-hidden gap-x-2 gap-y-1">
                       <PriorityBadge priority={t.priority} />
                       {dl && !finished && <span className={`min-w-0 max-w-full truncate font-mono text-[10px] ${dl.tone}`}>{dl.text}</span>}
+                      <PlanningChips task={t} />
                       <TicketChips tickets={t.tickets} max={2} />
+                      <PrChips prs={t.prs} />
                       <Assignees assignees={t.assignees} max={2} />
                     </div>
                   </div>

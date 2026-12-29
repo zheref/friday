@@ -68,7 +68,7 @@ describe("GET /api/v1/skill", () => {
   });
 
   test("shipped with the build, and found whatever directory the server starts in", () => {
-    assert.match(read("next.config.ts"), /outputFileTracingIncludes: \{ "\/api\/v1\/skill": \["\.\/skills\/friday-corporate\/SKILL\.md"\] \}/);
+    assert.match(read("next.config.ts"), /outputFileTracingIncludes: \{ "\/api\/v1\/skill": \["\.\/skills\/friday-corporate\/SKILL\.md", "\.\/skills\/friday-alfred\/SKILL\.md"\] \}/);
     assert.ok(read("scripts/serve.mjs").includes("process.env.FRIDAY_APP_ROOT = root;"));
   });
 
@@ -110,7 +110,7 @@ describe("the UI", () => {
     assert.match(html, /role="dialog" aria-modal="true" aria-labelledby="skill-title"/);
     assert.match(html, /<pre[^>]*class="[^"]*overflow-auto[^"]*whitespace-pre-wrap[^"]*font-mono/);
     assert.match(html, /<button class="btn" disabled="">[\s\S]*?Download<\/button>/, "nothing to save until it has loaded");
-    assert.ok(!html.includes("<a "), "no link that saves a response nobody checked");
+    assert.doesNotMatch(html, /<a [^>]*(download|\/api\/v1\/skill)/, "no link that saves a response nobody checked");
   });
 
   test("the board: six columns with a minimum width, scrolling sideways", async () => {
@@ -121,6 +121,6 @@ describe("the UI", () => {
   });
 
   test("both skills and the API reference list the six statuses", () => {
-    for (const f of ["skills/friday/SKILL.md", "skills/friday-corporate/SKILL.md", "docs/API.md"]) for (const s of TASK_STATUSES) assert.ok(read(f).includes(`\`${s}\``), `${f}: ${s}`);
+    for (const f of ["skills/friday/SKILL.md", "skills/friday-corporate/SKILL.md", "skills/friday-alfred/SKILL.md", "docs/API.md"]) for (const s of TASK_STATUSES) assert.ok(read(f).includes(`\`${s}\``), `${f}: ${s}`);
   });
 });

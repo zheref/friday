@@ -110,7 +110,8 @@ FRIDAY_TLS_KEY=~/.config/friday/tls/key.pem      # chmod 600
   browser (sign out on HTTPS before going back to HTTP).
 
 **Privacy denylist (optional).** Names listed in `~/.config/friday/denylist.txt` (chmod 600), or in the
-file `FRIDAY_DENYLIST_FILE` points to, are refused in every write. Set the variable in `friday.env`
+file `FRIDAY_DENYLIST_FILE` points to, are refused in the free text of every write. Ticket, pull request
+and AI session links are exempt. Set the variable in `friday.env`
 like the size limits below. See "Privacy denylist" in [API.md](API.md).
 
 **Size limits** are read from the server process's own environment:

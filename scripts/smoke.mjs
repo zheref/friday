@@ -244,6 +244,10 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     r = await api("GET", "/skill?download=1");
     assert.equal(r.headers.get("content-disposition"), 'attachment; filename="SKILL.md"');
     assert.ok(r.text === file);
+    assert.ok((await api("GET", "/skill?variant=corporate")).text === file);
+    assert.ok((await api("GET", "/skill?variant=alfred")).text === fs.readFileSync(path.join(ROOT, "skills/friday-alfred/SKILL.md"), "utf8"));
+    assert.equal((await api("GET", "/skill?variant=other")).status, 400);
+    assert.match(cli(base, ["skill", "--variant", "alfred"], { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN ?? "" }), /^---\nname: friday-alfred/);
   });
 
   await step("projects: create ×2, list, get, patch", async () => {
@@ -350,6 +354,66 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     const md = (await api("GET", `/tasks/${ids.t}/export`)).text;
     assert.match(md, /\*\*Ticket:\*\* \[acme\/widgets#45\]\(https:\/\/github\.com/);
     assert.match(md, /## Catch up[\s\S]*Blocker:\*\* Waiting for access/);
+  });
+
+  await step("planning fields: create under a project, filter, clear", async () => {
+    const r = await api("POST", `/projects/${ids.code}/tasks`, { title: "Planned", category: "Backend", effort: "M", estimate: "2h 30m", agent: "Claude Code" });
+    assert.equal(r.status, 201, r.text);
+    const t = r.json.data;
+    assert.deepEqual([t.projectId, t.category, t.effort, t.estimateMinutes, t.agent], [ids.a, "Backend", "M", 150, "Claude Code"]);
+    for (const q of ["category=backend", "effort=M,L", "agent=claude%20code"]) assert.deepEqual((await api("GET", `/tasks?projectId=${ids.a}&${q}`)).json.data.map((x) => x.id), [t.id], q);
+    assert.equal((await api("PATCH", `/tasks/${t.id}`, { estimate: "soon" })).status, 400);
+    assert.equal((await api("PATCH", `/tasks/${t.id}`, { effort: "XXL" })).status, 400);
+    const cleared = (await api("PATCH", `/tasks/${t.id}`, { category: null, effort: null, estimateMinutes: null, agent: null })).json.data;
+    assert.deepEqual([cleared.category, cleared.effort, cleared.estimateMinutes, cleared.agent], [null, null, null, null]);
+    assert.equal((await api("DELETE", `/tasks/${t.id}`)).status, 200);
+  });
+
+  await step("pull requests and sessions: link, list, export, duplicate 409, unsafe scheme 400, unlink", async () => {
+    for (const [kind, url, shown] of [
+      ["prs", "https://github.com/acme/api/pull/42", "api#42"],
+      ["sessions", "https://claude.ai/code/session_example?x=1#y", "https://claude.ai/code/session_example?x=1#y"],
+    ]) {
+      const at = `/tasks/${ids.t}/${kind}`;
+      const r = await api("POST", at, { url });
+      assert.equal(r.status, 201, r.text);
+      assert.equal(r.json.data.url, url, "stored exactly as sent");
+      assert.equal((await api("POST", at, { url })).status, 409);
+      for (const bad of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd"]) assert.equal((await api("POST", at, { url: bad })).status, 400, bad);
+      assert.deepEqual((await api("GET", at)).json.data.map((x) => x.id), [r.json.data.id]);
+      assert.equal((await api("GET", `/tasks/${ids.t}`)).json.data[kind].length, 1);
+      assert.ok((await api("GET", `/tasks/${ids.t}/export`)).text.includes(shown), kind);
+      assert.equal((await api("DELETE", `${at}/${r.json.data.id}`)).status, 200);
+      assert.equal((await api("GET", at)).json.data.length, 0);
+    }
+  });
+
+  await step("recurring: create, list, due, done, skip, undo, history, pause, delete (API and CLI)", async () => {
+    const at = `/projects/${ids.code}/recurring`;
+    assert.equal((await api("POST", at, { title: "x", cadence: "weekly" })).status, 400, "weekly needs weekdays");
+    const r = await api("POST", at, { title: "Check the queue", cadence: "daily", timezone: "UTC" });
+    assert.equal(r.status, 201, r.text);
+    const id = r.json.data.id;
+    assert.deepEqual((await api("GET", at)).json.data.map((x) => x.id), [id]);
+    const due = async (w = "today") => (await api("GET", `/recurring/due?window=${w}&projectId=${ids.code}`)).json.data;
+    const [today] = await due();
+    assert.equal(today.state, "due");
+    assert.equal((await due("week")).length, 7);
+    const done = await api("POST", `/recurring/${id}/occurrences`, { status: "done", periodKey: today.periodKey, note: "All green" });
+    assert.equal(done.status, 201, done.text);
+    assert.equal((await due())[0].state, "done");
+    const env = { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN ?? "" };
+    const j = (args) => JSON.parse(cli(base, args, env));
+    assert.equal(j(["recurring", "skip", id, "--period", today.periodKey, "--note", "Holiday"]).status, "skipped");
+    assert.equal((await api("GET", `/recurring/${id}`)).json.data.history[0].note, "Holiday");
+    assert.equal((await api("DELETE", `/recurring/${id}/occurrences/${today.periodKey}`)).status, 200);
+    assert.equal((await api("DELETE", `/recurring/${id}/occurrences/${today.periodKey}`)).status, 404);
+    assert.equal((await due())[0].state, "due");
+    assert.equal((await api("PATCH", `/recurring/${id}`, { active: false })).json.data.active, false);
+    assert.equal((await due()).length, 0);
+    assert.ok(!(await api("GET", `/tasks?projectId=${ids.a}`)).text.includes("Check the queue"), "never a task");
+    assert.equal(j(["recurring", "delete", id]).deleted, true);
+    assert.equal((await api("GET", `/recurring/${id}`)).status, 404);
   });
 
   await step("cli: codename lookup, tickets, comment, history", async () => {
@@ -913,6 +977,19 @@ async function phaseTls(token) {
       fd.set("projectId", "over-tls");
       assert.equal((await api("POST", "/attachments", fd)).status, 422);
       assert.ok(!(await api("GET", "/projects")).text.includes("ZORBLATT"));
+      // Links may name it (the list has "zorblatt industries"; a host spells it without a space).
+      fs.writeFileSync(deny, "zorblatt\n");
+      const t = (await api("POST", "/projects/over-tls/tasks", { title: "Links" })).json.data;
+      const pr = { url: "https://git.zorblatt.test/zorblatt/api/pull/42" };
+      assert.equal((await api("POST", `/tasks/${t.id}/prs`, { ...pr, title: "Zorblatt login" })).status, 422);
+      assert.equal((await api("POST", `/tasks/${t.id}/prs`, pr)).status, 201);
+      assert.equal((await api("POST", `/tasks/${t.id}/tickets`, { input: "https://zorblatt.test/browse/ABC-1" })).status, 201);
+      assert.equal((await api("POST", `/tasks/${t.id}/sessions`, { url: "https://ai.zorblatt.test/s/1" })).status, 201);
+      assert.equal((await api("PATCH", `/tasks/${t.id}`, { category: "zorblatt" })).status, 422);
+      assert.equal((await api("POST", "/projects/over-tls/recurring", { title: "Zorblatt report", cadence: "daily" })).status, 422);
+      const backup = await api("GET", "/backup");
+      assert.equal(backup.status, 200, backup.text.slice(0, 200));
+      assert.equal((await api("POST", "/backup?mode=replace", backup.text)).status, 201);
       fs.writeFileSync(deny, "# nothing protected any more\n");
       assert.equal((await api("POST", "/projects", { name: "Zorblatt Industries" })).status, 201);
     });

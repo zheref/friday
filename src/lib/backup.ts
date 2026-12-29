@@ -1,6 +1,7 @@
 // Workspace backup format + strict validation. Pure: no storage, no IO.
 
 import { CODENAME_RULE, isCodename } from "./codename";
+import { isExternalUrl, MAX_SESSION_LABEL } from "./external-url";
 import { HISTORY_KINDS, MAX_HISTORY_BODY } from "./history";
 import {
   isIsoDate,
@@ -13,6 +14,19 @@ import {
   metadataBytes,
   metadataDepth,
 } from "./limits";
+import { isPrKey, MAX_PR_TITLE, PR_PROVIDERS } from "./prs";
+import {
+  CADENCES,
+  isMonthDay,
+  isTimeOfDay,
+  isTimeZone,
+  isWeekdays,
+  isYmd,
+  MAX_OCCURRENCE_NOTE,
+  MAX_RECURRING_NOTES,
+  OCCURRENCE_STATUSES,
+  scheduleProblem,
+} from "./recurring";
 import {
   ASSIGNEE_KINDS,
   type Attachment,
@@ -23,17 +37,28 @@ import {
   type Project,
   type ProjectLink,
   PROJECT_STATUSES,
+  type RecurringItem,
+  type RecurringOccurrence,
   TASK_PRIORITIES,
   TASK_STATUSES,
   type Task,
   type TaskHistoryEntry,
+  type TaskPr,
+  type TaskSession,
   type TaskTicket,
 } from "./storage/types";
+import { EFFORTS, isEstimate, MAX_AGENT, MAX_CATEGORY } from "./task-fields";
 import { parseTaskStatus } from "./task-status.mjs";
 import { isTicketKey, isTicketUrl, MAX_TICKET_TITLE, TICKET_PROVIDERS } from "./tickets";
 
 export const BACKUP_FORMAT = "friday-backup";
 export const BACKUP_VERSION = 1;
+
+/** Collections added after the first backups: absent means empty. */
+export const OPTIONAL_COLLECTIONS = ["tickets", "history", "sessions", "prs", "recurringItems", "recurringOccurrences"] as const;
+export type OptionalCollection = (typeof OPTIONAL_COLLECTIONS)[number];
+/** Task fields added after the first backups: absent means not set. */
+type LaterTaskFields = "category" | "effort" | "estimateMinutes" | "agent";
 
 export interface WorkspaceSnapshot {
   format: typeof BACKUP_FORMAT;
@@ -42,21 +67,25 @@ export interface WorkspaceSnapshot {
   app: { name: "friday"; version: string; schemaVersion: number };
   /** `codename` is absent in backups from before codenames: one is derived on restore. */
   projects: (Omit<Project, "codename"> & Partial<Pick<Project, "codename">>)[];
-  /** Without their tickets, which are a collection of their own. */
-  tasks: Omit<Task, "tickets">[];
+  /** Without their tickets, sessions and pull requests, which are collections of their own. */
+  tasks: (Omit<Task, "tickets" | "sessions" | "prs" | LaterTaskFields> & Partial<Pick<Task, LaterTaskFields>>)[];
   notes: Note[];
   decisions: Decision[];
   links: ProjectLink[];
   /** Metadata only; file bytes stay in $FRIDAY_DATA_DIR/attachments. */
   attachments: Attachment[];
-  /** Absent in backups from before tickets and history. */
+  // Absent in backups from before they existed.
   tickets?: TaskTicket[];
   history?: TaskHistoryEntry[];
+  sessions?: TaskSession[];
+  prs?: TaskPr[];
+  recurringItems?: RecurringItem[];
+  recurringOccurrences?: RecurringOccurrence[];
 }
 
 export interface ImportReport {
   mode: "empty" | "replace";
-  imported: Record<"projects" | "tasks" | "notes" | "decisions" | "links" | "attachments", number> & Partial<Record<"tickets" | "history", number>>;
+  imported: Record<"projects" | "tasks" | "notes" | "decisions" | "links" | "attachments", number> & Partial<Record<OptionalCollection, number>>;
   /** Attachment rows skipped because their file is not on disk (or its sha256 differs). */
   skippedAttachments: { id: string; filename: string; reason: string }[];
 }
@@ -109,6 +138,8 @@ const assigneesCheck: Check = (v) => {
   return null;
 };
 
+const externalUrl: Check = (v) => (isExternalUrl(v) ? null : "must be an http(s) URL without credentials");
+
 const SCHEMAS: Record<string, Record<string, Check>> = {
   projects: {
     id: id("prj"), codename: optional((v) => (isCodename(v) ? null : `must be ${CODENAME_RULE}`)), name: text(200, true), description: text(), status: oneOf(PROJECT_STATUSES), metadata: metadataCheck,
@@ -119,6 +150,8 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
     // Older backups hold older statuses: storage translates them.
     status: (v) => (parseTaskStatus(v) ? null : `must be one of ${TASK_STATUSES.join("|")}`),
     priority: oneOf(TASK_PRIORITIES), deadline: isoDateOrNull, assignees: assigneesCheck, createdAt: iso, updatedAt: iso,
+    category: optional(nullable(text(MAX_CATEGORY, true))), effort: optional(nullable(oneOf(EFFORTS))), agent: optional(nullable(text(MAX_AGENT, true))),
+    estimateMinutes: optional(nullable((v) => (isEstimate(v) ? null : "must be a positive whole number of minutes"))),
   },
   notes: { id: id("note"), projectId: id("prj"), title: text(300, true), body: text(), createdAt: iso, updatedAt: iso },
   decisions: {
@@ -140,9 +173,23 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
     id: id("hst"), taskId: id("tsk"), kind: oneOf(HISTORY_KINDS), body: text(MAX_HISTORY_BODY, true), createdAt: iso, updatedAt: iso,
     deletedAt: nullable(iso),
   },
+  sessions: { id: id("ses"), taskId: id("tsk"), url: externalUrl, label: nullable(text(MAX_SESSION_LABEL, true)), createdAt: iso },
+  prs: {
+    id: id("pr"), taskId: id("tsk"), provider: oneOf(PR_PROVIDERS), key: (v) => (isPrKey(v) ? null : "must be a short key without spaces, like api#42"),
+    url: externalUrl, title: nullable(text(MAX_PR_TITLE, true)), createdAt: iso,
+  },
+  recurringItems: {
+    id: id("rec"), projectId: id("prj"), title: text(300, true), notes: text(MAX_RECURRING_NOTES), cadence: oneOf(CADENCES),
+    weekdays: (v) => (isWeekdays(v) ? null : "must be an array of distinct integers from 0 (Sunday) to 6"),
+    monthDay: nullable((v) => (isMonthDay(v) ? null : "must be an integer from 1 to 31")),
+    timeOfDay: nullable((v) => (isTimeOfDay(v) ? null : "must be HH:MM")), timezone: (v) => (isTimeZone(v) ? null : "must be an IANA timezone name"),
+    active: (v) => (typeof v === "boolean" ? null : "must be true or false"), createdAt: iso, updatedAt: iso,
+  },
+  recurringOccurrences: {
+    id: id("occ"), recurringItemId: id("rec"), periodKey: (v) => (isYmd(v) ? null : "must be a date (YYYY-MM-DD)"), status: oneOf(OCCURRENCE_STATUSES),
+    note: nullable(text(MAX_OCCURRENCE_NOTE, true)), actedAt: iso,
+  },
 };
-/** Collections added after the first backups: absent means empty. */
-const OPTIONAL_COLLECTIONS = new Set(["tickets", "history"]);
 
 export const MAX_ROWS = 100_000;
 /**
@@ -183,7 +230,7 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
 
   for (const [collection, schema] of Object.entries(SCHEMAS)) {
     const rows = input[collection];
-    if (rows === undefined && OPTIONAL_COLLECTIONS.has(collection)) continue;
+    if (rows === undefined && (OPTIONAL_COLLECTIONS as readonly string[]).includes(collection)) continue;
     if (!Array.isArray(rows)) {
       add(`${collection} must be an array`);
       continue;
@@ -235,6 +282,29 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   });
   snap.history?.forEach((h, i) => {
     if (!taskProject.has(h.taskId)) add(`history[${i}] references unknown task ${h.taskId}`);
+  });
+  for (const collection of ["sessions", "prs"] as const) {
+    const urls = new Set<string>();
+    snap[collection]?.forEach((x, i) => {
+      if (!taskProject.has(x.taskId)) add(`${collection}[${i}] references unknown task ${x.taskId}`);
+      const key = `${x.taskId}|${x.url}`;
+      if (urls.has(key)) add(`${collection}[${i}] duplicates another link of its task`);
+      urls.add(key);
+    });
+  }
+  const recurring = new Set<string>();
+  snap.recurringItems?.forEach((r, i) => {
+    ref(`recurringItems[${i}]`, r.projectId);
+    const problem = scheduleProblem(r);
+    if (problem) add(`recurringItems[${i}]: ${problem}`);
+    recurring.add(r.id);
+  });
+  const periods = new Set<string>();
+  snap.recurringOccurrences?.forEach((o, i) => {
+    if (!recurring.has(o.recurringItemId)) add(`recurringOccurrences[${i}] references unknown recurring item ${o.recurringItemId}`);
+    const key = `${o.recurringItemId}|${o.periodKey}`;
+    if (periods.has(key)) add(`recurringOccurrences[${i}] duplicates another record of its period`);
+    periods.add(key);
   });
   const linkKeys = new Set<string>();
   snap.links.forEach((l, i) => {

@@ -27,7 +27,7 @@ export const isMove = (task: Pick<Task, "status">, to: BoardColumn) => task.stat
 // The optimistic state itself lives in client-store.ts (TaskStore). Here: the patch type and
 // the per-task request serializer.
 
-export type TaskPatch = Partial<Pick<Task, "status" | "priority" | "deadline" | "assignees" | "title" | "body">>;
+export type TaskPatch = Partial<Pick<Task, "status" | "priority" | "deadline" | "assignees" | "title" | "body" | "category" | "effort" | "estimateMinutes" | "agent">>;
 
 /** Run async jobs one at a time per key (a task's PATCHes reach the server in submission order). */
 export class KeyedSerialQueue {

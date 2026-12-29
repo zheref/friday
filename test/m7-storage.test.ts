@@ -47,7 +47,7 @@ describe("migration v5", () => {
     raw.close();
 
     const s = t.reopen();
-    assert.equal((await s.health()).schemaVersion, 6);
+    assert.equal((await s.health()).schemaVersion, 7);
     const byId = Object.fromEntries((await s.listProjects()).map((p) => [p.id, p.codename]));
     assert.deepEqual(byId, { prj_first: "atlas", prj_second: "atlas-2", prj_third: "atlas-3", prj_blank: "project" });
     assert.deepEqual((await s.getTask("tsk_old1"))!.tickets, []);

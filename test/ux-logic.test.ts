@@ -26,7 +26,7 @@ function task(over: Partial<Task> = {}): Task {
     priority: "medium",
     deadline: null,
     assignees: [],
-    tickets: [],
+    tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [],
     createdAt: TS,
     updatedAt: TS,
     ...over,

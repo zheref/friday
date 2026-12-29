@@ -1,6 +1,6 @@
 ---
 name: friday-corporate
-description: Track work in the user's Friday workspace from a corporate or otherwise isolated machine, using only curl against its REST API. Use when the user asks to check, pick up, log or update work in Friday (projects, tasks, tickets, blockers, notes, decisions) and the Friday repo and CLI are not on this machine. Projects are named only by codename; no employer, client or personal names ever go into Friday.
+description: Track work in the user's Friday workspace from a corporate or otherwise isolated machine, using only curl against its REST API. Use when the user asks to check, pick up, log or update work in Friday (projects, tasks, tickets, pull requests, blockers, recurring items, notes, decisions) and the Friday repo and CLI are not on this machine. Links to tickets, pull requests and AI sessions are welcome; everything written in words uses codenames, never employer, client or personal names.
 ---
 
 # Friday from a corporate machine
@@ -10,18 +10,26 @@ need: every call is plain `curl` (`jq` is optional, for reading answers).
 
 ## Privacy rules. Read these first; they override everything below
 
-1. **Codenames only.** Refer to a project, product or client only by its Friday codename.
-2. **Never write into Friday:**
+1. **Codenames only, in everything written in words.** Refer to a project, product or client only by its
+   Friday codename.
+2. **Links are the exception, and they're encouraged.** Ticket keys, canonical ticket URLs, pull
+   request URLs and AI session URLs may be stored exactly as they are, whatever host or repository
+   they name: those sites sit behind SSO and VPN, so a link alone gives nothing away. Put them in
+   their own fields (a ticket's `input`, `url` and `key`; a pull request's `url` and `key`; a
+   session's `url`), never in a title, body or note.
+3. **Never write into free text:**
    - employer, client, customer or vendor names, or anything that identifies a person (names,
      emails, usernames, employee ids). Say "the reviewer" or "the platform team";
-   - internal hostnames, URLs, IP addresses, repository, bucket or database names;
+   - internal hostnames, IP addresses, repository, bucket or database names;
    - proprietary code, logs, configuration, data, documents, or credentials of any kind.
-3. **Not sure of the codename? Stop and ask the user.** Never guess one, and never use the real name
+4. **Free text is every other field:** task titles and bodies, notes, decisions, history entries,
+   recurring titles and notes, project names, codenames, descriptions and metadata, category, agent
+   name, session labels, ticket and pull request titles, search words and file names.
+5. **Not sure of the codename? Stop and ask the user.** Never guess one, and never use the real name
    "just this once".
-4. **Describe, don't paste.** "Fixed the retry bug in the import job", not the diff or the stack trace.
-5. **The rules cover every field:** titles, bodies, metadata, codenames, ticket keys, titles and URLs,
-   search words and file names.
-6. **On a `422` that mentions the privacy denylist,** nothing was stored. Rewrite the text with the
+6. **Describe, don't paste.** "Fixed the retry bug in the import job", not the diff or the stack trace.
+7. **No secrets in links either.** Leave out a URL that carries a token, password or signature.
+8. **On a `422` that mentions the privacy denylist,** nothing was stored. Rewrite the text with the
    codename. Never respell, abbreviate or encode a name to get it through.
 
 Check each text against these rules before sending it: deleting a history entry later keeps its text
@@ -50,7 +58,7 @@ curl -sS "$FRIDAY_URL/api/v1/health"     # {"ok":true,…}; the only call that n
 - This file, as the server has it now, in case your copy is old:
 
 ```bash
-curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/skill"     # ?download=1 sends it as SKILL.md
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/skill?variant=corporate"     # &download=1 sends it as SKILL.md
 ```
 
 - If a call can't connect or gets 401, tell the user. Don't try other addresses or tokens.
@@ -59,11 +67,13 @@ curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/skill"    
 
 1. Find the project by codename, then read the task's Markdown export. It starts with its tickets and
    a **Catch up** section: latest blockers, then the latest entries.
-2. Set the task to `ongoing`.
+2. Set the task to `ongoing`, with yourself as its `agent`, and link this session if it has a URL.
 3. Log progress as history entries: `update` for progress, `blocker` when stuck, `scope` when the ask
    changes, `decision` for a choice made, `comment` or `note` for the rest.
-4. Move it on as the work does: `reviewing`, then `testing`. Set `completed` only when its acceptance
+4. Link the ticket and the pull request as soon as they exist.
+5. Move it on as the work does: `reviewing`, then `testing`. Set `completed` only when its acceptance
    criteria are met and it passed testing.
+6. Check what recurring items are due, and mark each one done or skipped.
 
 ## Projects
 
@@ -100,24 +110,31 @@ hyphens (at most 63).
 ## Tasks
 
 ```bash
-# List. Filters combine: projectId, status, priority, assignee (agent:claude | none), due (overdue|today|week|none), q
+# List. Filters combine: projectId, status, priority, assignee (agent:claude | none), due (overdue|today|week|none),
+# category, effort (S,M), agent, q
 curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks?projectId=atlas&status=pending,ongoing,reviewing"
 
 curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
   "$FRIDAY_URL/api/v1/tasks" -d @- <<'JSON'
 { "projectId": "atlas", "title": "Make the import job retry safely", "priority": "high",
   "deadline": "2027-01-15", "assignees": ["self", "agent:claude"],
+  "category": "backend", "effort": "M", "estimate": "2h 30m", "agent": "Claude Code",
   "body": "## Acceptance criteria\n- [ ] A failed batch is retried once\n- [ ] No duplicates" }
 JSON
+
+# The same, with the project in the path instead of the body
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/projects/atlas/tasks" -d '{ "title": "Write the retry tests", "effort": "S" }'
 
 curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID"
 
 # As Markdown, with tickets and the Catch up section
 curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/export"
 
-# Update any of title, body, status, priority, deadline (null clears), assignees (replaces the list), projectId
+# Update any of title, body, status, priority, deadline (null clears), assignees (replaces the list),
+# category, effort, estimate, agent (null clears each of these four), projectId
 curl -sS -X PATCH -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
-  "$FRIDAY_URL/api/v1/tasks/TASK_ID" -d '{ "status": "ongoing" }'
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID" -d '{ "status": "ongoing", "agent": "Claude Code" }'
 
 # Delete: only when the user asks; otherwise move it to backlog and log why
 curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID"
@@ -140,21 +157,44 @@ There is no blocked status: keep the task where it is and add a `blocker` histor
 Priority: `low` `medium` `high` `urgent`. Assignees: `self` (the user), `agent:<name>`; for other people use a role
 (`person:reviewer`), never a name.
 
-## Tickets on a task
+Planning fields, all optional: `category` (free text, at most 64 characters: reuse one the project
+already has), `effort` (`XS` `S` `M` `L` `XL`), `estimate` (a duration such as `45m`, `2h 30m` or `1d`, a day being 8 hours; answers
+give it as `estimateMinutes`, which you can also send) and `agent` (which AI is on it, at most 100 characters).
 
-Friday stores a reference only and never contacts Jira or GitHub. **Send the bare Jira key, not its
-URL:** the URL holds an internal hostname. If the key's prefix or a repository name would identify
-the employer or client, don't link it; ask the user.
+## Tickets, pull requests and AI sessions on a task
+
+Friday stores links only and never contacts the sites behind them. Send the real key or URL (http or
+https): it is stored as it is, and the denylist doesn't apply to it. Titles and labels are free text,
+so they follow the codename rule.
 
 ```bash
+# Tickets: a Jira key, a Jira or GitHub URL, or owner/repo#45
 curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/tickets"
 
 curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
-  "$FRIDAY_URL/api/v1/tasks/TASK_ID/tickets" -d '{ "input": "ABC-123" }'
-# Public GitHub work: { "input": "owner/repo#45" }. An optional "title" must be neutral too.
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID/tickets" -d '{ "input": "https://acme.atlassian.net/browse/ABC-123" }'
+# Any other tracker: { "provider": "jira", "key": "ABC-123", "url": "https://…" }. "title" is optional.
 
 curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/tickets/TICKET_ID"
+
+# Pull requests: GitHub, GitLab, Bitbucket and Azure DevOps URLs give their own key; for others add "key"
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/prs"
+
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID/prs" -d '{ "url": "https://github.com/acme/api/pull/42", "title": "Retry whole batches" }'
+
+curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/prs/PR_ID"
+
+# AI sessions that worked on the task ("label" is optional)
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/sessions"
+
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID/sessions" -d '{ "url": "https://claude.ai/code/session_example", "label": "Retry fix" }'
+
+curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/sessions/SESSION_ID"
 ```
+
+A link the task already has gets 409.
 
 ## Task history
 
@@ -174,7 +214,47 @@ curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/
 ```
 
 Kinds: `comment` (default) `update` `blocker` `scope` `decision` `note`. Friday itself records `event`
-entries when the status, priority, deadline, assignees, project or tickets change; they are read-only.
+entries when the status, priority, deadline, assignees, project, tickets, pull requests or sessions
+change; they are read-only.
+
+## Recurring items
+
+Things that repeat (a daily check, a weekly report) are not tasks: they have a schedule and a record
+of each day done or skipped.
+
+```bash
+# What to do now, in every project or in one (&projectId=atlas): overdue, due, done and skipped.
+# window=week adds what comes up in the next days. Each answer has item, periodKey (a date) and state.
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/due?window=today"
+
+# Mark the period that is due now: "done" or "skipped", with an optional note.
+# "periodKey": "2027-01-15" names another day. Sending it again replaces the earlier answer.
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/recurring/RECURRING_ID/occurrences" -d '{ "status": "done", "note": "All green" }'
+
+# Undo: the period is open again. The last part is its periodKey, for example 2027-01-15.
+curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/RECURRING_ID/occurrences/2027-01-15"
+
+# A project's items, and one item with its history
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/projects/atlas/recurring"
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/RECURRING_ID"
+
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/projects/atlas/recurring" -d @- <<'JSON'
+{ "title": "Send the weekly status", "cadence": "weekly", "weekdays": [5], "timeOfDay": "16:00",
+  "timezone": "America/Bogota", "notes": "Three bullets: done, next, blocked" }
+JSON
+
+# Any of the same fields; "active": false pauses it
+curl -sS -X PATCH -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/recurring/RECURRING_ID" -d '{ "timeOfDay": "17:00" }'
+
+# Delete, with its history: only when the user asks
+curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/RECURRING_ID"
+```
+
+Cadence: `daily`; `weekly` with `weekdays` (0 is Sunday, 6 is Saturday); `monthly` with `monthDay` (1 to 31;
+shorter months use their last day). `timeOfDay` is optional, and `timezone` defaults to `America/Bogota`.
 
 ## Notes
 
@@ -288,7 +368,8 @@ On the machine that **runs Friday**, the user can list protected names in
 Example Corp
 ```
 
-Every write containing one of them is then refused, and nothing is stored:
+Every write with one of them in free text is then refused, and nothing is stored. The link fields in
+rule 2 are not checked:
 
 ```json
 { "error": { "message": "Request blocked by privacy denylist: use project codenames instead of protected names." } }
