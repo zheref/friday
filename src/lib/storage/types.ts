@@ -1,0 +1,196 @@
+// Friday domain model + the storage contract every backend must honour.
+// Nothing outside src/lib/storage should know which backend is in use.
+
+export const PROJECT_STATUSES = ["active", "paused", "completed", "archived"] as const;
+export const TASK_STATUSES = ["todo", "in_progress", "blocked", "done", "cancelled"] as const;
+export const TASK_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
+export const ASSIGNEE_KINDS = ["self", "agent", "person"] as const;
+export const DECISION_STATUSES = ["proposed", "accepted", "superseded", "rejected"] as const;
+export const LINK_KINDS = ["relates_to", "depends_on", "blocks", "duplicates", "parent_of"] as const;
+
+export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+export type AssigneeKind = (typeof ASSIGNEE_KINDS)[number];
+export type DecisionStatus = (typeof DECISION_STATUSES)[number];
+export type LinkKind = (typeof LINK_KINDS)[number];
+
+export type Metadata = Record<string, unknown>;
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string; // Markdown
+  status: ProjectStatus;
+  metadata: Metadata;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Assignee {
+  kind: AssigneeKind;
+  name: string;
+}
+
+export interface Task {
+  id: string;
+  projectId: string;
+  title: string;
+  body: string; // Markdown
+  status: TaskStatus;
+  priority: TaskPriority;
+  deadline: string | null; // ISO date (YYYY-MM-DD) or datetime
+  assignees: Assignee[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Note {
+  id: string;
+  projectId: string;
+  title: string;
+  body: string; // Markdown
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Decision {
+  id: string;
+  projectId: string;
+  title: string;
+  status: DecisionStatus;
+  context: string; // Markdown
+  decision: string; // Markdown
+  consequences: string; // Markdown
+  decidedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectLink {
+  id: string;
+  fromProjectId: string;
+  toProjectId: string;
+  kind: LinkKind;
+  note: string;
+  createdAt: string;
+}
+
+export interface Attachment {
+  id: string;
+  projectId: string;
+  taskId: string | null;
+  filename: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  createdAt: string;
+}
+
+// ---- inputs ---------------------------------------------------------------
+
+export type ProjectCreate = Pick<Project, "name"> & Partial<Pick<Project, "description" | "status" | "metadata">>;
+export type ProjectUpdate = Partial<Pick<Project, "name" | "description" | "status" | "metadata">>;
+
+export type TaskCreate = Pick<Task, "projectId" | "title"> &
+  Partial<Pick<Task, "body" | "status" | "priority" | "deadline" | "assignees">>;
+export type TaskUpdate = Partial<Pick<Task, "title" | "body" | "status" | "priority" | "deadline" | "assignees" | "projectId">>;
+
+export interface TaskFilter {
+  projectId?: string;
+  status?: TaskStatus[];
+  assignee?: Assignee | { kind: AssigneeKind; name?: undefined };
+  q?: string;
+}
+
+export type NoteCreate = Pick<Note, "projectId" | "title"> & Partial<Pick<Note, "body">>;
+export type NoteUpdate = Partial<Pick<Note, "title" | "body">>;
+
+export type DecisionCreate = Pick<Decision, "projectId" | "title"> &
+  Partial<Pick<Decision, "status" | "context" | "decision" | "consequences" | "decidedAt">>;
+export type DecisionUpdate = Partial<Pick<Decision, "title" | "status" | "context" | "decision" | "consequences" | "decidedAt">>;
+
+export type LinkCreate = Pick<ProjectLink, "fromProjectId" | "toProjectId"> & Partial<Pick<ProjectLink, "kind" | "note">>;
+
+export interface AttachmentCreate {
+  projectId: string;
+  taskId?: string | null;
+  filename: string;
+  mimeType?: string;
+  data: Uint8Array;
+}
+
+export interface ProjectContext {
+  project: Project;
+  tasks: Task[];
+  notes: Note[];
+  decisions: Decision[];
+  links: { outgoing: (ProjectLink & { project: Project | null })[]; incoming: (ProjectLink & { project: Project | null })[] };
+  attachments: Attachment[];
+}
+
+export interface StorageHealth {
+  ok: boolean;
+  backend: string;
+  dataDir: string;
+  schemaVersion: number;
+  counts: Record<string, number>;
+}
+
+/**
+ * The single seam between Friday and its persistence. Implementations must be
+ * safe to call from any route handler; methods are synchronous-or-async so a
+ * future remote backend can implement the same contract.
+ */
+export interface StorageAdapter {
+  readonly backend: string;
+  health(): Promise<StorageHealth>;
+
+  listProjects(filter?: { status?: ProjectStatus[] }): Promise<Project[]>;
+  getProject(id: string): Promise<Project | null>;
+  createProject(input: ProjectCreate): Promise<Project>;
+  updateProject(id: string, input: ProjectUpdate): Promise<Project | null>;
+  deleteProject(id: string): Promise<boolean>;
+
+  listTasks(filter?: TaskFilter): Promise<Task[]>;
+  getTask(id: string): Promise<Task | null>;
+  createTask(input: TaskCreate): Promise<Task>;
+  updateTask(id: string, input: TaskUpdate): Promise<Task | null>;
+  deleteTask(id: string): Promise<boolean>;
+
+  listNotes(filter?: { projectId?: string }): Promise<Note[]>;
+  getNote(id: string): Promise<Note | null>;
+  createNote(input: NoteCreate): Promise<Note>;
+  updateNote(id: string, input: NoteUpdate): Promise<Note | null>;
+  deleteNote(id: string): Promise<boolean>;
+
+  listDecisions(filter?: { projectId?: string }): Promise<Decision[]>;
+  getDecision(id: string): Promise<Decision | null>;
+  createDecision(input: DecisionCreate): Promise<Decision>;
+  updateDecision(id: string, input: DecisionUpdate): Promise<Decision | null>;
+  deleteDecision(id: string): Promise<boolean>;
+
+  listLinks(filter?: { projectId?: string }): Promise<ProjectLink[]>;
+  getLink(id: string): Promise<ProjectLink | null>;
+  createLink(input: LinkCreate): Promise<ProjectLink>;
+  deleteLink(id: string): Promise<boolean>;
+
+  listAttachments(filter?: { projectId?: string; taskId?: string }): Promise<Attachment[]>;
+  getAttachment(id: string): Promise<Attachment | null>;
+  readAttachment(id: string): Promise<{ meta: Attachment; data: Uint8Array } | null>;
+  createAttachment(input: AttachmentCreate): Promise<Attachment>;
+  deleteAttachment(id: string): Promise<boolean>;
+
+  getProjectContext(id: string): Promise<ProjectContext | null>;
+}
+
+/** Thrown for caller mistakes (bad references, constraint violations). Routes map it to 4xx. */
+export class StorageError extends Error {
+  constructor(
+    message: string,
+    public readonly code: "not_found" | "conflict" | "invalid" = "invalid",
+  ) {
+    super(message);
+    this.name = "StorageError";
+  }
+}

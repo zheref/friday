@@ -1,0 +1,63 @@
+/* Friday service worker — offline app shell + last-known API reads. No external requests. */
+const VERSION = "friday-v1";
+const SHELL = `${VERSION}-shell`;
+const RUNTIME = `${VERSION}-runtime`;
+const PRECACHE = ["/", "/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches
+      .open(SHELL)
+      .then((c) => c.addAll(PRECACHE))
+      .then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => !k.startsWith(VERSION)).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+async function networkFirst(request, { fallbackUrl } = {}) {
+  const cache = await caches.open(RUNTIME);
+  try {
+    const res = await fetch(request);
+    if (res.ok && res.type === "basic") cache.put(request, res.clone());
+    return res;
+  } catch {
+    const hit = (await cache.match(request)) || (await caches.match(request, { ignoreSearch: !!fallbackUrl }));
+    if (hit) return hit;
+    if (fallbackUrl) return (await caches.match(fallbackUrl)) || (await caches.match("/offline"));
+    return new Response(JSON.stringify({ error: { message: "Offline and not cached", offline: true } }), {
+      status: 503,
+      headers: { "content-type": "application/json", "x-friday-offline": "1" },
+    });
+  }
+}
+
+async function cacheFirst(request) {
+  const hit = await caches.match(request);
+  if (hit) return hit;
+  const res = await fetch(request);
+  if (res.ok) (await caches.open(RUNTIME)).put(request, res.clone());
+  return res;
+}
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(networkFirst(request, { fallbackUrl: "/" }));
+  } else if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/")) {
+    event.respondWith(cacheFirst(request));
+  } else if (url.pathname.startsWith("/api/v1/") && !url.pathname.endsWith("/content")) {
+    event.respondWith(networkFirst(request));
+  }
+});

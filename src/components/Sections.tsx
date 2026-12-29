@@ -1,0 +1,332 @@
+"use client";
+
+import { useRef, useState } from "react";
+
+import { api } from "@/lib/client";
+import {
+  DECISION_STATUSES,
+  type Decision,
+  LINK_KINDS,
+  type LinkKind,
+  type Note,
+  type Project,
+  type ProjectContext,
+} from "@/lib/storage/types";
+
+import { Empty, useToast } from "./ui";
+
+type SectionProps = { ctx: ProjectContext; refresh: () => void };
+
+const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "—");
+
+// ---- Notes ------------------------------------------------------------------
+
+export function NotesSection({ ctx, refresh }: SectionProps) {
+  const toast = useToast();
+  const [editing, setEditing] = useState<Note | "new" | null>(null);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+
+  function open(n: Note | "new") {
+    setEditing(n);
+    setTitle(n === "new" ? "" : n.title);
+    setBody(n === "new" ? "" : n.body);
+  }
+
+  async function save() {
+    if (!title.trim()) return toast("Title required", "error");
+    try {
+      if (editing === "new") await api.createNote({ projectId: ctx.project.id, title, body });
+      else if (editing) await api.updateNote(editing.id, { title, body });
+      setEditing(null);
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  }
+
+  async function remove(n: Note) {
+    if (!window.confirm(`Delete note “${n.title}”?`)) return;
+    await api.deleteNote(n.id);
+    setEditing(null);
+    refresh();
+  }
+
+  if (editing) {
+    return (
+      <div className="space-y-3" onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "s" && (e.preventDefault(), save())}>
+        <input autoFocus className="field text-base font-medium" placeholder="Note title" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <textarea
+          className="field min-h-80 font-mono text-[13px] leading-relaxed"
+          placeholder="Markdown…"
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+        />
+        <div className="flex gap-2">
+          <button className="btn-accent" onClick={save}>
+            Save note
+          </button>
+          <button className="btn" onClick={() => setEditing(null)}>
+            Cancel
+          </button>
+          {editing !== "new" && (
+            <button className="btn-ghost ml-auto text-danger/80" onClick={() => remove(editing)}>
+              Delete
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <button className="btn" onClick={() => open("new")}>
+        + New note
+      </button>
+      {!ctx.notes.length && <Empty>Notes hold the project’s working memory — research, meeting notes, scratch.</Empty>}
+      {ctx.notes.map((n) => (
+        <button
+          key={n.id}
+          onClick={() => open(n)}
+          className="block w-full rounded-lg border border-line bg-surface/60 px-4 py-3 text-left transition-colors hover:border-line-strong"
+        >
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="font-medium">{n.title}</span>
+            <span className="font-mono text-[11px] text-muted">{day(n.updatedAt)}</span>
+          </div>
+          {n.body && <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm text-muted">{n.body}</p>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// ---- Decisions --------------------------------------------------------------
+
+const EMPTY_DECISION = { title: "", status: "accepted" as Decision["status"], context: "", decision: "", consequences: "" };
+
+export function DecisionsSection({ ctx, refresh }: SectionProps) {
+  const toast = useToast();
+  const [editing, setEditing] = useState<Decision | "new" | null>(null);
+  const [form, setForm] = useState(EMPTY_DECISION);
+
+  function open(d: Decision | "new") {
+    setEditing(d);
+    setForm(d === "new" ? EMPTY_DECISION : { title: d.title, status: d.status, context: d.context, decision: d.decision, consequences: d.consequences });
+  }
+
+  async function save() {
+    if (!form.title.trim()) return toast("Title required", "error");
+    try {
+      if (editing === "new") await api.createDecision({ projectId: ctx.project.id, ...form });
+      else if (editing) await api.updateDecision(editing.id, form);
+      setEditing(null);
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  }
+
+  if (editing) {
+    return (
+      <div className="space-y-3" onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "s" && (e.preventDefault(), save())}>
+        <div className="flex gap-2">
+          <input autoFocus className="field text-base font-medium" placeholder="Decision title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          <select className="field w-36" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as Decision["status"] })}>
+            {DECISION_STATUSES.map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </select>
+        </div>
+        {(["context", "decision", "consequences"] as const).map((k) => (
+          <label key={k} className="block space-y-1.5">
+            <span className="label">{k}</span>
+            <textarea className="field min-h-24 font-mono text-[13px]" value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+          </label>
+        ))}
+        <div className="flex gap-2">
+          <button className="btn-accent" onClick={save}>
+            Save decision
+          </button>
+          <button className="btn" onClick={() => setEditing(null)}>
+            Cancel
+          </button>
+          {editing !== "new" && (
+            <button
+              className="btn-ghost ml-auto text-danger/80"
+              onClick={async () => {
+                if (!window.confirm("Delete this decision?")) return;
+                await api.deleteDecision(editing.id);
+                setEditing(null);
+                refresh();
+              }}
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <button className="btn" onClick={() => open("new")}>
+        + Log decision
+      </button>
+      {!ctx.decisions.length && <Empty>A decisions log keeps the “why” — so you and your agents don’t relitigate it.</Empty>}
+      <ol className="relative space-y-3 border-l border-line pl-5">
+        {ctx.decisions.map((d) => (
+          <li key={d.id} className="relative">
+            <span
+              className={`absolute -left-[25px] top-4 size-2 rounded-full ${
+                d.status === "accepted" ? "bg-cyan" : d.status === "proposed" ? "bg-amber" : "bg-line-strong"
+              }`}
+            />
+            <button onClick={() => open(d)} className="block w-full rounded-lg border border-line bg-surface/60 px-4 py-3 text-left hover:border-line-strong">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className={`font-medium ${d.status === "superseded" || d.status === "rejected" ? "text-muted line-through" : ""}`}>{d.title}</span>
+                <span className="font-mono text-[11px] text-muted">
+                  {d.status} · {day(d.decidedAt ?? d.createdAt)}
+                </span>
+              </div>
+              {d.decision && <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm text-muted">{d.decision}</p>}
+            </button>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+// ---- Links ------------------------------------------------------------------
+
+export function LinksSection({ ctx, refresh, projects, onOpen }: SectionProps & { projects: Project[]; onOpen: (id: string) => void }) {
+  const toast = useToast();
+  const others = projects.filter((p) => p.id !== ctx.project.id);
+  const [to, setTo] = useState("");
+  const [kind, setKind] = useState<LinkKind>("relates_to");
+  const [note, setNote] = useState("");
+
+  async function add() {
+    if (!to) return;
+    try {
+      await api.createLink({ fromProjectId: ctx.project.id, toProjectId: to, kind, note });
+      setTo("");
+      setNote("");
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  }
+
+  const rows = [
+    ...ctx.links.outgoing.map((l) => ({ l, dir: "out" as const, other: l.project, otherId: l.toProjectId })),
+    ...ctx.links.incoming.map((l) => ({ l, dir: "in" as const, other: l.project, otherId: l.fromProjectId })),
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2 rounded-lg border border-line bg-surface/60 p-3">
+        <select className="field w-40" value={kind} onChange={(e) => setKind(e.target.value as LinkKind)} aria-label="Link kind">
+          {LINK_KINDS.map((k) => (
+            <option key={k} value={k}>
+              {k.replace(/_/g, " ")}
+            </option>
+          ))}
+        </select>
+        <select className="field w-56 flex-1" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Target project">
+          <option value="">Choose project…</option>
+          {others.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <input className="field w-56 flex-1" placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+        <button className="btn-accent" onClick={add} disabled={!to}>
+          Link
+        </button>
+      </div>
+      {!rows.length && <Empty>Link related projects — dependencies, blockers, parents — so context crosses boundaries.</Empty>}
+      {rows.map(({ l, dir, other, otherId }) => (
+        <div key={l.id} className="flex items-center gap-3 rounded-lg border border-line px-4 py-2.5 text-sm">
+          <span className="font-mono text-[11px] text-muted">{dir === "out" ? "this →" : "→ this"}</span>
+          <span className="text-amber/90">{l.kind.replace(/_/g, " ")}</span>
+          <button className="font-medium text-ink hover:text-cyan" onClick={() => onOpen(otherId)}>
+            {other?.name ?? otherId}
+          </button>
+          {l.note && <span className="truncate text-muted">— {l.note}</span>}
+          <button
+            className="btn-ghost ml-auto text-xs"
+            onClick={async () => {
+              await api.deleteLink(l.id);
+              refresh();
+            }}
+          >
+            Unlink
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---- Files ------------------------------------------------------------------
+
+export function FilesSection({ ctx, refresh }: SectionProps) {
+  const toast = useToast();
+  const input = useRef<HTMLInputElement>(null);
+  const [drag, setDrag] = useState(false);
+  const taskTitle = new Map(ctx.tasks.map((t) => [t.id, t.title]));
+
+  async function upload(files: FileList | null) {
+    if (!files?.length) return;
+    try {
+      for (const f of Array.from(files)) await api.upload(ctx.project.id, f);
+      toast(`Uploaded ${files.length} file${files.length > 1 ? "s" : ""}`);
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div
+        onDragOver={(e) => (e.preventDefault(), setDrag(true))}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => (e.preventDefault(), setDrag(false), upload(e.dataTransfer.files))}
+        onClick={() => input.current?.click()}
+        className={`cursor-pointer rounded-lg border border-dashed px-6 py-8 text-center text-sm transition-colors ${
+          drag ? "border-cyan/60 bg-cyan/5 text-cyan" : "border-line text-muted hover:border-line-strong"
+        }`}
+      >
+        Drop files or click to upload · stored in <span className="font-mono">$FRIDAY_DATA_DIR/attachments</span>
+        <input ref={input} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
+      </div>
+      {ctx.attachments.map((a) => (
+        <div key={a.id} className="flex items-center gap-3 rounded-lg border border-line px-4 py-2.5 text-sm">
+          <a href={`/api/v1/attachments/${a.id}/content`} target="_blank" rel="noreferrer" className="truncate font-medium hover:text-cyan">
+            {a.filename}
+          </a>
+          {a.taskId && <span className="truncate text-xs text-muted">↳ {taskTitle.get(a.taskId) ?? a.taskId}</span>}
+          <span className="ml-auto shrink-0 font-mono text-[11px] text-muted">
+            {Math.ceil(a.size / 1024)} KB · {day(a.createdAt)}
+          </span>
+          <button
+            className="btn-ghost text-xs"
+            onClick={async () => {
+              if (!window.confirm(`Delete ${a.filename}?`)) return;
+              await api.deleteAttachment(a.id);
+              refresh();
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}

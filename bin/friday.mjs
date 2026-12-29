@@ -1,0 +1,296 @@
+#!/usr/bin/env node
+// friday — CLI for the Friday REST API (/api/v1). Zero dependencies; Node >= 22.
+// Talks to FRIDAY_URL (default http://127.0.0.1:3000). Prints JSON unless noted.
+
+import fs from "node:fs";
+import path from "node:path";
+
+const BASE = (process.env.FRIDAY_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
+
+const HELP = `friday — talk to your local Friday workspace
+
+Usage: friday <resource> <action> [args] [--flags]
+Server: ${BASE}  (set FRIDAY_URL to change)
+
+  health                                       server + storage status
+
+  projects list [--status active,paused]
+  projects get <id> [--context]
+  projects create --name <s> [--description <md>] [--status <s>] [--meta key=value ...]
+  projects update <id> [--name] [--description] [--status] [--meta key=value ...]
+  projects delete <id>
+  projects export <id> [--out file.md]          full project context as Markdown
+
+  tasks list [--project <id>] [--status todo,in_progress] [--assignee agent:claude] [--q text]
+  tasks get <id>
+  tasks create --project <id> --title <s> [--body <md> | --body-file f.md] [--status] [--priority]
+               [--deadline YYYY-MM-DD] [--assignee kind:name ...]
+  tasks update <id> [same flags as create; --assignee replaces the list; --deadline none clears]
+  tasks done <id>  |  tasks start <id>  |  tasks block <id>
+  tasks delete <id>
+  tasks export <id> [--out file.md]             one task as Markdown
+
+  notes list --project <id>
+  notes get <id>
+  notes create --project <id> --title <s> [--body <md> | --body-file f.md]
+  notes update <id> [--title] [--body | --body-file]
+  notes delete <id>
+
+  decisions list --project <id>
+  decisions create --project <id> --title <s> [--status accepted] [--context] [--decision] [--consequences]
+  decisions update <id> [...same flags]
+  decisions delete <id>
+
+  links list [--project <id>]
+  links create --from <projectId> --to <projectId> [--kind relates_to|depends_on|blocks|duplicates|parent_of] [--note <s>]
+  links delete <id>
+
+  attachments list [--project <id>] [--task <id>]
+  attachments upload <file> --project <id> [--task <id>]
+  attachments download <id> [--out path]
+  attachments delete <id>
+
+Flags: --json-body '<json>' sends a raw JSON body for create/update.  --pretty / --compact output.
+Statuses — project: active|paused|completed|archived · task: todo|in_progress|blocked|done|cancelled
+Priority: low|medium|high|urgent · Assignee kinds: self|agent|person`;
+
+// ---- arg parsing ------------------------------------------------------------
+
+const REPEATABLE = new Set(["assignee", "meta"]);
+const BOOLEAN = new Set(["context", "pretty", "compact", "help", "download"]);
+
+function parse(argv) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "-h") { flags.help = true; continue; }
+    if (!a.startsWith("--")) { pos.push(a); continue; }
+    let key = a.slice(2);
+    let val;
+    const eq = key.indexOf("=");
+    if (eq !== -1) { val = key.slice(eq + 1); key = key.slice(0, eq); }
+    else if (BOOLEAN.has(key)) val = true;
+    else {
+      val = argv[++i];
+      if (val === undefined) die(`--${key} needs a value`);
+    }
+    if (REPEATABLE.has(key)) (flags[key] ??= []).push(val);
+    else flags[key] = val;
+  }
+  return { pos, flags };
+}
+
+function die(msg, code = 2) {
+  process.stderr.write(`friday: ${msg}\n`);
+  process.exit(code);
+}
+
+// ---- http -------------------------------------------------------------------
+
+async function request(method, p, { json, form, raw } = {}) {
+  let res;
+  try {
+    res = await fetch(BASE + "/api/v1" + p, {
+      method,
+      headers: json ? { "content-type": "application/json" } : undefined,
+      body: json ? JSON.stringify(json) : form,
+    });
+  } catch (err) {
+    die(`cannot reach Friday at ${BASE} (${err.cause?.code || err.message}). Is it running? Try: npm run start`, 3);
+  }
+  if (raw) {
+    if (!res.ok) die(`HTTP ${res.status}: ${await res.text()}`, 1);
+    return res;
+  }
+  const text = await res.text();
+  let body;
+  try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text }; }
+  if (!res.ok) die(`HTTP ${res.status}: ${body?.error?.message ?? text}`, 1);
+  return body.data;
+}
+
+let PRETTY = true;
+const print = (data) => process.stdout.write(JSON.stringify(data, null, PRETTY ? 2 : 0) + "\n");
+const qs = (o) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : "";
+};
+const need = (v, what) => v || die(`missing ${what}`);
+
+function readBody(flags) {
+  if (flags["body-file"]) return fs.readFileSync(flags["body-file"], "utf8");
+  if (flags.body === "-") return fs.readFileSync(0, "utf8");
+  return flags.body;
+}
+
+function meta(flags) {
+  if (!flags.meta) return undefined;
+  const out = {};
+  for (const kv of flags.meta) {
+    const i = kv.indexOf("=");
+    if (i === -1) die(`--meta expects key=value, got "${kv}"`);
+    const v = kv.slice(i + 1);
+    try { out[kv.slice(0, i)] = JSON.parse(v); } catch { out[kv.slice(0, i)] = v; }
+  }
+  return out;
+}
+
+const assignees = (flags) => flags.assignee?.flatMap((a) => a.split(",").map((s) => s.trim()).filter(Boolean));
+const deadline = (v) => (v === undefined ? undefined : v === "none" || v === "" ? null : v);
+const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+const jsonBody = (flags, fallback) => (flags["json-body"] ? JSON.parse(flags["json-body"]) : clean(fallback));
+
+async function writeOrPrint(text, out) {
+  if (out) {
+    fs.writeFileSync(out, text);
+    process.stderr.write(`wrote ${out}\n`);
+  } else process.stdout.write(text);
+}
+
+// ---- commands ---------------------------------------------------------------
+
+const commands = {
+  health: async () => print(await request("GET", "/health")),
+
+  projects: {
+    list: async ({ flags }) => print(await request("GET", `/projects${qs({ status: flags.status })}`)),
+    get: async ({ pos, flags }) => print(await request("GET", `/projects/${need(pos[0], "<id>")}${flags.context ? "?include=context" : ""}`)),
+    create: async ({ flags }) =>
+      print(await request("POST", "/projects", {
+        json: jsonBody(flags, { name: need(flags.name, "--name"), description: flags.description, status: flags.status, metadata: meta(flags) }),
+      })),
+    update: async ({ pos, flags }) =>
+      print(await request("PATCH", `/projects/${need(pos[0], "<id>")}`, {
+        json: jsonBody(flags, { name: flags.name, description: flags.description, status: flags.status, metadata: meta(flags) }),
+      })),
+    delete: async ({ pos }) => print(await request("DELETE", `/projects/${need(pos[0], "<id>")}`)),
+    export: async ({ pos, flags }) => {
+      const res = await request("GET", `/projects/${need(pos[0], "<id>")}/export`, { raw: true });
+      await writeOrPrint(await res.text(), flags.out);
+    },
+  },
+
+  tasks: {
+    list: async ({ flags }) =>
+      print(await request("GET", `/tasks${qs({ projectId: flags.project, status: flags.status, assignee: flags.assignee?.[0], q: flags.q })}`)),
+    get: async ({ pos }) => print(await request("GET", `/tasks/${need(pos[0], "<id>")}`)),
+    create: async ({ flags }) =>
+      print(await request("POST", "/tasks", {
+        json: jsonBody(flags, {
+          projectId: need(flags.project, "--project"),
+          title: need(flags.title, "--title"),
+          body: readBody(flags),
+          status: flags.status,
+          priority: flags.priority,
+          deadline: deadline(flags.deadline),
+          assignees: assignees(flags),
+        }),
+      })),
+    update: async ({ pos, flags }) =>
+      print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, {
+        json: jsonBody(flags, {
+          projectId: flags.project,
+          title: flags.title,
+          body: readBody(flags),
+          status: flags.status,
+          priority: flags.priority,
+          deadline: deadline(flags.deadline),
+          assignees: assignees(flags),
+        }),
+      })),
+    done: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "done" } })),
+    start: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "in_progress" } })),
+    block: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "blocked" } })),
+    delete: async ({ pos }) => print(await request("DELETE", `/tasks/${need(pos[0], "<id>")}`)),
+    export: async ({ pos, flags }) => {
+      const res = await request("GET", `/tasks/${need(pos[0], "<id>")}/export`, { raw: true });
+      await writeOrPrint(await res.text(), flags.out);
+    },
+  },
+
+  notes: {
+    list: async ({ flags }) => print(await request("GET", `/notes${qs({ projectId: flags.project })}`)),
+    get: async ({ pos }) => print(await request("GET", `/notes/${need(pos[0], "<id>")}`)),
+    create: async ({ flags }) =>
+      print(await request("POST", "/notes", {
+        json: jsonBody(flags, { projectId: need(flags.project, "--project"), title: need(flags.title, "--title"), body: readBody(flags) }),
+      })),
+    update: async ({ pos, flags }) =>
+      print(await request("PATCH", `/notes/${need(pos[0], "<id>")}`, { json: jsonBody(flags, { title: flags.title, body: readBody(flags) }) })),
+    delete: async ({ pos }) => print(await request("DELETE", `/notes/${need(pos[0], "<id>")}`)),
+  },
+
+  decisions: {
+    list: async ({ flags }) => print(await request("GET", `/decisions${qs({ projectId: flags.project })}`)),
+    get: async ({ pos }) => print(await request("GET", `/decisions/${need(pos[0], "<id>")}`)),
+    create: async ({ flags }) =>
+      print(await request("POST", "/decisions", {
+        json: jsonBody(flags, {
+          projectId: need(flags.project, "--project"),
+          title: need(flags.title, "--title"),
+          status: flags.status,
+          context: flags.context,
+          decision: flags.decision,
+          consequences: flags.consequences,
+        }),
+      })),
+    update: async ({ pos, flags }) =>
+      print(await request("PATCH", `/decisions/${need(pos[0], "<id>")}`, {
+        json: jsonBody(flags, { title: flags.title, status: flags.status, context: flags.context, decision: flags.decision, consequences: flags.consequences }),
+      })),
+    delete: async ({ pos }) => print(await request("DELETE", `/decisions/${need(pos[0], "<id>")}`)),
+  },
+
+  links: {
+    list: async ({ flags }) => print(await request("GET", `/links${qs({ projectId: flags.project })}`)),
+    create: async ({ flags }) =>
+      print(await request("POST", "/links", {
+        json: jsonBody(flags, { fromProjectId: need(flags.from, "--from"), toProjectId: need(flags.to, "--to"), kind: flags.kind, note: flags.note }),
+      })),
+    delete: async ({ pos }) => print(await request("DELETE", `/links/${need(pos[0], "<id>")}`)),
+  },
+
+  attachments: {
+    list: async ({ flags }) => print(await request("GET", `/attachments${qs({ projectId: flags.project, taskId: flags.task })}`)),
+    get: async ({ pos }) => print(await request("GET", `/attachments/${need(pos[0], "<id>")}`)),
+    upload: async ({ pos, flags }) => {
+      const file = need(pos[0], "<file>");
+      if (!fs.existsSync(file)) die(`no such file: ${file}`);
+      const form = new FormData();
+      form.set("file", await fs.openAsBlob(file), path.basename(file));
+      form.set("projectId", need(flags.project, "--project"));
+      if (flags.task) form.set("taskId", flags.task);
+      print(await request("POST", "/attachments", { form }));
+    },
+    download: async ({ pos, flags }) => {
+      const id = need(pos[0], "<id>");
+      const meta = await request("GET", `/attachments/${id}`);
+      const res = await request("GET", `/attachments/${id}/content?download`, { raw: true });
+      const out = flags.out || meta.filename;
+      fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
+      process.stderr.write(`wrote ${out} (${meta.size} bytes)\n`);
+    },
+    delete: async ({ pos }) => print(await request("DELETE", `/attachments/${need(pos[0], "<id>")}`)),
+  },
+};
+
+// ---- main -------------------------------------------------------------------
+
+const { pos, flags } = parse(process.argv.slice(2));
+if (flags.compact) PRETTY = false;
+const [resource, action, ...rest] = pos;
+if (!resource || flags.help || resource === "help") {
+  process.stdout.write(HELP + "\n");
+  process.exit(0);
+}
+const entry = commands[resource];
+if (!entry) die(`unknown resource "${resource}". Run: friday help`);
+if (typeof entry === "function") await entry({ pos: [action, ...rest].filter(Boolean), flags });
+else {
+  const fn = entry[action];
+  if (!fn) die(`unknown action "${action ?? ""}" for ${resource}. Actions: ${Object.keys(entry).join(", ")}`);
+  await fn({ pos: rest, flags });
+}

@@ -1,0 +1,96 @@
+---
+name: friday
+description: Read and write the user's local Friday workspace (projects, tasks, notes, decisions, cross-project links, attachments) through the `friday` CLI or the REST API at /api/v1. Use when the user asks you to check, pick up, update, or log work in Friday, to record a decision, or to pull a project's full context before starting work.
+---
+
+# Friday — local workspace for you and your agents
+
+Friday is the user's local-first project/task tracker. It runs on their machine
+(default `http://127.0.0.1:3000`) and stores everything in SQLite under
+`$FRIDAY_DATA_DIR` (default `~/.friday-data`). **Never read or write the DB file
+directly** — always go through the CLI or the REST API so validation and
+attachments stay consistent.
+
+## Connect
+
+```bash
+friday health                 # or: node <repo>/bin/friday.mjs health  /  npm run cli -- health
+```
+
+- Server URL: `FRIDAY_URL` (default `http://127.0.0.1:3000`).
+- Exit codes: `0` ok · `1` API error (message on stderr) · `2` usage error · `3` server unreachable.
+- If unreachable, tell the user to run `npm run start` in the Friday repo. Don't start it yourself unless asked.
+- Output is JSON (`--compact` for one line). Exports print Markdown.
+
+## Start of work: load context
+
+```bash
+friday projects list                         # find the project id (prj_…)
+friday projects export <projectId>           # FULL context as Markdown: overview, metadata, tasks by status, decisions, notes, links
+friday tasks list --assignee agent:<you>     # what's assigned to you, across projects
+friday tasks export <taskId>                 # one task as Markdown (body + attachments)
+```
+
+Prefer `projects export` before starting non-trivial work — it is designed to be
+pasted into a model context.
+
+## Tasks
+
+```bash
+friday tasks create --project <id> --title "…" --body-file plan.md \
+  --priority high --deadline 2027-01-15 --assignee agent:claude --assignee self
+friday tasks start <taskId>        # status → in_progress
+friday tasks block <taskId>        # status → blocked (then add a note explaining why)
+friday tasks done  <taskId>        # status → done
+friday tasks update <taskId> --body-file updated.md   # --body - reads stdin
+friday tasks update <taskId> --assignee agent:claude  # replaces the assignee list
+friday tasks update <taskId> --deadline none          # clears the deadline
+```
+
+- Status: `todo | in_progress | blocked | done | cancelled`
+- Priority: `low | medium | high | urgent`
+- Assignee: `kind:name`, kind ∈ `self` (the user) | `agent` (an AI agent) | `person` (another human). `self` alone means the user.
+- Bodies are Markdown. Keep acceptance criteria as `- [ ]` checklists and tick them as you go.
+
+## Notes, decisions, links, attachments
+
+```bash
+friday notes create --project <id> --title "Investigation: flaky test" --body-file notes.md
+friday decisions create --project <id> --title "Use node:sqlite" \
+  --context "…" --decision "…" --consequences "…"          # status defaults to accepted
+friday decisions update <decisionId> --status superseded
+friday links create --from <projectId> --to <otherProjectId> --kind depends_on --note "…"
+friday attachments upload ./report.pdf --project <id> [--task <taskId>]
+friday attachments download <attachmentId> --out ./report.pdf
+```
+
+Link kinds: `relates_to | depends_on | blocks | duplicates | parent_of`.
+Decision status: `proposed | accepted | superseded | rejected`.
+
+## Etiquette for agents
+
+1. **Read before write.** Export the project or task first; don't duplicate existing tasks.
+2. **Claim work explicitly.** Add yourself (`agent:<name>`) and set `in_progress` when you start; `done` only when acceptance criteria are met.
+3. **Log the why.** Non-obvious choices go in `decisions`; findings and scratch go in `notes`.
+4. **Don't delete** projects, tasks, notes or files unless the user asked. Prefer `cancelled` for tasks.
+5. **Never put secrets** (tokens, passwords) in task bodies, notes or attachments.
+
+## REST API (if the CLI isn't available)
+
+Base `http://127.0.0.1:3000/api/v1`. JSON in, `{ "data": … }` out; errors are `{ "error": { "message" } }` with 4xx/5xx.
+Writes need `Content-Type: application/json` (uploads: `multipart/form-data`).
+
+| Resource | Endpoints |
+|---|---|
+| health | `GET /health` |
+| projects | `GET/POST /projects` · `GET/PATCH/DELETE /projects/:id` (`?include=context`) · `GET /projects/:id/export` (Markdown; `?format=json`) |
+| tasks | `GET /tasks?projectId=&status=a,b&assignee=agent:claude&q=` · `POST /tasks` · `GET/PATCH/DELETE /tasks/:id` · `GET /tasks/:id/export` |
+| notes | `GET /notes?projectId=` · `POST /notes` · `GET/PATCH/DELETE /notes/:id` |
+| decisions | `GET /decisions?projectId=` · `POST /decisions` · `GET/PATCH/DELETE /decisions/:id` |
+| links | `GET /links?projectId=` · `POST /links` · `GET/DELETE /links/:id` |
+| attachments | `GET /attachments?projectId=&taskId=` · `POST /attachments` (form: `file`, `projectId`, `taskId?`) · `GET/DELETE /attachments/:id` · `GET /attachments/:id/content` |
+
+```bash
+curl -s -X POST localhost:3000/api/v1/tasks -H 'content-type: application/json' \
+  -d '{"projectId":"prj_…","title":"Draft spec","assignees":["agent:claude"],"priority":"high"}'
+```

@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@theme {
+  --color-obsidian: #0b0d12;
+  --color-surface: #11151c;
+  --color-surface-2: #161b24;
+  --color-surface-3: #1d2330;
+  --color-line: #242b38;
+  --color-line-strong: #323b4c;
+  --color-ink: #e6e9ef;
+  --color-ink-2: #b4bccb;
+  --color-muted: #7c8597;
+  --color-cyan: #22d3ee;
+  --color-cyan-dim: #0e7490;
+  --color-amber: #f59e0b;
+  --color-danger: #f87171;
+  --color-ok: #34d399;
+
+  --font-sans: ui-sans-serif, -apple-system, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: var(--color-obsidian);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background-image:
+    radial-gradient(1200px 500px at 10% -10%, rgb(34 211 238 / 0.05), transparent 60%),
+    radial-gradient(900px 400px at 110% 110%, rgb(245 158 11 / 0.035), transparent 60%);
+  background-attachment: fixed;
+}
+
+::selection {
+  background: rgb(34 211 238 / 0.28);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-cyan);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+@layer components {
+  .field {
+    @apply w-full rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink placeholder:text-muted
+      transition-colors outline-none focus:border-cyan/60 focus:bg-surface-3;
+  }
+  .btn {
+    @apply inline-flex items-center gap-1.5 rounded-md border border-line bg-surface-2 px-3 py-1.5 text-sm text-ink-2
+      transition-colors hover:border-line-strong hover:text-ink disabled:opacity-50;
+  }
+  .btn-accent {
+    @apply inline-flex items-center gap-1.5 rounded-md border border-cyan/40 bg-cyan/10 px-3 py-1.5 text-sm font-medium text-cyan
+      transition-colors hover:bg-cyan/20;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-ink;
+  }
+  .kbd {
+    @apply rounded border border-line bg-surface-2 px-1.5 py-px font-mono text-[10px] text-muted;
+  }
+  .label {
+    @apply text-[11px] font-medium uppercase tracking-[0.12em] text-muted;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

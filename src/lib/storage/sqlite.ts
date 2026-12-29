@@ -1,0 +1,754 @@
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
+import {
+  type Assignee,
+  type Attachment,
+  type AttachmentCreate,
+  type Decision,
+  type DecisionCreate,
+  type DecisionUpdate,
+  type LinkCreate,
+  type Note,
+  type NoteCreate,
+  type NoteUpdate,
+  type Project,
+  type ProjectContext,
+  type ProjectCreate,
+  type ProjectLink,
+  type ProjectStatus,
+  type ProjectUpdate,
+  type StorageAdapter,
+  StorageError,
+  type StorageHealth,
+  type Task,
+  type TaskCreate,
+  type TaskFilter,
+  type TaskUpdate,
+} from "./types";
+
+type Row = Record<string, SQLInputValue>;
+
+const MIGRATIONS: string[] = [
+  // v1 — Milestone 1 schema
+  `
+  CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active','paused','completed','archived')),
+    metadata TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'todo'
+      CHECK (status IN ('todo','in_progress','blocked','done','cancelled')),
+    priority TEXT NOT NULL DEFAULT 'medium'
+      CHECK (priority IN ('low','medium','high','urgent')),
+    deadline TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_tasks_project ON tasks(project_id, status);
+
+  CREATE TABLE task_assignees (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('self','agent','person')),
+    name TEXT NOT NULL,
+    PRIMARY KEY (task_id, kind, name)
+  );
+  CREATE INDEX idx_assignees_kind_name ON task_assignees(kind, name);
+
+  CREATE TABLE notes (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_notes_project ON notes(project_id);
+
+  CREATE TABLE decisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'accepted'
+      CHECK (status IN ('proposed','accepted','superseded','rejected')),
+    context TEXT NOT NULL DEFAULT '',
+    decision TEXT NOT NULL DEFAULT '',
+    consequences TEXT NOT NULL DEFAULT '',
+    decided_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_decisions_project ON decisions(project_id);
+
+  CREATE TABLE project_links (
+    id TEXT PRIMARY KEY,
+    from_project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    to_project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'relates_to'
+      CHECK (kind IN ('relates_to','depends_on','blocks','duplicates','parent_of')),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    CHECK (from_project_id <> to_project_id),
+    UNIQUE (from_project_id, to_project_id, kind)
+  );
+
+  CREATE TABLE attachments (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    filename TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_attachments_project ON attachments(project_id);
+  `,
+];
+
+const newId = (prefix: string) => `${prefix}_${randomBytes(9).toString("base64url")}`;
+const now = () => new Date().toISOString();
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string") return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** SQLite-backed StorageAdapter on Node's built-in `node:sqlite` (no native deps). */
+export class SqliteStorageAdapter implements StorageAdapter {
+  readonly backend = "sqlite";
+  private db: DatabaseSync;
+
+  constructor(
+    private readonly dbPath: string,
+    private readonly attachmentsDir: string,
+  ) {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(attachmentsDir, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    this.migrate();
+  }
+
+  // ---- infrastructure -------------------------------------------------------
+
+  private migrate() {
+    const { user_version: current } = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
+    for (let v = current; v < MIGRATIONS.length; v++) {
+      this.tx(() => {
+        this.db.exec(MIGRATIONS[v]);
+        this.db.exec(`PRAGMA user_version = ${v + 1}`);
+      });
+    }
+  }
+
+  private tx<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const out = fn();
+      this.db.exec("COMMIT");
+      return out;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  private all(sql: string, params: Row = {}): Row[] {
+    return this.db.prepare(sql).all(params) as Row[];
+  }
+
+  private get(sql: string, params: Row = {}): Row | undefined {
+    return this.db.prepare(sql).get(params) as Row | undefined;
+  }
+
+  private run(sql: string, params: Row = {}) {
+    return this.db.prepare(sql).run(params);
+  }
+
+  /** Map SQLite constraint failures to caller-facing StorageErrors. */
+  private guard<T>(fn: () => T): T {
+    try {
+      return fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("FOREIGN KEY")) throw new StorageError("Referenced record does not exist", "invalid");
+      if (msg.includes("UNIQUE")) throw new StorageError("A matching record already exists", "conflict");
+      if (msg.includes("CHECK")) throw new StorageError("Value violates a constraint", "invalid");
+      throw err;
+    }
+  }
+
+  private requireProject(id: string) {
+    if (!this.get("SELECT 1 AS x FROM projects WHERE id = $id", { id })) {
+      throw new StorageError(`Project ${id} not found`, "invalid");
+    }
+  }
+
+  async health(): Promise<StorageHealth> {
+    const { user_version } = this.get("PRAGMA user_version") as { user_version: number };
+    const counts: Record<string, number> = {};
+    for (const t of ["projects", "tasks", "notes", "decisions", "project_links", "attachments"]) {
+      counts[t] = Number((this.get(`SELECT COUNT(*) AS n FROM ${t}`) as { n: number }).n);
+    }
+    return { ok: true, backend: this.backend, dataDir: path.dirname(this.dbPath), schemaVersion: user_version, counts };
+  }
+
+  // ---- projects -------------------------------------------------------------
+
+  private toProject(r: Row): Project {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      description: String(r.description),
+      status: r.status as ProjectStatus,
+      metadata: parseJson(r.metadata, {}),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  async listProjects(filter: { status?: ProjectStatus[] } = {}): Promise<Project[]> {
+    const rows = this.all("SELECT * FROM projects ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'completed' THEN 2 ELSE 3 END, updated_at DESC");
+    const list = rows.map((r) => this.toProject(r));
+    return filter.status?.length ? list.filter((p) => filter.status!.includes(p.status)) : list;
+  }
+
+  async getProject(id: string): Promise<Project | null> {
+    const r = this.get("SELECT * FROM projects WHERE id = $id", { id });
+    return r ? this.toProject(r) : null;
+  }
+
+  async createProject(input: ProjectCreate): Promise<Project> {
+    const ts = now();
+    const id = newId("prj");
+    this.guard(() =>
+      this.run(
+        `INSERT INTO projects (id, name, description, status, metadata, created_at, updated_at)
+         VALUES ($id, $name, $description, $status, $metadata, $ts, $ts)`,
+        {
+          id,
+          name: input.name,
+          description: input.description ?? "",
+          status: input.status ?? "active",
+          metadata: JSON.stringify(input.metadata ?? {}),
+          ts,
+        },
+      ),
+    );
+    return (await this.getProject(id))!;
+  }
+
+  async updateProject(id: string, input: ProjectUpdate): Promise<Project | null> {
+    const cur = await this.getProject(id);
+    if (!cur) return null;
+    const next = { ...cur, ...stripUndefined(input) };
+    this.guard(() =>
+      this.run(
+        `UPDATE projects SET name=$name, description=$description, status=$status, metadata=$metadata, updated_at=$ts WHERE id=$id`,
+        { id, name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: now() },
+      ),
+    );
+    return this.getProject(id);
+  }
+
+  async deleteProject(id: string): Promise<boolean> {
+    const files = this.all("SELECT id FROM attachments WHERE project_id = $id", { id }).map((r) => String(r.id));
+    const res = this.run("DELETE FROM projects WHERE id = $id", { id });
+    if (res.changes) files.forEach((f) => this.removeBlob(f));
+    return res.changes > 0;
+  }
+
+  private touchProject(id: string) {
+    this.run("UPDATE projects SET updated_at = $ts WHERE id = $id", { id, ts: now() });
+  }
+
+  // ---- tasks ----------------------------------------------------------------
+
+  private assigneesFor(taskIds: string[]): Map<string, Assignee[]> {
+    const map = new Map<string, Assignee[]>();
+    if (!taskIds.length) return map;
+    const params: Row = {};
+    const keys = taskIds.map((t, i) => {
+      params[`t${i}`] = t;
+      return `$t${i}`;
+    });
+    const rows = this.all(
+      `SELECT task_id, kind, name FROM task_assignees WHERE task_id IN (${keys.join(",")}) ORDER BY position`,
+      params,
+    );
+    for (const r of rows) {
+      const list = map.get(String(r.task_id)) ?? [];
+      list.push({ kind: r.kind as Assignee["kind"], name: String(r.name) });
+      map.set(String(r.task_id), list);
+    }
+    return map;
+  }
+
+  private toTasks(rows: Row[]): Task[] {
+    const assignees = this.assigneesFor(rows.map((r) => String(r.id)));
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      title: String(r.title),
+      body: String(r.body),
+      status: r.status as Task["status"],
+      priority: r.priority as Task["priority"],
+      deadline: r.deadline == null ? null : String(r.deadline),
+      assignees: assignees.get(String(r.id)) ?? [],
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  private writeAssignees(taskId: string, list: Assignee[]) {
+    this.run("DELETE FROM task_assignees WHERE task_id = $taskId", { taskId });
+    const seen = new Set<string>();
+    list.forEach((a, position) => {
+      const key = `${a.kind}:${a.name}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      this.run("INSERT INTO task_assignees (task_id, position, kind, name) VALUES ($taskId, $position, $kind, $name)", {
+        taskId,
+        position,
+        kind: a.kind,
+        name: a.name,
+      });
+    });
+  }
+
+  async listTasks(filter: TaskFilter = {}): Promise<Task[]> {
+    const where: string[] = [];
+    const params: Row = {};
+    if (filter.projectId) {
+      where.push("t.project_id = $projectId");
+      params.projectId = filter.projectId;
+    }
+    if (filter.status?.length) {
+      where.push(`t.status IN (${filter.status.map((s, i) => ((params[`s${i}`] = s), `$s${i}`)).join(",")})`);
+    }
+    if (filter.assignee) {
+      params.akind = filter.assignee.kind;
+      if (filter.assignee.name) {
+        params.aname = filter.assignee.name;
+        where.push("EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id AND a.kind = $akind AND a.name = $aname COLLATE NOCASE)");
+      } else {
+        where.push("EXISTS (SELECT 1 FROM task_assignees a WHERE a.task_id = t.id AND a.kind = $akind)");
+      }
+    }
+    if (filter.q) {
+      params.q = `%${filter.q}%`;
+      where.push("(t.title LIKE $q OR t.body LIKE $q)");
+    }
+    const rows = this.all(
+      `SELECT t.* FROM tasks t ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY CASE t.status WHEN 'in_progress' THEN 0 WHEN 'blocked' THEN 1 WHEN 'todo' THEN 2 WHEN 'done' THEN 3 ELSE 4 END,
+                CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+                t.deadline IS NULL, t.deadline, t.updated_at DESC`,
+      params,
+    );
+    return this.toTasks(rows);
+  }
+
+  async getTask(id: string): Promise<Task | null> {
+    const r = this.get("SELECT * FROM tasks WHERE id = $id", { id });
+    return r ? this.toTasks([r])[0] : null;
+  }
+
+  async createTask(input: TaskCreate): Promise<Task> {
+    this.requireProject(input.projectId);
+    const id = newId("tsk");
+    const ts = now();
+    this.guard(() =>
+      this.tx(() => {
+        this.run(
+          `INSERT INTO tasks (id, project_id, title, body, status, priority, deadline, created_at, updated_at)
+           VALUES ($id, $projectId, $title, $body, $status, $priority, $deadline, $ts, $ts)`,
+          {
+            id,
+            projectId: input.projectId,
+            title: input.title,
+            body: input.body ?? "",
+            status: input.status ?? "todo",
+            priority: input.priority ?? "medium",
+            deadline: input.deadline ?? null,
+            ts,
+          },
+        );
+        this.writeAssignees(id, input.assignees ?? []);
+        this.touchProject(input.projectId);
+      }),
+    );
+    return (await this.getTask(id))!;
+  }
+
+  async updateTask(id: string, input: TaskUpdate): Promise<Task | null> {
+    const cur = await this.getTask(id);
+    if (!cur) return null;
+    if (input.projectId && input.projectId !== cur.projectId) this.requireProject(input.projectId);
+    const next = { ...cur, ...stripUndefined(input) };
+    this.guard(() =>
+      this.tx(() => {
+        this.run(
+          `UPDATE tasks SET project_id=$projectId, title=$title, body=$body, status=$status, priority=$priority,
+             deadline=$deadline, updated_at=$ts WHERE id=$id`,
+          {
+            id,
+            projectId: next.projectId,
+            title: next.title,
+            body: next.body,
+            status: next.status,
+            priority: next.priority,
+            deadline: next.deadline ?? null,
+            ts: now(),
+          },
+        );
+        if (input.assignees) this.writeAssignees(id, input.assignees);
+        this.touchProject(next.projectId);
+      }),
+    );
+    return this.getTask(id);
+  }
+
+  async deleteTask(id: string): Promise<boolean> {
+    return this.run("DELETE FROM tasks WHERE id = $id", { id }).changes > 0;
+  }
+
+  // ---- notes ----------------------------------------------------------------
+
+  private toNote(r: Row): Note {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      title: String(r.title),
+      body: String(r.body),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  async listNotes(filter: { projectId?: string } = {}): Promise<Note[]> {
+    const rows = filter.projectId
+      ? this.all("SELECT * FROM notes WHERE project_id = $p ORDER BY updated_at DESC", { p: filter.projectId })
+      : this.all("SELECT * FROM notes ORDER BY updated_at DESC");
+    return rows.map((r) => this.toNote(r));
+  }
+
+  async getNote(id: string): Promise<Note | null> {
+    const r = this.get("SELECT * FROM notes WHERE id = $id", { id });
+    return r ? this.toNote(r) : null;
+  }
+
+  async createNote(input: NoteCreate): Promise<Note> {
+    this.requireProject(input.projectId);
+    const id = newId("note");
+    const ts = now();
+    this.guard(() =>
+      this.run(
+        "INSERT INTO notes (id, project_id, title, body, created_at, updated_at) VALUES ($id, $p, $title, $body, $ts, $ts)",
+        { id, p: input.projectId, title: input.title, body: input.body ?? "", ts },
+      ),
+    );
+    this.touchProject(input.projectId);
+    return (await this.getNote(id))!;
+  }
+
+  async updateNote(id: string, input: NoteUpdate): Promise<Note | null> {
+    const cur = await this.getNote(id);
+    if (!cur) return null;
+    const next = { ...cur, ...stripUndefined(input) };
+    this.run("UPDATE notes SET title=$title, body=$body, updated_at=$ts WHERE id=$id", {
+      id,
+      title: next.title,
+      body: next.body,
+      ts: now(),
+    });
+    this.touchProject(cur.projectId);
+    return this.getNote(id);
+  }
+
+  async deleteNote(id: string): Promise<boolean> {
+    return this.run("DELETE FROM notes WHERE id = $id", { id }).changes > 0;
+  }
+
+  // ---- decisions ------------------------------------------------------------
+
+  private toDecision(r: Row): Decision {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      title: String(r.title),
+      status: r.status as Decision["status"],
+      context: String(r.context),
+      decision: String(r.decision),
+      consequences: String(r.consequences),
+      decidedAt: r.decided_at == null ? null : String(r.decided_at),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  async listDecisions(filter: { projectId?: string } = {}): Promise<Decision[]> {
+    const order = "ORDER BY COALESCE(decided_at, created_at) DESC";
+    const rows = filter.projectId
+      ? this.all(`SELECT * FROM decisions WHERE project_id = $p ${order}`, { p: filter.projectId })
+      : this.all(`SELECT * FROM decisions ${order}`);
+    return rows.map((r) => this.toDecision(r));
+  }
+
+  async getDecision(id: string): Promise<Decision | null> {
+    const r = this.get("SELECT * FROM decisions WHERE id = $id", { id });
+    return r ? this.toDecision(r) : null;
+  }
+
+  async createDecision(input: DecisionCreate): Promise<Decision> {
+    this.requireProject(input.projectId);
+    const id = newId("dec");
+    const ts = now();
+    const status = input.status ?? "accepted";
+    this.guard(() =>
+      this.run(
+        `INSERT INTO decisions (id, project_id, title, status, context, decision, consequences, decided_at, created_at, updated_at)
+         VALUES ($id, $p, $title, $status, $context, $decision, $consequences, $decidedAt, $ts, $ts)`,
+        {
+          id,
+          p: input.projectId,
+          title: input.title,
+          status,
+          context: input.context ?? "",
+          decision: input.decision ?? "",
+          consequences: input.consequences ?? "",
+          decidedAt: input.decidedAt ?? (status === "accepted" ? ts : null),
+          ts,
+        },
+      ),
+    );
+    this.touchProject(input.projectId);
+    return (await this.getDecision(id))!;
+  }
+
+  async updateDecision(id: string, input: DecisionUpdate): Promise<Decision | null> {
+    const cur = await this.getDecision(id);
+    if (!cur) return null;
+    const next = { ...cur, ...stripUndefined(input) };
+    if (input.status === "accepted" && !cur.decidedAt && input.decidedAt === undefined) next.decidedAt = now();
+    this.guard(() =>
+      this.run(
+        `UPDATE decisions SET title=$title, status=$status, context=$context, decision=$decision,
+           consequences=$consequences, decided_at=$decidedAt, updated_at=$ts WHERE id=$id`,
+        {
+          id,
+          title: next.title,
+          status: next.status,
+          context: next.context,
+          decision: next.decision,
+          consequences: next.consequences,
+          decidedAt: next.decidedAt ?? null,
+          ts: now(),
+        },
+      ),
+    );
+    this.touchProject(cur.projectId);
+    return this.getDecision(id);
+  }
+
+  async deleteDecision(id: string): Promise<boolean> {
+    return this.run("DELETE FROM decisions WHERE id = $id", { id }).changes > 0;
+  }
+
+  // ---- links ----------------------------------------------------------------
+
+  private toLink(r: Row): ProjectLink {
+    return {
+      id: String(r.id),
+      fromProjectId: String(r.from_project_id),
+      toProjectId: String(r.to_project_id),
+      kind: r.kind as ProjectLink["kind"],
+      note: String(r.note),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  async listLinks(filter: { projectId?: string } = {}): Promise<ProjectLink[]> {
+    const rows = filter.projectId
+      ? this.all("SELECT * FROM project_links WHERE from_project_id = $p OR to_project_id = $p ORDER BY created_at DESC", {
+          p: filter.projectId,
+        })
+      : this.all("SELECT * FROM project_links ORDER BY created_at DESC");
+    return rows.map((r) => this.toLink(r));
+  }
+
+  async getLink(id: string): Promise<ProjectLink | null> {
+    const r = this.get("SELECT * FROM project_links WHERE id = $id", { id });
+    return r ? this.toLink(r) : null;
+  }
+
+  async createLink(input: LinkCreate): Promise<ProjectLink> {
+    if (input.fromProjectId === input.toProjectId) throw new StorageError("A project cannot link to itself", "invalid");
+    this.requireProject(input.fromProjectId);
+    this.requireProject(input.toProjectId);
+    const id = newId("lnk");
+    this.guard(() =>
+      this.run(
+        "INSERT INTO project_links (id, from_project_id, to_project_id, kind, note, created_at) VALUES ($id, $f, $t, $kind, $note, $ts)",
+        { id, f: input.fromProjectId, t: input.toProjectId, kind: input.kind ?? "relates_to", note: input.note ?? "", ts: now() },
+      ),
+    );
+    return (await this.getLink(id))!;
+  }
+
+  async deleteLink(id: string): Promise<boolean> {
+    return this.run("DELETE FROM project_links WHERE id = $id", { id }).changes > 0;
+  }
+
+  // ---- attachments ----------------------------------------------------------
+
+  private blobPath(id: string) {
+    // ids are generated server-side from base64url; still refuse anything path-like.
+    if (!/^att_[A-Za-z0-9_-]+$/.test(id)) throw new StorageError("Invalid attachment id", "invalid");
+    return path.join(this.attachmentsDir, id);
+  }
+
+  private removeBlob(id: string) {
+    try {
+      fs.rmSync(this.blobPath(id), { force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+
+  private toAttachment(r: Row): Attachment {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      taskId: r.task_id == null ? null : String(r.task_id),
+      filename: String(r.filename),
+      mimeType: String(r.mime_type),
+      size: Number(r.size),
+      sha256: String(r.sha256),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  async listAttachments(filter: { projectId?: string; taskId?: string } = {}): Promise<Attachment[]> {
+    const where: string[] = [];
+    const params: Row = {};
+    if (filter.projectId) {
+      where.push("project_id = $p");
+      params.p = filter.projectId;
+    }
+    if (filter.taskId) {
+      where.push("task_id = $t");
+      params.t = filter.taskId;
+    }
+    const rows = this.all(`SELECT * FROM attachments ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC`, params);
+    return rows.map((r) => this.toAttachment(r));
+  }
+
+  async getAttachment(id: string): Promise<Attachment | null> {
+    const r = this.get("SELECT * FROM attachments WHERE id = $id", { id });
+    return r ? this.toAttachment(r) : null;
+  }
+
+  async readAttachment(id: string) {
+    const meta = await this.getAttachment(id);
+    if (!meta) return null;
+    try {
+      return { meta, data: new Uint8Array(fs.readFileSync(this.blobPath(id))) };
+    } catch {
+      return null;
+    }
+  }
+
+  async createAttachment(input: AttachmentCreate): Promise<Attachment> {
+    this.requireProject(input.projectId);
+    if (input.taskId) {
+      const task = await this.getTask(input.taskId);
+      if (!task) throw new StorageError(`Task ${input.taskId} not found`, "invalid");
+      if (task.projectId !== input.projectId) throw new StorageError("Task belongs to a different project", "invalid");
+    }
+    const id = newId("att");
+    const filename = path.basename(input.filename).replace(/[\u0000-\u001f]/g, "").slice(0, 255) || "file";
+    const sha256 = createHash("sha256").update(input.data).digest("hex");
+    const target = this.blobPath(id);
+    fs.writeFileSync(target, input.data, { mode: 0o600 });
+    try {
+      this.guard(() =>
+        this.run(
+          `INSERT INTO attachments (id, project_id, task_id, filename, mime_type, size, sha256, created_at)
+           VALUES ($id, $p, $t, $filename, $mime, $size, $sha, $ts)`,
+          {
+            id,
+            p: input.projectId,
+            t: input.taskId ?? null,
+            filename,
+            mime: input.mimeType || "application/octet-stream",
+            size: input.data.byteLength,
+            sha: sha256,
+            ts: now(),
+          },
+        ),
+      );
+    } catch (err) {
+      this.removeBlob(id);
+      throw err;
+    }
+    this.touchProject(input.projectId);
+    return (await this.getAttachment(id))!;
+  }
+
+  async deleteAttachment(id: string): Promise<boolean> {
+    const ok = this.run("DELETE FROM attachments WHERE id = $id", { id }).changes > 0;
+    if (ok) this.removeBlob(id);
+    return ok;
+  }
+
+  // ---- aggregate ------------------------------------------------------------
+
+  async getProjectContext(id: string): Promise<ProjectContext | null> {
+    const project = await this.getProject(id);
+    if (!project) return null;
+    const [tasks, notes, decisions, links, attachments, all] = await Promise.all([
+      this.listTasks({ projectId: id }),
+      this.listNotes({ projectId: id }),
+      this.listDecisions({ projectId: id }),
+      this.listLinks({ projectId: id }),
+      this.listAttachments({ projectId: id }),
+      this.listProjects(),
+    ]);
+    const byId = new Map(all.map((p) => [p.id, p]));
+    return {
+      project,
+      tasks,
+      notes,
+      decisions,
+      attachments,
+      links: {
+        outgoing: links.filter((l) => l.fromProjectId === id).map((l) => ({ ...l, project: byId.get(l.toProjectId) ?? null })),
+        incoming: links.filter((l) => l.toProjectId === id).map((l) => ({ ...l, project: byId.get(l.fromProjectId) ?? null })),
+      },
+    };
+  }
+}
+
+function stripUndefined<T extends object>(o: T): Partial<T> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
