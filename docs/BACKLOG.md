@@ -82,3 +82,10 @@ Non-blocking findings from the second Codex review of M5 (line numbers as of `a3
 
 - [ ] **[P2]** `bin/friday.mjs:353` — `friday auth logout` reports success even though nothing about the CLI's session changes: the CLI is stateless (it sends a Bearer token on every call), and logout only clears the browser's session cookie. Say so instead of implying a sign-out, e.g. print that Bearer tokens can't be logged out and that the env var / `--token` should be unset.
 - [ ] **[P2 — deferred to M6 accessibility, with the other modal dialogs]** `src/components/BackupDialog.tsx:105-114` — Keep keyboard focus trapped inside the Backup & restore dialog: Tab can move focus out to the page behind it. Same fix as the lightbox and bundle dialogs (M4 Pass 1 and Pass 4).
+
+## M5 Polish Backlog (Codex Pass 3)
+
+Non-blocking findings from the third Codex review of M5 (line numbers as of `b923f8b`). It confirmed both pass-2 P1s fixed. Its one remaining P1 was fixed on the branch: a recount now clears the old counts and the confirmation, and disables the checkbox until fresh counts arrive.
+
+- [ ] **[P2]** `src/lib/restore-guard.ts:25-27` — Require a non-null counted epoch before authorizing a destructive replace. Today two `null`s compare equal. If a proxy strips `x-friday-epoch`, a replace is authorized with no epoch to bind it to, and the server-side stale check never runs.
+- [ ] **[P2]** `public/sw.js:33-40` — When precaching fails during a service-worker upgrade, keep the previous worker's navigation caches. Today it calls `skipWaiting()` unconditionally: a partly-precached new worker takes over, and activate then drops the old caches, which can leave no offline shell.

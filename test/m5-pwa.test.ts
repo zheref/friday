@@ -458,3 +458,18 @@ describe("M5 pass 2 · P1: a restore confirmation is only for the workspace that
     assert.ok(d.includes("{WORKSPACE_CHANGED_MESSAGE}"));
   });
 });
+
+describe("M5 pass 3 · P1: nothing from the old count can be confirmed while a recount runs", () => {
+  test("recount clears the counts, epoch and confirmation first; the checkbox is disabled while counting; the tick is cleared again on arrival", () => {
+    const d = read("src/components/BackupDialog.tsx");
+    const recount = d.slice(d.indexOf("const recount = useCallback("), d.indexOf("useEffect(() => {", d.indexOf("const recount = useCallback(")));
+    assert.match(recount, /setCounting\(true\);\s*setCurrent\(null\);\s*setCountedEpoch\(null\);\s*setUnderstood\(false\);\s*for \(let attempt/, "cleared before any request");
+    const arrive = recount.slice(recount.indexOf("if (workspaceEpoch.generation !== gen) continue;"));
+    assert.ok(arrive.indexOf("setUnderstood(false);") < arrive.indexOf("setCurrent(countsOf("), "a tick given during the count is dropped");
+    assert.match(d, /type="checkbox"[\s\S]{0,80}checked=\{understood\}\s*disabled=\{counting\}/);
+    assert.ok(d.includes("Counting this workspace before you can restore…"), "no stale counts shown meanwhile");
+    // `replacing` is derived from `current`: with it cleared the replace panel (and its checkbox)
+    // isn't rendered at all until the new counts arrive.
+    assert.ok(d.includes("const replacing = current !== null && !isEmptyWorkspace(current);"));
+  });
+});

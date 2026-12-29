@@ -44,7 +44,12 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
    */
   const recount = useCallback(async () => {
     const round = ++countRound.current;
+    // Nothing from the previous count stays usable while this one runs: no old counts on screen,
+    // no confirmation, no counted epoch (the checkbox is disabled until the new counts arrive).
     setCounting(true);
+    setCurrent(null);
+    setCountedEpoch(null);
+    setUnderstood(false);
     for (let attempt = 0; attempt < 3; attempt++) {
       const gen = workspaceEpoch.generation;
       try {
@@ -58,6 +63,7 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
         ]);
         if (round !== countRound.current) return;
         if (workspaceEpoch.generation !== gen) continue; // the workspace moved while counting
+        setUnderstood(false); // a tick given while counting confirmed nothing: confirm the new counts
         setCurrent(countsOf({ projects, tasks, notes, decisions, links, attachments }));
         setCountedEpoch(workspaceEpoch.current);
         setCounting(false);
@@ -275,12 +281,22 @@ export function BackupDialog({ onClose, onRestored }: { onClose: () => void; onR
                       <code className="font-mono">FRIDAY_DATA_DIR/attachments</code> folder somewhere safe before replacing.
                     </p>
                     <label className="mt-2 flex cursor-pointer items-center gap-2 text-ink">
-                      <input type="checkbox" className="accent-danger" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+                      <input
+                        type="checkbox"
+                        className="accent-danger"
+                        checked={understood}
+                        disabled={counting}
+                        onChange={(e) => setUnderstood(e.target.checked)}
+                      />
                       I understand everything currently in Friday, including attachment files, will be replaced
                     </label>
                   </div>
                 ) : (
-                  current && <p className="text-muted">This workspace is empty: the backup is restored into it.</p>
+                  current ? (
+                    <p className="text-muted">This workspace is empty: the backup is restored into it.</p>
+                  ) : (
+                    <p className="text-muted">Counting this workspace before you can restore…</p>
+                  )
                 )}
                 <button
                   className={replacing ? "btn border-danger/50 text-danger hover:bg-danger/10" : "btn-accent"}
