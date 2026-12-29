@@ -17,11 +17,13 @@ attachments stay consistent.
 friday health                 # or: node <repo>/bin/friday.mjs health  /  npm run cli -- health
 ```
 
-- Server URL: `FRIDAY_URL` (default `http://127.0.0.1:3000`).
+- Server URL: `--url <url>` or `FRIDAY_URL` (default `http://127.0.0.1:3000`).
+- Help: `friday help` (everything) or `friday help <resource>` / `friday <resource> --help`.
 - Exit codes: `0` ok · `1` API error (message on stderr) · `2` usage error · `3` server unreachable · `4` authentication required/failed.
 - **Access token:** a Friday served on the LAN may require one. `friday health` reports `"authRequired": true` (health itself never needs a token). Use `FRIDAY_ACCESS_TOKEN` from your environment (preferred) or `--token`. On exit code `4`, ask the user for the token; never guess it, print it, or write it into tasks or notes.
 - If unreachable, tell the user to run `npm run start` in the Friday repo. Don't start it yourself unless asked.
-- Output is JSON (`--compact` for one line). Exports print Markdown.
+- Output is JSON (`--compact` for one line). Exports print Markdown; add `--json` to get `{ markdown, … }` instead.
+- Full reference (every endpoint, shape, error and limit): `docs/API.md` in the Friday repo.
 
 ## Start of work: load context
 
@@ -30,6 +32,8 @@ friday projects list                         # find the project id (prj_…)
 friday projects export <projectId>           # FULL context as Markdown: overview, metadata, tasks by status, decisions, notes, links
 friday tasks list --assignee agent:<you>     # what's assigned to you, across projects
 friday tasks export <taskId>                 # one task as Markdown (body + attachments)
+friday search "flaky deploy" --types task,note   # one ranked list across the workspace
+friday bundle --projects prj_a,prj_b         # several projects as ONE Markdown doc (all when omitted)
 ```
 
 Prefer `projects export` before starting non-trivial work — it is designed to be
@@ -46,10 +50,13 @@ friday tasks done  <taskId>        # status → done
 friday tasks update <taskId> --body-file updated.md   # --body - reads stdin
 friday tasks update <taskId> --assignee agent:claude  # replaces the assignee list
 friday tasks update <taskId> --deadline none          # clears the deadline
+friday tasks list --priority high,urgent --due overdue --tz America/Bogota
+friday tasks list --unassigned --status todo          # up for grabs
 ```
 
 - Status: `todo | in_progress | blocked | done | cancelled`
 - Priority: `low | medium | high | urgent`
+- Filters: `--project`, `--status`, `--priority`, `--assignee kind[:name]` or `--unassigned`, `--due overdue|today|week|none` (with `--today YYYY-MM-DD` / `--tz Area/City`), `--q`.
 - Assignee: `kind:name`, kind ∈ `self` (the user) | `agent` (an AI agent) | `person` (another human). `self` alone means the user.
 - Bodies are Markdown. Keep acceptance criteria as `- [ ]` checklists and tick them as you go.
 
@@ -63,6 +70,9 @@ friday decisions update <decisionId> --status superseded
 friday links create --from <projectId> --to <otherProjectId> --kind depends_on --note "…"
 friday attachments upload ./report.pdf --project <id> [--task <taskId>]
 friday attachments download <attachmentId> --out ./report.pdf
+friday attachments preview <attachmentId>     # first 256 KB of a text file, to stdout
+friday attachments limits                     # upload cap before you try a large file
+friday links get <linkId>
 ```
 
 Link kinds: `relates_to | depends_on | blocks | duplicates | parent_of`.
@@ -75,7 +85,13 @@ friday seed                                  # sample workspace on an EMPTY Frid
 friday backup export --out backup.json       # every record as JSON (attachment metadata only)
 friday backup import backup.json             # validates, then restores into an EMPTY workspace
 friday backup import backup.json --replace   # DESTRUCTIVE: replaces the whole workspace, so only on the user's explicit request
+friday backup limits                         # the largest backup this server restores
 ```
+
+Backups hold attachment **metadata**; the files stay in `$FRIDAY_DATA_DIR/attachments`.
+A restore brings an attachment back only if its file is still there (same SHA-256) and
+lists the rest as `skippedAttachments`. A replace bumps the workspace epoch, so open
+browser tabs reload instead of writing into the restored data.
 
 ## Etiquette for agents
 
@@ -94,15 +110,17 @@ On a gated server send `Authorization: Bearer $FRIDAY_ACCESS_TOKEN`.
 | Resource | Endpoints |
 |---|---|
 | health | `GET /health` → `{ ok, version, storage, authRequired }` (no auth) |
+| search | `GET /search?q=&types=task,note&projectId=&limit=50` |
+| export | `GET /export?projectIds=a,b` (one Markdown doc; `?format=json`) |
 | auth | `POST /auth/login {token}` (sets session cookie) · `POST /auth/logout` · `GET /auth/session` |
 | seed | `POST /seed` (`?force=1`) |
-| backup | `GET /backup` · `POST /backup` (`?mode=replace`) |
+| backup | `GET /backup` · `POST /backup` (`?mode=replace`) · `GET /backup/limits` |
 | projects | `GET/POST /projects` · `GET/PATCH/DELETE /projects/:id` (`?include=context`) · `GET /projects/:id/export` (Markdown; `?format=json`) |
-| tasks | `GET /tasks?projectId=&status=a,b&assignee=agent:claude&q=` · `POST /tasks` · `GET/PATCH/DELETE /tasks/:id` · `GET /tasks/:id/export` |
+| tasks | `GET /tasks?projectId=&status=a,b&priority=&assignee=agent:claude|none&due=&today=&tz=&q=` · `POST /tasks` · `GET/PATCH/DELETE /tasks/:id` · `GET /tasks/:id/export` |
 | notes | `GET /notes?projectId=` · `POST /notes` · `GET/PATCH/DELETE /notes/:id` |
 | decisions | `GET /decisions?projectId=` · `POST /decisions` · `GET/PATCH/DELETE /decisions/:id` |
 | links | `GET /links?projectId=` · `POST /links` · `GET/DELETE /links/:id` |
-| attachments | `GET /attachments?projectId=&taskId=` · `POST /attachments` (form: `file`, `projectId`, `taskId?`) · `GET/DELETE /attachments/:id` · `GET /attachments/:id/content` |
+| attachments | `GET /attachments?projectId=&taskId=` · `POST /attachments` (form: `file`, `projectId`, `taskId?`) · `GET /attachments/limits` · `GET/DELETE /attachments/:id` · `GET /attachments/:id/content` (`?download`, `?preview=text`) |
 
 ```bash
 curl -s -X POST localhost:3000/api/v1/tasks -H 'content-type: application/json' \

@@ -105,6 +105,13 @@ export function handle<P = Record<string, never>>(fn: (req: Request, params: P) 
         /* immutable headers */
       }
     }
+    // Workspace data is never cacheable, gate or no gate: a route that says nothing gets
+    // no-store (the service worker never stores /api either — this covers the browser's own cache).
+    try {
+      if (!res.headers.has("cache-control")) res.headers.set("cache-control", "no-store");
+    } catch {
+      /* immutable headers */
+    }
     // With a gate on, nothing an API route returns may be stored by the browser or the service
     // worker: cached reads would outlive the session (offline replay after logout/expiry).
     if (authRequired(getAccessConfig())) {

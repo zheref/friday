@@ -586,6 +586,137 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
   });
 }
 
+// ---- phase 1b: M5 — PWA, offline, the full CLI bridge, backup round-trip ------------------
+
+async function phaseM5() {
+  const srv = await boot("m5");
+  const dir = tmpDir("m5-cli");
+  // --url (not FRIDAY_URL) so the flag itself is what reaches the server.
+  const run = (args, env = {}) =>
+    execFileSync(process.execPath, [CLI, ...args, "--url", srv.base, "--compact"], {
+      cwd: dir,
+      env: { ...process.env, FRIDAY_ACCESS_TOKEN: "", FRIDAY_URL: "http://127.0.0.1:9", ...env },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  const runJson = (args) => JSON.parse(run(args));
+  const code = (args) => {
+    try {
+      run(args);
+      return 0;
+    } catch (e) {
+      return e.status;
+    }
+  };
+  try {
+    await step("pwa: manifest is installable (standalone, 192/512/maskable icons that are served)", async () => {
+      const r = await fetch(`${srv.base}/manifest.webmanifest`);
+      assert.equal(r.status, 200);
+      const m = await r.json();
+      assert.equal(m.display, "standalone");
+      assert.equal(m.start_url, "/");
+      assert.ok(m.theme_color);
+      for (const want of [["192x192", "any"], ["512x512", "any"], ["512x512", "maskable"]]) {
+        const icon = m.icons.find((i) => i.sizes === want[0] && (i.purpose ?? "any") === want[1]);
+        assert.ok(icon, `icon ${want.join(" ")}`);
+        const img = await fetch(`${srv.base}${icon.src}`);
+        assert.equal(img.status, 200, icon.src);
+        assert.equal(img.headers.get("content-type"), "image/png");
+      }
+      assert.equal((await fetch(`${srv.base}/icons/apple-touch-icon.png`)).status, 200);
+    });
+    await step("pwa: home page links the manifest, apple-touch-icon and theme-color", async () => {
+      const html = await (await fetch(`${srv.base}/`)).text();
+      assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest"/);
+      assert.match(html, /<link rel="apple-touch-icon" href="\/icons\/apple-touch-icon\.png"/);
+      assert.match(html, /<meta name="theme-color" content="#0b0d12"/);
+    });
+    await step("pwa: /sw.js is served un-cached with the never-cache rules; /offline is a static page", async () => {
+      const r = await fetch(`${srv.base}/sw.js`);
+      assert.equal(r.status, 200);
+      const sw = await r.text();
+      assert.match(sw, /isNeverCachedPath/);
+      assert.match(sw, /x-friday-auth/);
+      const off = await fetch(`${srv.base}/offline`);
+      assert.equal(off.status, 200);
+      assert.match(await off.text(), /Friday is offline/);
+    });
+    await step("api: responses that carry workspace data are never cacheable", async () => {
+      const r = await fetch(`${srv.base}/api/v1/projects`);
+      assert.match(r.headers.get("cache-control") ?? "", /no-store/);
+    });
+
+    await step("cli: --url overrides FRIDAY_URL; help covers every resource", async () => {
+      assert.equal(runJson(["health"]).ok, true);
+      const help = execFileSync(process.execPath, [CLI, "help"], { encoding: "utf8" });
+      for (const c of ["bundle", "search", "attachments limits", "backup limits", "auth status", "--json", "--url"]) assert.ok(help.includes(c), c);
+    });
+    let a, b, t;
+    await step("cli: seed, then projects / tasks with full filters / notes / decisions / links", async () => {
+      assert.ok(runJson(["seed"]).projects.length > 0);
+      a = runJson(["projects", "create", "--name", "Smoke M5", "--description", "bridge"]);
+      b = runJson(["projects", "create", "--name", "Smoke M5 dep", "--status", "paused"]);
+      t = runJson(["tasks", "create", "--project", a.id, "--title", "Bridge task", "--priority", "urgent", "--deadline", "2026-01-02"]);
+      assert.deepEqual(runJson(["tasks", "list", "--project", a.id, "--priority", "urgent", "--unassigned", "--due", "overdue", "--today", "2026-02-01", "--tz", "UTC"]).map((x) => x.id), [t.id]);
+      runJson(["notes", "create", "--project", a.id, "--title", "Bridge note", "--body", "searchable-needle"]);
+      runJson(["decisions", "create", "--project", a.id, "--title", "Bridge decision"]);
+      const l = runJson(["links", "create", "--from", a.id, "--to", b.id, "--kind", "depends_on"]);
+      assert.equal(runJson(["links", "get", l.id]).kind, "depends_on");
+    });
+    await step("cli: search, bundle (picked + --json), project/task export --json", async () => {
+      const hits = runJson(["search", "searchable-needle", "--types", "note"]);
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].type, "note");
+      const bundle = runJson(["bundle", "--projects", `${b.id},${a.id}`, "--json"]);
+      assert.deepEqual(bundle.projectIds, [b.id, a.id]);
+      assert.match(run(["bundle", "--projects", a.id]), /# Project: Smoke M5/);
+      assert.equal(typeof runJson(["projects", "export", a.id, "--json"]).markdown, "string");
+      assert.match(runJson(["tasks", "export", t.id, "--json"]).markdown, /Bridge task/);
+    });
+    await step("cli: attachments limits / upload / preview / download / delete", async () => {
+      assert.ok(runJson(["attachments", "limits"]).maxBytes > 0);
+      fs.writeFileSync(path.join(dir, "log.txt"), "smoke attachment\n");
+      const f = runJson(["attachments", "upload", "log.txt", "--project", a.id, "--task", t.id]);
+      assert.equal(execFileSync(process.execPath, [CLI, "attachments", "preview", f.id, "--url", srv.base], { encoding: "utf8" }), "smoke attachment\n");
+      run(["attachments", "download", f.id, "--out", "back.txt"]);
+      assert.equal(fs.readFileSync(path.join(dir, "back.txt"), "utf8"), "smoke attachment\n");
+      run(["attachments", "delete", f.id]);
+    });
+    await step("backup: CLI export → change → refused without --replace → restore --replace round-trips exactly", async () => {
+      const lim = runJson(["backup", "limits"]);
+      assert.equal(lim.format, "friday-backup");
+      run(["backup", "export", "--out", "snap.json"]);
+      const snap = JSON.parse(fs.readFileSync(path.join(dir, "snap.json"), "utf8"));
+      const before = runJson(["projects", "list"]).map((p) => p.id).sort();
+      const epochBefore = (await fetch(`${srv.base}/api/v1/projects`)).headers.get("x-friday-epoch");
+      runJson(["projects", "create", "--name", "after the backup"]);
+      assert.equal(code(["backup", "import", "snap.json"]), 1, "non-empty workspace needs --replace");
+      const report = runJson(["backup", "import", "snap.json", "--replace"]);
+      assert.equal(report.mode, "replace");
+      assert.equal(report.imported.projects, snap.projects.length);
+      assert.deepEqual(runJson(["projects", "list"]).map((p) => p.id).sort(), before, "exactly the backed-up projects");
+      assert.equal(runJson(["tasks", "get", t.id]).title, "Bridge task");
+      const epochAfter = (await fetch(`${srv.base}/api/v1/projects`)).headers.get("x-friday-epoch");
+      assert.ok(Number(epochAfter) > Number(epochBefore), `epoch ${epochBefore} → ${epochAfter}`);
+      // A write still pinned to the old epoch (a tab that hasn't reloaded) is refused.
+      const stale = await fetch(`${srv.base}/api/v1/projects`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-friday-epoch": epochBefore },
+        body: JSON.stringify({ name: "stale tab" }),
+      });
+      assert.equal(stale.status, 409);
+    });
+    await step("backup: an invalid or non-backup file is refused and changes nothing", async () => {
+      fs.writeFileSync(path.join(dir, "junk.json"), JSON.stringify({ hello: "world" }));
+      const count = runJson(["projects", "list"]).length;
+      assert.equal(code(["backup", "import", "junk.json", "--replace"]), 1);
+      assert.equal(runJson(["projects", "list"]).length, count);
+    });
+  } finally {
+    await stop(srv);
+  }
+}
+
 // ---- phase 2: gated, loopback bypass --------------------------------------------
 
 async function phaseGatedLoopback(token) {
@@ -687,6 +818,16 @@ async function phaseGatedStrict(token) {
       assert.ok(JSON.parse(cli(srv.base, ["projects", "list"], { FRIDAY_ACCESS_TOKEN: token })).length >= 1);
       assert.ok(JSON.parse(cli(srv.base, ["projects", "list", "--token", token])).length >= 1);
       assert.equal(JSON.parse(cli(srv.base, ["health"])).authRequired, true, "health needs no token");
+    });
+    await step("gate (strict): CLI auth status / login report the gate; a wrong token on login exits 4", async () => {
+      const anon = JSON.parse(cli(srv.base, ["auth", "status"]));
+      assert.deepEqual([anon.authRequired, anon.authenticated], [true, false]);
+      const me = JSON.parse(cli(srv.base, ["auth", "status"], { FRIDAY_ACCESS_TOKEN: token }));
+      assert.deepEqual([me.authenticated, me.via], [true, "bearer"]);
+      assert.equal(JSON.parse(cli(srv.base, ["auth", "login"], { FRIDAY_ACCESS_TOKEN: token })).authenticated, true);
+      const bad = cliStatus(srv.base, ["auth", "login", "--token", "not-the-token-at-all"]);
+      assert.equal(bad.code, 4);
+      assert.ok(!bad.stderr.includes(token));
     });
   } finally {
     await stop(srv);
@@ -822,6 +963,8 @@ try {
     } finally {
       await stop(open);
     }
+    console.log("Friday smoke — phase 1b: M5 (PWA, offline, CLI bridge, backup round-trip)");
+    await phaseM5();
     console.log("Friday smoke — phase 2: access gate with loopback bypass");
     await phaseGatedLoopback(token);
     console.log("Friday smoke — phase 3: access gate, loopback must authenticate (env file)");

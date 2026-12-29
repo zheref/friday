@@ -8,7 +8,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { api, ApiError, type TextPreview, type UploadLimits, uploadWithProgress, workspaceEpoch } from "@/lib/client";
+import { api, ApiError, browserOnline, type TextPreview, type UploadLimits, uploadWithProgress, workspaceEpoch } from "@/lib/client";
+import { OFFLINE_WRITE_MESSAGE } from "@/lib/client-store";
 import { DEFAULT_MAX_UPLOAD_MB, humanSize, isJsonFile, isMarkdownFile, modalOpen, pastedFileName, pasteTarget, previewKind, uploadProblem } from "@/lib/files";
 import type { Attachment } from "@/lib/storage/types";
 
@@ -72,6 +73,10 @@ export function useUploader(target: { projectId: string; taskId?: string }, onUp
       // generation captured below would otherwise be the new one, and the files would be sent.
       if (workspaceEpoch.stale) {
         toast("The workspace was just restored from a backup — wait for it to load, then try again", "error");
+        return;
+      }
+      if (!browserOnline()) {
+        toast(OFFLINE_WRITE_MESSAGE, "error"); // nothing queued: offline uploads would only fail one by one
         return;
       }
       const { target: to, limits: lim } = latest.current;

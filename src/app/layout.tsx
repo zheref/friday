@@ -9,7 +9,8 @@ export const metadata: Metadata = {
   description: "Local-first projects, tasks, notes and decisions for you and your AI agents.",
   applicationName: "Friday",
   appleWebApp: { capable: true, title: "Friday", statusBarStyle: "black-translucent" },
-  icons: { apple: "/icons/apple-touch-icon.png" },
+  // The tab icon comes from app/icon.png (file convention); the manifest lists the PWA icons.
+  icons: { apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }] },
 };
 
 export const viewport: Viewport = {

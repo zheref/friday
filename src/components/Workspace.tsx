@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import { assignmentsDisplay, ownerLabel } from "@/lib/assignments";
 import { type BoardColumn, KeyedSerialQueue, type TaskPatch } from "@/lib/board";
-import { announceLocked, api, clearLocalApiCaches, copyText, onLockedElsewhere, workspaceEpoch } from "@/lib/client";
+import { announceLocked, api, browserOnline, clearLocalApiCaches, copyText, onLockedElsewhere, workspaceEpoch } from "@/lib/client";
 import {
   EMPTY_INDEX_STATE,
   type IndexPart,
@@ -30,6 +30,7 @@ import {
   startRound,
   summarize,
   TaskStore,
+  OFFLINE_WRITE_MESSAGE,
 } from "@/lib/client-store";
 import { deadlineBucket } from "@/lib/dates";
 import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, filtersToParams, isFinished, type TaskFilters } from "@/lib/filters";
@@ -40,6 +41,7 @@ import { draftReducer, openDraft } from "@/lib/draft";
 import { isInteractive } from "@/lib/keys";
 import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
 
+import { BackupDialog } from "./BackupDialog";
 import { Board } from "./Board";
 import { BundleDialog } from "./BundleDialog";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
@@ -157,6 +159,7 @@ function WorkspaceInner() {
   const [offline, setOffline] = useState(false);
   const [help, setHelp] = useState(false);
   const [bundle, setBundle] = useState(false);
+  const [backup, setBackup] = useState(false);
   const [palette, setPalette] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(() => activeFilterCount({ ...filters, q: "" }) > 0);
   const [session, setSession] = useState<{ authRequired: boolean; via: string | null } | null>(null);
@@ -384,6 +387,12 @@ function WorkspaceInner() {
         toast("The workspace was just restored from a backup — wait for it to load, then try again", "error");
         return Promise.resolve(false);
       }
+      // Offline: refuse before begin() too — an optimistic change that can't be sent would show
+      // as saved, then snap back.
+      if (!browserOnline()) {
+        toast(OFFLINE_WRITE_MESSAGE, "error");
+        return Promise.resolve(false);
+      }
       const seq = store.begin(task, patch);
       const gen = workspaceEpoch.generation;
       return patchQueue.run(task.id, async () => {
@@ -557,6 +566,7 @@ function WorkspaceInner() {
         run: () => setBundle(true),
       },
       { id: "export-backup", label: "Export backup", keywords: "download json save", run: exportBackup },
+      { id: "backup-restore", label: "Backup & restore…", keywords: "import restore upload json replace workspace", run: () => setBackup(true) },
       { id: "toggle-filter", label: filtersOpen ? "Hide filters" : "Show filters", keywords: "toggle filter status priority assignee due", hint: "f", run: toggleFilters },
       ...(activeFilterCount(filters) ? [{ id: "clear-filters", label: "Clear filters", keywords: "reset filter", run: () => setFilters(filtersFromParams(new URLSearchParams())) }] : []),
       {
@@ -579,7 +589,7 @@ function WorkspaceInner() {
         setPalette((p) => !p);
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey || palette || bundle) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || palette || bundle || backup) return;
       if (e.key === "Escape") {
         setHelp(false);
         if (openTaskId) closeTask();
@@ -660,7 +670,7 @@ function WorkspaceInner() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle]);
+  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle, backup]);
 
   // ---- actions --------------------------------------------------------------------
   async function createProject(name: string) {
@@ -840,6 +850,9 @@ function WorkspaceInner() {
                 lock
               </button>
             )}
+            <button className="hover:text-ink" onClick={() => setBackup(true)} title="Download a backup, or restore one">
+              backup
+            </button>
             <button className="hover:text-ink" onClick={() => setHelp(true)}>
               <span className="kbd">?</span> keys
             </button>
@@ -849,6 +862,7 @@ function WorkspaceInner() {
 
       {/* ---- main ---- */}
       <main className="flex min-w-0 flex-1 flex-col">
+        {offline && <OfflineBanner onRetry={() => void loadProjects()} />}
         {staleData && (
           <div className="px-8 pt-4">
             <ReplacedNotice onRetry={() => void reloadReplaced()} />
@@ -1091,6 +1105,7 @@ function WorkspaceInner() {
         />
       )}
       {help && <HelpOverlay onClose={() => setHelp(false)} />}
+      {backup && <BackupDialog onClose={() => setBackup(false)} onRestored={() => void loadProjects()} />}
       {bundle && <BundleDialog projects={projects ?? []} initial={selectedId ? [selectedId] : []} onClose={() => setBundle(false)} />}
     </div>
   );
@@ -1114,6 +1129,22 @@ function ReplacedNotice({ onRetry }: { onRetry: () => void }) {
     <div role="status" className="flex items-center gap-3 rounded-lg border border-amber/30 bg-amber/5 px-4 py-2.5 text-[13px] text-amber">
       <span className="flex-1">This workspace was just restored from a backup. Loading its current data — changes are paused until then.</span>
       <button className="btn py-1 text-[12px]" onClick={onRetry}>
+        Retry
+      </button>
+    </div>
+  );
+}
+
+/** Offline: what's on screen is what was loaded; nothing can be saved until the server answers. */
+function OfflineBanner({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div role="status" aria-live="polite" className="flex items-center gap-3 border-b border-amber/30 bg-amber/10 px-8 py-2 text-[13px] text-amber">
+      <span aria-hidden className="size-1.5 rounded-full bg-amber" />
+      <span>
+        <strong className="font-medium">Offline</strong> — showing what was last loaded. Changes are paused until this device reaches the
+        Friday server again.
+      </span>
+      <button className="btn-ghost ml-auto text-xs text-amber" onClick={onRetry}>
         Retry
       </button>
     </div>

@@ -1,24 +1,44 @@
 /* Friday service worker — offline app shell + static assets. No external requests.
  *
- * /api/* is strictly network-only: never written to CacheStorage, never served from it, 503 JSON
- * when offline. Workspace data therefore can't outlive a session or the access gate in this
- * browser, by construction — there is nothing cached to purge.
+ * What is NEVER cached (and never served from cache):
+ *   - /api/* — strictly network-only: never written to CacheStorage, never served from it, 503
+ *     JSON when offline. Workspace data can't outlive a session or the access gate in this
+ *     browser, by construction — there is nothing cached to purge.
+ *   - /unlock (the sign-in page) — network-only; offline, the /offline page is shown instead.
+ *   - any response marked private or no-store, any redirected response (e.g. a page that sent
+ *     the browser to /unlock), and any response from a gated server (x-friday-auth: required).
+ * Only the public app shell (pages hold no workspace data — it comes from /api), the offline
+ * page, the manifest, icons and hashed /_next/static assets are cached.
  */
-const VERSION = "friday-v6";
+const VERSION = "friday-v7";
 const SHELL = `${VERSION}-shell`;
 /** Pages and static assets: never workspace data. */
 const STATIC = `${VERSION}-static`;
-const PRECACHE = ["/", "/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
+const PRECACHE = ["/", "/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/maskable-512.png", "/icons/apple-touch-icon.png"];
+
+/** Paths that are network-only whatever the response says. */
+const isApiPath = (pathname) => pathname === "/api" || pathname.startsWith("/api/");
+const isNeverCachedPath = (pathname) => isApiPath(pathname) || pathname === "/unlock" || pathname.startsWith("/unlock/");
 
 /** Caches earlier versions used for API reads (friday-v1…v3-runtime, friday-v4/v5-api-runtime, -gate). */
 const isLegacyApiCache = (name) => /^friday-/.test(name) && /(?:-api-|-runtime$|-gate$)/.test(name);
 
 self.addEventListener("install", (event) => {
+  // Each precached URL passes the same storable() rule as runtime caching: a redirect (to
+  // /unlock, say) or a private/no-store answer is simply not cached. A failure caches nothing
+  // for that URL and never blocks the install.
   event.waitUntil(
-    caches
-      .open(SHELL)
-      .then((c) => c.addAll(PRECACHE))
-      .then(() => self.skipWaiting()),
+    (async () => {
+      const cache = await caches.open(SHELL);
+      await Promise.all(
+        PRECACHE.map((url) =>
+          quietly(async () => {
+            const res = await fetch(new Request(new URL(url, self.location.origin).href, { cache: "reload", credentials: "same-origin" }));
+            if (storable(res, new URL(url, self.location.origin).pathname)) await cache.put(url, res);
+          }),
+        ),
+      );
+    })().then(() => self.skipWaiting()),
   );
 });
 
@@ -75,8 +95,19 @@ self.addEventListener("activate", (event) => {
 // gets another chance. Only legacy API caches — the current shell/static caches are never touched.
 void quietly(async () => purgeCaches(await legacyApiCaches()));
 
-/** Never persist what the server marks no-store. */
-const storable = (res) => res.ok && res.type === "basic" && !/no-store/i.test(res.headers.get("cache-control") || "");
+/**
+ * May this response be written to CacheStorage? Only a plain 200 from our own origin, for a path
+ * that isn't network-only, that wasn't redirected, isn't private/no-store, and doesn't come from
+ * a server with its access gate on.
+ */
+const storable = (res, pathname) =>
+  !!res &&
+  res.status === 200 &&
+  res.type === "basic" &&
+  !res.redirected &&
+  !isNeverCachedPath(pathname) &&
+  !/no-store|private/i.test(res.headers.get("cache-control") || "") &&
+  res.headers.get("x-friday-auth") !== "required";
 
 /** Cache bookkeeping must never cost the user the live response: failures are swallowed. */
 async function quietly(fn) {
@@ -121,8 +152,9 @@ async function apiNetworkOnly(request) {
   }
 }
 
-/** App pages: network first, falling back to the cached shell offline. */
+/** App pages: network first, falling back to the cached shell (or the offline page) offline. */
 async function pageNetworkFirst(request) {
+  const { pathname } = new URL(request.url);
   let res;
   try {
     res = await fetch(request);
@@ -134,7 +166,7 @@ async function pageNetworkFirst(request) {
     });
     return hit || Response.error();
   }
-  if (storable(res)) {
+  if (storable(res, pathname)) {
     const copy = res.clone();
     await quietly(async () => (await caches.open(STATIC)).put(request, copy));
   }
@@ -146,11 +178,22 @@ async function cacheFirst(request) {
   await quietly(async () => (hit = await caches.match(request)));
   if (hit) return hit;
   const res = await fetch(request);
-  if (storable(res)) {
+  if (storable(res, new URL(request.url).pathname)) {
     const copy = res.clone();
     await quietly(async () => (await caches.open(STATIC)).put(request, copy));
   }
   return res;
+}
+
+/** /unlock: network only; offline, the offline page (never a cached sign-in page). */
+async function unlockNetworkOnly(request) {
+  try {
+    return await fetch(request);
+  } catch {
+    let hit;
+    await quietly(async () => (hit = await caches.match("/offline")));
+    return hit || Response.error();
+  }
 }
 
 self.addEventListener("fetch", (event) => {
@@ -159,12 +202,16 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   // Every /api/* request, whatever its method or mode, is network-only.
-  if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
+  if (isApiPath(url.pathname)) {
     event.respondWith(apiNetworkOnly(request));
     return;
   }
 
   if (request.method !== "GET") return;
+  if (isNeverCachedPath(url.pathname)) {
+    if (request.mode === "navigate") event.respondWith(unlockNetworkOnly(request));
+    return; // anything else under it: the browser's own fetch, untouched by CacheStorage
+  }
   if (request.mode === "navigate") {
     event.respondWith(pageNetworkFirst(request));
   } else if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/")) {

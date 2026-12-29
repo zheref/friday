@@ -6,62 +6,83 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const BASE = (process.env.FRIDAY_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
+let BASE = (process.env.FRIDAY_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
 let TOKEN = process.env.FRIDAY_ACCESS_TOKEN?.trim() || "";
+/** --json: machine-readable output everywhere (exports/bundles as JSON envelopes, not Markdown). */
+let JSON_OUT = false;
 
-const HELP = `friday — talk to your local Friday workspace
-
-Usage: friday <resource> <action> [args] [--flags]
-Server: ${BASE}  (set FRIDAY_URL to change)
-
-  health                                       server + storage status (unauthenticated)
-  seed [--force]                               load the sample workspace (refuses if projects exist unless --force)
-
-  backup export [--out friday-backup.json]     full workspace JSON (attachment metadata only)
+/** Help, one section per resource: `friday help <resource>` or `friday <resource> --help`. */
+export const HELP_SECTIONS = {
+  health: `  health                                       server + storage status (unauthenticated)`,
+  auth: `  auth status                                  is this client authenticated? (GET /auth/session)
+  auth login [--token <t>]                     check a token against the server (POST /auth/login; no cookie kept)
+  auth logout                                  end a browser-style session (POST /auth/logout)`,
+  seed: `  seed [--force]                               load the sample workspace (refuses if projects exist unless --force)`,
+  backup: `  backup export [--out friday-backup.json]     full workspace JSON (attachment metadata only)
   backup import <file.json> [--replace]        validate + restore; --replace overwrites a non-empty workspace
-
-  projects list [--status active,paused]
-  projects get <id> [--context]
+  backup limits                                the largest backup this server restores, and its format`,
+  projects: `  projects list [--status active,paused]
+  projects get <id> [--context]                 --context: tasks, notes, decisions, links, attachments too
   projects create --name <s> [--description <md>] [--status <s>] [--meta key=value ...]
   projects update <id> [--name] [--description] [--status] [--meta key=value ...]
   projects delete <id>
-  projects export <id> [--out file.md]          full project context as Markdown
-
-  tasks list [--project <id>] [--status todo,in_progress] [--assignee agent:claude] [--q text]
+  projects export <id> [--out file.md] [--json]  full project context as Markdown (--json: {markdown, context})`,
+  tasks: `  tasks list [--project <id>] [--status todo,in_progress] [--priority high,urgent]
+             [--assignee agent | agent:claude | none] [--unassigned] [--due overdue|today|week|none]
+             [--today YYYY-MM-DD] [--tz Area/City] [--q text]
   tasks get <id>
   tasks create --project <id> --title <s> [--body <md> | --body-file f.md] [--status] [--priority]
                [--deadline YYYY-MM-DD] [--assignee kind:name ...]
   tasks update <id> [same flags as create; --assignee replaces the list; --deadline none clears]
   tasks done <id>  |  tasks start <id>  |  tasks block <id>
   tasks delete <id>
-  tasks export <id> [--out file.md]             one task as Markdown
-
-  notes list --project <id>
+  tasks export <id> [--out file.md] [--json]    one task as Markdown`,
+  notes: `  notes list [--project <id>]
   notes get <id>
   notes create --project <id> --title <s> [--body <md> | --body-file f.md]
   notes update <id> [--title] [--body | --body-file]
-  notes delete <id>
-
-  decisions list --project <id>
+  notes delete <id>`,
+  decisions: `  decisions list [--project <id>]
+  decisions get <id>
   decisions create --project <id> --title <s> [--status accepted] [--context] [--decision] [--consequences]
   decisions update <id> [...same flags]
-  decisions delete <id>
-
-  links list [--project <id>]
+  decisions delete <id>`,
+  links: `  links list [--project <id>]
+  links get <id>
   links create --from <projectId> --to <projectId> [--kind relates_to|depends_on|blocks|duplicates|parent_of] [--note <s>]
-  links delete <id>
-
-  attachments list [--project <id>] [--task <id>]
+  links delete <id>`,
+  attachments: `  attachments list [--project <id>] [--task <id>]
+  attachments get <id>                         metadata
+  attachments limits                           upload size cap and the image types that preview inline
   attachments upload <file> --project <id> [--task <id>]
-  attachments download <id> [--out path]
-  attachments delete <id>
+  attachments download <id> [--out path]       the file's bytes (never written outside --out / the cwd)
+  attachments preview <id>                     first 256 KB of a text-like file, to stdout
+  attachments delete <id>`,
+  bundle: `  bundle [--projects <id,id,...>] [--out file.md] [--json]
+                                               several projects (all when --projects is omitted) as ONE Markdown doc`,
+  search: `  search <words...> [--types task,note,decision,project,link] [--project <id>] [--limit 50]
+                                               one ranked list across the workspace (the command palette's ranking)`,
+};
 
-Auth:  --token <tok> or FRIDAY_ACCESS_TOKEN=<tok> sends "Authorization: Bearer <tok>" (needed for LAN servers
-       with an access gate; loopback usually doesn't need it). Prefer the env var: flags show up in \`ps\`.
-Flags: --json-body '<json>' sends a raw JSON body for create/update.  --pretty / --compact output.
-Exit:  0 ok · 1 API error · 2 usage · 3 unreachable · 4 authentication required/failed
+export function helpText(resource) {
+  const body = resource && Object.hasOwn(HELP_SECTIONS, resource) ? HELP_SECTIONS[resource] : Object.values(HELP_SECTIONS).join("\n\n");
+  return `friday — talk to your local Friday workspace
+
+Usage: friday <resource> <action> [args] [--flags]      friday help [<resource>]
+Server: ${BASE}  (--url <url> or FRIDAY_URL to change)
+
+${body}
+
+Global: --url <url>      Friday server (default FRIDAY_URL, else http://127.0.0.1:3000)
+        --token <tok>    or FRIDAY_ACCESS_TOKEN: sends "Authorization: Bearer <tok>" (LAN servers with an access
+                         gate; loopback usually doesn't need it). Prefer the env var: flags show up in \`ps\`.
+        --json           machine-readable output: exports and bundles print {markdown, …} instead of Markdown
+        --pretty / --compact   JSON layout (pretty by default)
+        --json-body '<json>'   send a raw JSON body for create/update
+Exit:   0 ok · 1 API error (message on stderr) · 2 usage · 3 unreachable · 4 authentication required/failed
 Statuses — project: active|paused|completed|archived · task: todo|in_progress|blocked|done|cancelled
-Priority: low|medium|high|urgent · Assignee kinds: self|agent|person`;
+Priority: low|medium|high|urgent · Assignee kinds: self|agent|person · Docs: docs/API.md, skills/friday/SKILL.md`;
+}
 
 // ---- arg parsing ------------------------------------------------------------
 
@@ -69,11 +90,12 @@ const REPEATABLE = new Set(["assignee", "meta"]);
 
 // Switches (flags without a value) are per command: `--context` is a switch for `projects get`
 // but takes text for `decisions create/update`.
-const GLOBAL_SWITCHES = ["pretty", "compact", "help"];
+const GLOBAL_SWITCHES = ["pretty", "compact", "help", "json"];
 const COMMAND_SWITCHES = {
   seed: ["force"],
   "backup import": ["replace"],
   "projects get": ["context"],
+  "tasks list": ["unassigned"],
 };
 
 /** Positional arguments each command accepts after `<resource> <action>`; anything extra is an error. */
@@ -83,10 +105,16 @@ const ONE_ARG = new Set([
   "tasks get", "tasks update", "tasks done", "tasks start", "tasks block", "tasks delete", "tasks export",
   "notes get", "notes update", "notes delete",
   "decisions get", "decisions update", "decisions delete",
-  "links delete",
-  "attachments get", "attachments upload", "attachments download", "attachments delete",
+  "links get", "links delete",
+  "attachments get", "attachments upload", "attachments download", "attachments preview", "attachments delete",
+  "help",
 ]);
-export const positionalLimit = (resource, action) => (ONE_ARG.has(action ? `${resource} ${action}` : resource) ? 1 : 0);
+/** Commands whose positionals are free text (the search words). */
+const ANY_ARGS = new Set(["search"]);
+export const positionalLimit = (resource, action) => {
+  const key = action ? `${resource} ${action}` : resource;
+  return ANY_ARGS.has(key) ? Infinity : ONE_ARG.has(key) ? 1 : 0;
+};
 
 export class UsageError extends Error {}
 
@@ -247,7 +275,63 @@ async function writeOrPrint(text, out) {
   } else process.stdout.write(text);
 }
 
+/** A Markdown export: printed (or --out), or with --json the server's {markdown, …} envelope. */
+async function exportMarkdown(p, flags) {
+  if (JSON_OUT) return print(await request("GET", `${p}?format=json`));
+  const res = await request("GET", p, { raw: true });
+  await writeOrPrint(await res.text(), flags.out);
+}
+
 // ---- commands ---------------------------------------------------------------
+
+/**
+ * Every REST endpoint and the CLI command that covers it — 100% coverage is a test
+ * (test/m5-cli.test.ts walks src/app/api/v1/** and fails on any endpoint missing here).
+ */
+export const ROUTE_COVERAGE = {
+  "GET /health": "health",
+  "GET /auth/session": "auth status",
+  "POST /auth/login": "auth login",
+  "POST /auth/logout": "auth logout",
+  "POST /seed": "seed",
+  "GET /backup": "backup export",
+  "POST /backup": "backup import",
+  "GET /backup/limits": "backup limits",
+  "GET /projects": "projects list",
+  "POST /projects": "projects create",
+  "GET /projects/:id": "projects get",
+  "PATCH /projects/:id": "projects update",
+  "DELETE /projects/:id": "projects delete",
+  "GET /projects/:id/export": "projects export",
+  "GET /tasks": "tasks list",
+  "POST /tasks": "tasks create",
+  "GET /tasks/:id": "tasks get",
+  "PATCH /tasks/:id": "tasks update",
+  "DELETE /tasks/:id": "tasks delete",
+  "GET /tasks/:id/export": "tasks export",
+  "GET /notes": "notes list",
+  "POST /notes": "notes create",
+  "GET /notes/:id": "notes get",
+  "PATCH /notes/:id": "notes update",
+  "DELETE /notes/:id": "notes delete",
+  "GET /decisions": "decisions list",
+  "POST /decisions": "decisions create",
+  "GET /decisions/:id": "decisions get",
+  "PATCH /decisions/:id": "decisions update",
+  "DELETE /decisions/:id": "decisions delete",
+  "GET /links": "links list",
+  "POST /links": "links create",
+  "GET /links/:id": "links get",
+  "DELETE /links/:id": "links delete",
+  "GET /attachments": "attachments list",
+  "POST /attachments": "attachments upload",
+  "GET /attachments/limits": "attachments limits",
+  "GET /attachments/:id": "attachments get",
+  "DELETE /attachments/:id": "attachments delete",
+  "GET /attachments/:id/content": "attachments download",
+  "GET /export": "bundle",
+  "GET /search": "search",
+};
 
 const commands = {
   health: async () => {
@@ -258,11 +342,38 @@ const commands = {
 
   seed: async ({ flags }) => print(await request("POST", `/seed${flags.force === true ? "?force=1" : ""}`)),
 
+  auth: {
+    status: async () => print(await request("GET", "/auth/session")),
+    // Checks the token (exit 4 if refused). The session cookie the server sets is a browser
+    // mechanism: the CLI keeps nothing and keeps sending the Bearer token instead.
+    login: async () => {
+      if (!TOKEN) die("auth login needs a token: set FRIDAY_ACCESS_TOKEN or pass --token");
+      print(await request("POST", "/auth/login", { json: { token: TOKEN } }));
+    },
+    logout: async () => print(await request("POST", "/auth/logout")),
+  },
+
+  bundle: async ({ flags }) => {
+    const ids = typeof flags.projects === "string" ? flags.projects.split(",").map((x) => x.trim()).filter(Boolean) : null;
+    if (ids && !ids.length) die("--projects needs at least one project id (omit it for every project)");
+    const query = qs({ projectIds: ids?.join(","), format: JSON_OUT ? "json" : undefined });
+    if (JSON_OUT) return print(await request("GET", `/export${query}`));
+    const res = await request("GET", `/export${query}`, { raw: true });
+    await writeOrPrint(await res.text(), flags.out);
+  },
+
+  search: async ({ pos, flags }) => {
+    const q = pos.join(" ").trim();
+    if (!q) die("missing <words...> to search for");
+    print(await request("GET", `/search${qs({ q, types: flags.types, projectId: flags.project, limit: flags.limit })}`));
+  },
+
   backup: {
     export: async ({ flags }) => {
       const res = await request("GET", "/backup", { raw: true });
       await writeOrPrint(await res.text(), flags.out);
     },
+    limits: async () => print(await request("GET", "/backup/limits")),
     import: async ({ pos, flags }) => {
       const file = need(pos[0], "<file.json>");
       if (!fs.existsSync(file)) die(`no such file: ${file}`);
@@ -284,15 +395,26 @@ const commands = {
         json: jsonBody(flags, { name: flags.name, description: flags.description, status: flags.status, metadata: meta(flags) }),
       })),
     delete: async ({ pos }) => print(await request("DELETE", `/projects/${need(pos[0], "<id>")}`)),
-    export: async ({ pos, flags }) => {
-      const res = await request("GET", `/projects/${need(pos[0], "<id>")}/export`, { raw: true });
-      await writeOrPrint(await res.text(), flags.out);
-    },
+    export: async ({ pos, flags }) => exportMarkdown(`/projects/${need(pos[0], "<id>")}/export`, flags),
   },
 
   tasks: {
     list: async ({ flags }) =>
-      print(await request("GET", `/tasks${qs({ projectId: flags.project, status: flags.status, assignee: flags.assignee?.[0], q: flags.q })}`)),
+      print(
+        await request(
+          "GET",
+          `/tasks${qs({
+            projectId: flags.project,
+            status: flags.status,
+            priority: flags.priority,
+            assignee: flags.unassigned === true ? "none" : flags.assignee?.[0],
+            due: flags.due,
+            today: flags.today,
+            tz: flags.tz,
+            q: flags.q,
+          })}`,
+        ),
+      ),
     get: async ({ pos }) => print(await request("GET", `/tasks/${need(pos[0], "<id>")}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/tasks", {
@@ -322,10 +444,7 @@ const commands = {
     start: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "in_progress" } })),
     block: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "blocked" } })),
     delete: async ({ pos }) => print(await request("DELETE", `/tasks/${need(pos[0], "<id>")}`)),
-    export: async ({ pos, flags }) => {
-      const res = await request("GET", `/tasks/${need(pos[0], "<id>")}/export`, { raw: true });
-      await writeOrPrint(await res.text(), flags.out);
-    },
+    export: async ({ pos, flags }) => exportMarkdown(`/tasks/${need(pos[0], "<id>")}/export`, flags),
   },
 
   notes: {
@@ -363,6 +482,7 @@ const commands = {
 
   links: {
     list: async ({ flags }) => print(await request("GET", `/links${qs({ projectId: flags.project })}`)),
+    get: async ({ pos }) => print(await request("GET", `/links/${need(pos[0], "<id>")}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/links", {
         json: jsonBody(flags, { fromProjectId: need(flags.from, "--from"), toProjectId: need(flags.to, "--to"), kind: flags.kind, note: flags.note }),
@@ -373,6 +493,16 @@ const commands = {
   attachments: {
     list: async ({ flags }) => print(await request("GET", `/attachments${qs({ projectId: flags.project, taskId: flags.task })}`)),
     get: async ({ pos }) => print(await request("GET", `/attachments/${need(pos[0], "<id>")}`)),
+    limits: async () => print(await request("GET", "/attachments/limits")),
+    preview: async ({ pos }) => {
+      const res = await request("GET", `/attachments/${need(pos[0], "<id>")}/content?preview=text`, { raw: true });
+      const text = await res.text();
+      const truncated = res.headers.get("x-friday-truncated") === "1";
+      const total = Number(res.headers.get("x-friday-total-bytes") ?? 0);
+      if (JSON_OUT) return print({ text, truncated, totalBytes: total });
+      process.stdout.write(text);
+      if (truncated) process.stderr.write(`\n(preview truncated — the file is ${total} bytes; use: friday attachments download ${pos[0]})\n`);
+    },
     upload: async ({ pos, flags }) => {
       const file = need(pos[0], "<file>");
       if (!fs.existsSync(file)) die(`no such file: ${file}`);
@@ -388,7 +518,8 @@ const commands = {
       const res = await request("GET", `/attachments/${id}/content?download`, { raw: true });
       const out = flags.out || path.join(process.cwd(), safeDownloadName(meta.filename));
       fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
-      process.stderr.write(`wrote ${out} (${meta.size} bytes)\n`);
+      if (JSON_OUT) print({ ...meta, path: out });
+      else process.stderr.write(`wrote ${out} (${meta.size} bytes)\n`);
     },
     delete: async ({ pos }) => print(await request("DELETE", `/attachments/${need(pos[0], "<id>")}`)),
   },
@@ -403,7 +534,12 @@ const commands = {
 export function resolve(argv) {
   const { pos, flags } = parse(argv);
   const [resource, action, ...rest] = pos;
-  if (!resource || flags.help || resource === "help") return { help: true, flags };
+  if (!resource) return { help: true, flags };
+  if (resource === "help") {
+    if (action && !Object.hasOwn(HELP_SECTIONS, action)) throw new UsageError(`no help for "${action}". Topics: ${Object.keys(HELP_SECTIONS).join(", ")}`);
+    return { help: true, topic: action, flags };
+  }
+  if (flags.help) return { help: true, topic: Object.hasOwn(HELP_SECTIONS, resource) ? resource : undefined, flags };
   if (!Object.hasOwn(commands, resource)) throw new UsageError(`unknown resource "${resource}". Run: friday help`);
   const entry = commands[resource];
   let fn, args, key;
@@ -436,9 +572,14 @@ async function main() {
   }
   const { flags } = cmd;
   if (flags.compact) PRETTY = false;
+  if (flags.json === true) JSON_OUT = true;
   if (typeof flags.token === "string") TOKEN = flags.token.trim();
+  if (typeof flags.url === "string") {
+    if (!/^https?:\/\/[^\s/]+/.test(flags.url)) die(`--url must be an http(s) URL like http://127.0.0.1:3000, got "${flags.url}"`);
+    BASE = flags.url.replace(/\/+$/, "");
+  }
   if (cmd.help) {
-    process.stdout.write(HELP + "\n");
+    process.stdout.write(helpText(cmd.topic) + "\n");
     process.exit(0);
   }
   await cmd.fn({ pos: cmd.pos, flags });

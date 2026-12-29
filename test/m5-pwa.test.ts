@@ -1,0 +1,294 @@
+// M5 — PWA install + offline: manifest, icons, the service worker's never-cache rules, the
+// offline page and banner, writes refused offline, and the restore dialog's checks.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, test } from "node:test";
+import vm from "node:vm";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const read = (p: string) => fs.readFileSync(path.join(ROOT, p), "utf8");
+
+function pngSize(file: string) {
+  const b = fs.readFileSync(path.join(ROOT, file));
+  assert.deepEqual([...b.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `${file} is a PNG`);
+  return `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`;
+}
+
+describe("M5 · installable PWA metadata", () => {
+  test("manifest: id, scope, standalone, theme, and 192/512/maskable icons whose files match their sizes", async () => {
+    const m = (await import("../src/app/manifest.ts")).default();
+    assert.equal(m.id, "/");
+    assert.equal(m.start_url, "/");
+    assert.equal(m.scope, "/");
+    assert.equal(m.display, "standalone");
+    assert.equal(m.theme_color, "#0b0d12");
+    assert.equal(m.background_color, "#0b0d12");
+    assert.ok(m.name && m.short_name && m.short_name.length <= 12);
+    const icons = m.icons ?? [];
+    const has = (sizes: string, purpose: string) => icons.some((i) => i.sizes === sizes && (i.purpose ?? "any") === purpose);
+    assert.ok(has("192x192", "any") && has("512x512", "any") && has("512x512", "maskable"), JSON.stringify(icons));
+    for (const i of icons) {
+      assert.equal(i.type, "image/png");
+      assert.equal(pngSize(path.join("public", i.src)), i.sizes, `${i.src} is really ${i.sizes}`);
+    }
+  });
+
+  test("layout: apple-touch-icon (180×180), apple web-app capable, theme-color; app/icon.png exists", () => {
+    const layout = read("src/app/layout.tsx");
+    assert.ok(layout.includes('apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180"'));
+    assert.match(layout, /appleWebApp: \{ capable: true, title: "Friday"/);
+    assert.match(layout, /themeColor: "#0b0d12"/);
+    assert.equal(pngSize("public/icons/apple-touch-icon.png"), "180x180");
+    assert.equal(pngSize("src/app/icon.png"), "192x192");
+  });
+
+  test("offline page: static, no workspace data, a way back, and the SW registers in production only", () => {
+    const page = read("src/app/offline/page.tsx");
+    assert.match(page, /Friday is offline/);
+    assert.ok(page.includes("<RetryButton />"));
+    assert.ok(!/@\/lib\/(client|storage)|fetch\(/.test(page), "renders nothing from the workspace");
+    const retry = read("src/app/offline/RetryButton.tsx");
+    assert.ok(retry.includes("new URL(document.referrer).origin === location.origin"), "never bounces to another origin");
+    const reg = read("src/components/ServiceWorker.tsx");
+    assert.match(reg, /production/);
+    assert.match(reg, /register\("\/sw\.js"/);
+  });
+});
+
+// ---- the service worker, run for real in a vm with fake caches/fetch ------------------------
+
+type Res = { ok: boolean; status: number; type: string; redirected: boolean; headers: Headers; body: string; clone(): Res };
+const ORIGIN = "http://127.0.0.1:3000";
+const mk = (status: number, headers: Record<string, string> = {}, body = "", extra: Partial<Res> = {}): Res => {
+  const r: Res = { ok: status >= 200 && status < 300, status, type: "basic", redirected: false, headers: new Headers(headers), body, clone: () => r, ...extra };
+  return r;
+};
+const urlOf = (req: string | { url: string }) => {
+  const u = typeof req === "string" ? req : req.url;
+  return u.startsWith("/") ? ORIGIN + u : u;
+};
+
+async function worker(respond: (url: string) => Res | Promise<Res>) {
+  const stores = new Map<string, Map<string, Res>>();
+  const store = (n: string) => (stores.has(n) ? stores.get(n)! : (stores.set(n, new Map()), stores.get(n)!));
+  const caches = {
+    open: async (n: string) => ({
+      put: async (req: string | { url: string }, r: Res) => void store(n).set(urlOf(req), r),
+      match: async (req: string | { url: string }) => store(n).get(urlOf(req)),
+      keys: async () => [...store(n).keys()].map((url) => ({ url })),
+      delete: async (req: string | { url: string }) => store(n).delete(urlOf(req)),
+    }),
+    keys: async () => [...stores.keys()],
+    delete: async (n: string) => stores.delete(n),
+    match: async (req: string | { url: string }) => {
+      for (const s of stores.values()) if (s.has(urlOf(req))) return s.get(urlOf(req));
+    },
+  };
+  const listeners: Record<string, (e: unknown) => void> = {};
+  const ctx = vm.createContext({
+    self: { location: { origin: ORIGIN }, addEventListener: (t: string, f: (e: unknown) => void) => (listeners[t] = f), skipWaiting: async () => {}, clients: { claim: async () => {} } },
+    caches,
+    fetch: async (req: string | { url: string }) => respond(urlOf(req)),
+    console: { warn() {}, log() {}, error() {} },
+    URL, Headers, Request, Response, JSON, Promise,
+  });
+  vm.runInContext(read("public/sw.js"), ctx);
+  await new Promise((r) => setImmediate(r));
+  const cached = () => [...stores.values()].flatMap((s) => [...s.keys()].map((u) => u.slice(ORIGIN.length)));
+  const fetchEvent = async (p: string, mode = "navigate") => {
+    let pending: Promise<Res> | undefined;
+    listeners.fetch({ request: { method: "GET", url: ORIGIN + p, mode }, respondWith: (pr: Promise<Res>) => (pending = pr) });
+    return pending ? await pending : undefined;
+  };
+  const install = async () => {
+    let w: Promise<unknown> | undefined;
+    listeners.install({ waitUntil: (p: Promise<unknown>) => (w = p) });
+    await w;
+  };
+  return { cached, fetchEvent, install, version: vm.runInContext("VERSION", ctx) as string };
+}
+const offline = () => Promise.reject(new TypeError("Failed to fetch"));
+
+describe("M5 · service worker never caches private responses", () => {
+  test("the source states the rules: /api and /unlock network-only; private, no-store, redirected and gated answers never stored", () => {
+    const sw = read("public/sw.js");
+    assert.match(sw, /const VERSION = "friday-v7"/);
+    assert.ok(sw.includes('pathname === "/unlock" || pathname.startsWith("/unlock/")'));
+    assert.ok(sw.includes("!res.redirected"));
+    assert.ok(sw.includes("/no-store|private/i"));
+    assert.ok(sw.includes('res.headers.get("x-friday-auth") !== "required"'));
+    assert.ok(!/addAll\(/.test(sw), "precache goes through storable(), not addAll");
+  });
+
+  test("install precaches the shell, offline page, manifest and every icon — but skips a precache URL answered by a redirect", async () => {
+    const h = await worker((u) => (u === `${ORIGIN}/` ? mk(200, {}, "<home>", { redirected: true }) : mk(200, {}, u)));
+    await h.install();
+    const got = h.cached().sort();
+    for (const p of ["/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/maskable-512.png", "/icons/apple-touch-icon.png"]) {
+      assert.ok(got.includes(p), `${p} precached`);
+    }
+    assert.ok(!got.includes("/"), "a redirected / (e.g. to /unlock) is not cached");
+  });
+
+  test("/unlock is never cached; offline it shows the offline page, never a stale sign-in page", async () => {
+    let net: () => Res | Promise<Res> = () => mk(200, { "content-type": "text/html" }, "<unlock>");
+    const h = await worker(() => net());
+    assert.equal((await h.fetchEvent("/unlock"))!.body, "<unlock>");
+    assert.equal((await h.fetchEvent("/unlock?next=/x"))!.body, "<unlock>");
+    assert.deepEqual(h.cached(), [], "nothing stored for /unlock");
+    net = () => mk(200, {}, "<offline page>");
+    await h.install(); // precaches /offline (and the rest)
+    net = offline;
+    assert.equal((await h.fetchEvent("/unlock"))!.body, "<offline page>");
+    assert.ok(!h.cached().includes("/unlock"));
+  });
+
+  for (const [what, res] of [
+    ["cache-control: private", mk(200, { "cache-control": "private, max-age=60" }, "p")],
+    ["cache-control: no-store", mk(200, { "cache-control": "no-store" }, "p")],
+    ["x-friday-auth: required (a gated server)", mk(200, { "x-friday-auth": "required" }, "p")],
+    ["a redirected response", mk(200, {}, "p", { redirected: true })],
+    ["a non-200", mk(404, {}, "p")],
+    ["an opaque cross-origin response", mk(200, {}, "p", { type: "opaque" })],
+  ] as const) {
+    test(`a page with ${what} is served but never cached`, async () => {
+      const h = await worker(() => res);
+      assert.equal((await h.fetchEvent("/projects"))!.body, "p");
+      assert.deepEqual(h.cached(), []);
+    });
+  }
+
+  test("a plain public page and hashed static assets still cache, and serve offline", async () => {
+    let net: () => Res | Promise<Res> = () => mk(200, { "content-type": "text/html" }, "<shell>");
+    const h = await worker(() => net());
+    await h.fetchEvent("/");
+    net = () => mk(200, { "content-type": "text/javascript" }, "js");
+    await h.fetchEvent("/_next/static/chunks/a.js", "no-cors");
+    assert.ok(h.cached().includes("/") && h.cached().includes("/_next/static/chunks/a.js"));
+    net = offline;
+    assert.equal((await h.fetchEvent("/"))!.body, "<shell>");
+    assert.equal((await h.fetchEvent("/_next/static/chunks/a.js", "no-cors"))!.body, "js");
+  });
+
+  test("/api/* is network-only: never stored, 503 JSON offline", async () => {
+    let net: () => Res | Promise<Res> = () => mk(200, { "content-type": "application/json" }, '{"data":[]}');
+    const h = await worker(() => net());
+    await h.fetchEvent("/api/v1/projects", "cors");
+    assert.deepEqual(h.cached(), []);
+    net = offline;
+    const r = (await h.fetchEvent("/api/v1/projects", "cors")) as unknown as Response;
+    assert.equal(r.status, 503);
+    assert.equal(r.headers.get("x-friday-offline"), "1");
+  });
+});
+
+describe("M5 · offline in the app: banner + writes refused before sending", () => {
+  test("writeBlocked: offline first, then a restore still loading, else null", async () => {
+    const { writeBlocked, OFFLINE_WRITE_MESSAGE, STALE_WRITE_CLIENT_MESSAGE } = await import("../src/lib/client-store.ts");
+    assert.equal(writeBlocked({ online: true, stale: false }), null);
+    assert.equal(writeBlocked({ online: false, stale: false }), OFFLINE_WRITE_MESSAGE);
+    assert.equal(writeBlocked({ online: false, stale: true }), OFFLINE_WRITE_MESSAGE);
+    assert.equal(writeBlocked({ online: true, stale: true }), STALE_WRITE_CLIENT_MESSAGE);
+    assert.match(OFFLINE_WRITE_MESSAGE, /offline/i);
+  });
+
+  test("client: every non-GET call and every upload checks writeRefusal() before fetch / XHR", () => {
+    const src = read("src/lib/client.ts");
+    assert.ok(src.includes('export const browserOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;'));
+    const call = src.slice(src.indexOf("async function call<T>("));
+    assert.ok(call.indexOf("writeRefusal(path)") < call.indexOf("await fetch("));
+    const up = src.slice(src.indexOf("export function uploadWithProgress"));
+    assert.ok(up.indexOf('writeRefusal("/attachments")') < up.indexOf("new XMLHttpRequest()"));
+  });
+
+  test("Workspace: a visible offline banner above every view; task edits refuse offline before the optimistic change", () => {
+    const src = read("src/components/Workspace.tsx");
+    assert.ok(src.includes("{offline && <OfflineBanner onRetry={() => void loadProjects()} />}"));
+    assert.match(src, /function OfflineBanner[\s\S]*role="status"[\s\S]*Changes are paused/);
+    const patch = src.slice(src.indexOf("if (!browserOnline()) {"));
+    assert.ok(patch.indexOf("toast(OFFLINE_WRITE_MESSAGE") < patch.indexOf("store.begin(task, patch)"));
+    const att = read("src/components/Attachments.tsx");
+    const guard = att.indexOf("if (!browserOnline()) {");
+    assert.ok(guard > 0 && guard < att.indexOf("const { target: to, limits: lim } = latest.current;"), "nothing queued offline");
+  });
+});
+
+describe("M5 · restore dialog checks a file before anything is sent", () => {
+  const snapshot = () => ({
+    format: "friday-backup",
+    version: 1,
+    exportedAt: "2026-12-01T10:00:00.000Z",
+    app: { name: "friday", version: "0.1.0", schemaVersion: 3 },
+    projects: [{ id: "prj_aaaaaaaa", name: "A", description: "", status: "active", metadata: {}, createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" }],
+    tasks: [],
+    notes: [],
+    decisions: [],
+    links: [],
+    attachments: [],
+  });
+
+  test("size: empty and oversized files are refused with the limit named", async () => {
+    const { checkBackupSize } = await import("../src/lib/backup-preview.ts");
+    assert.match(checkBackupSize("b.json", 0, 1024)!, /empty/);
+    assert.match(checkBackupSize("b.json", 3 * 1024 * 1024, 1024 * 1024)!, /3\.0 MB.*up to 1\.0 MB.*FRIDAY_MAX_BACKUP_MB/);
+    assert.equal(checkBackupSize("b.json", 10, 1024), null);
+  });
+
+  test("JSON / format / schema: each failure has its own clear message; issues are listed", async () => {
+    const { previewBackup } = await import("../src/lib/backup-preview.ts");
+    const notJson = previewBackup("{nope");
+    assert.equal(notJson.ok, false);
+    assert.match((notJson as { error: string }).error, /isn’t valid JSON/);
+    const other = previewBackup(JSON.stringify({ hello: 1 }));
+    assert.match((other as { error: string }).error, /isn’t a Friday backup/);
+    const broken = previewBackup(JSON.stringify({ ...snapshot(), projects: [{ id: "x" }] }));
+    assert.equal(broken.ok, false);
+    assert.match((broken as { error: string }).error, /can’t be restored: \d+ problem/);
+    assert.ok(((broken as { issues: string[] }).issues ?? []).length > 0);
+  });
+
+  test("a valid backup: counts, exported date, and the same validator the server runs", async () => {
+    const { previewBackup, describeCounts, isEmptyWorkspace } = await import("../src/lib/backup-preview.ts");
+    const p = previewBackup(JSON.stringify(snapshot()));
+    assert.ok(p.ok);
+    if (!p.ok) return;
+    assert.deepEqual(p.counts, { projects: 1, tasks: 0, notes: 0, decisions: 0, links: 0, attachments: 0 });
+    assert.equal(describeCounts(p.counts), "1 project");
+    assert.equal(describeCounts({ projects: 2, tasks: 14, notes: 0, decisions: 1, links: 0, attachments: 3 }), "2 projects, 14 tasks, 1 decision, 3 attachments");
+    assert.equal(describeCounts({ projects: 0, tasks: 0, notes: 0, decisions: 0, links: 0, attachments: 0 }), "nothing");
+    assert.equal(isEmptyWorkspace(p.counts), false);
+    const src = read("src/lib/backup-preview.ts");
+    assert.ok(src.includes('import { BackupValidationError, validateBackup, type WorkspaceSnapshot } from "./backup";'));
+  });
+
+  test("dialog: replace needs an explicit acknowledgement, names what's lost, explains attachments, reloads after", () => {
+    const d = read("src/components/BackupDialog.tsx");
+    assert.match(d, /role="dialog"\s+aria-modal="true"/);
+    assert.ok(d.includes("This replaces your entire workspace."));
+    assert.ok(d.includes("disabled={current === null || (replacing && !understood)}"));
+    assert.ok(d.includes("api.restoreBackup(text, replacing)"));
+    assert.ok(d.includes("onRestored(); // the workspace reloads under its new epoch"));
+    assert.match(d, /restored only\s+if its file is still in this server’s attachments folder/);
+    assert.ok(d.includes("checkBackupSize(f.name, f.size,"), "size checked before the file is read");
+    assert.ok(d.indexOf("checkBackupSize(") < d.indexOf("await f.text()"));
+    const ws = read("src/components/Workspace.tsx");
+    assert.ok(ws.includes('{ id: "backup-restore", label: "Backup & restore…"'));
+    assert.ok(ws.includes("{backup && <BackupDialog onClose={() => setBackup(false)} onRestored={() => void loadProjects()} />}"));
+    assert.ok(ws.includes("palette || bundle || backup) return;"), "workspace shortcuts pause while it's open");
+  });
+
+  test("GET /api/v1/backup/limits reports the restore cap and format", async () => {
+    const { GET } = await import("../src/app/api/v1/backup/limits/route.ts");
+    const prev = process.env.FRIDAY_MAX_BACKUP_MB;
+    process.env.FRIDAY_MAX_BACKUP_MB = "3";
+    try {
+      const res = await (GET as unknown as (r: Request) => Promise<Response>)(new Request("http://127.0.0.1/api/v1/backup/limits"));
+      assert.equal(res.status, 200);
+      assert.deepEqual((await res.json()).data, { maxBytes: 3 * 1024 * 1024, format: "friday-backup", version: 1 });
+    } finally {
+      if (prev === undefined) delete process.env.FRIDAY_MAX_BACKUP_MB;
+      else process.env.FRIDAY_MAX_BACKUP_MB = prev;
+    }
+  });
+});

@@ -104,8 +104,10 @@ describe("pass 14 · 2: after a replacement, old data is marked stale and writes
 
   test("client.ts refuses writes while stale (except restoring again / signing out)", () => {
     const src = read("lib/client.ts");
-    assert.ok(src.includes('if (init.method && init.method !== "GET" && workspaceEpoch.stale && !ALLOWED_WHILE_STALE.test(path))'));
-    assert.ok(src.indexOf("workspaceEpoch.stale &&") < src.indexOf("const res = await fetch("), "before sending");
+    // M5: one refusal for writes — offline, or a restore still loading (writeRefusal).
+    assert.ok(src.includes("stale: workspaceEpoch.stale && !ALLOWED_WHILE_STALE.test(path)"));
+    const callFn = src.slice(src.indexOf("async function call<T>("));
+    assert.ok(callFn.indexOf("const refusal = writeRefusal(path);") < callFn.indexOf("const res = await fetch("), "before sending");
   });
 
   test("Workspace.tsx drops the index, shows the notice and settles only after both reloads succeed", () => {

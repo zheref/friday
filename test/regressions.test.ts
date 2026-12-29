@@ -741,21 +741,21 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
         "friday-v5-api-runtime": ["/api/v1/projects"],
         "friday-v5-gate": ["/__friday/purge-pending"],
         "friday-v5-static": ["/_next/static/old.js"],
-        "friday-v6-api-runtime": ["/api/v1/projects"], // even under the current version prefix
-        "friday-v6-static": ["/_next/static/app.js"],
-        "friday-v6-shell": ["/"],
+        "friday-v7-api-runtime": ["/api/v1/projects"], // even under the current version prefix
+        "friday-v7-static": ["/_next/static/app.js"],
+        "friday-v7-shell": ["/"],
       },
     });
-    assert.equal(h.version, "friday-v6");
+    assert.equal(h.version, "friday-v7");
     await h.lifecycle("activate");
-    assert.deepEqual([...h.stores.keys()].sort(), ["friday-v6-shell", "friday-v6-static"]);
+    assert.deepEqual([...h.stores.keys()].sort(), ["friday-v7-shell", "friday-v7-static"]);
   });
 
   test("(3b) the legacy clear message (lock/logout) drops API caches only", async () => {
     for (const type of ["friday:clear-runtime", "FRIDAY_CLEAR_API_CACHE"]) {
-      const h = await sw({ initial: { "friday-v5-api-runtime": ["/api/v1/projects"], "friday-v6-static": ["/_next/static/app.js"], "friday-v6-shell": ["/"] } });
+      const h = await sw({ initial: { "friday-v5-api-runtime": ["/api/v1/projects"], "friday-v7-static": ["/_next/static/app.js"], "friday-v7-shell": ["/"] } });
       await h.lifecycle("message", { type });
-      assert.deepEqual([...h.stores.keys()].sort(), ["friday-v6-shell", "friday-v6-static"], type);
+      assert.deepEqual([...h.stores.keys()].sort(), ["friday-v7-shell", "friday-v7-static"], type);
     }
   });
 
@@ -763,7 +763,7 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
     const h = await sw();
     h.respond(() => res(200, { "content-type": "text/javascript" }, "app.js"));
     assert.equal((await h.fetchEvent("/_next/static/chunks/app.js"))!.body, "app.js");
-    assert.ok(h.log.puts.includes(`friday-v6-static ${ORIGIN}/_next/static/chunks/app.js`));
+    assert.ok(h.log.puts.includes(`friday-v7-static ${ORIGIN}/_next/static/chunks/app.js`));
     h.respond(offline);
     assert.equal((await h.fetchEvent("/_next/static/chunks/app.js"))!.body, "app.js", "served from the static cache");
     // App pages: network first, cached shell offline.
@@ -846,7 +846,7 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
       initial: {
         "friday-v5-api-runtime": ["/api/v1/projects", "/api/v1/projects/prj_a/context"],
         "friday-v5-static": ["/_next/static/old.js"], // stale but not an API cache: only activate removes it
-        "friday-v6-static": ["/_next/static/app.js"],
+        "friday-v7-static": ["/_next/static/app.js"],
       },
       failCacheDelete: ["friday-v5-api-runtime", "friday-v5-static"],
     });
@@ -855,7 +855,7 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
     assert.equal(h.stores.get("friday-v5-api-runtime")?.length ?? 0, 0, "no entries left behind");
     assert.equal(h.stores.get("friday-v5-static")?.length ?? 0, 0, "activate used the per-entry fallback");
     assert.deepEqual(h.log.warnings, [], "fully cleaned → nothing to report");
-    assert.equal(h.stores.get("friday-v6-static")?.length, 1, "static cache untouched");
+    assert.equal(h.stores.get("friday-v7-static")?.length, 1, "static cache untouched");
   });
 
   test("pass 8 P2: when even per-entry deletion fails, it is reported (not silent) and retried on next start", async () => {
@@ -874,6 +874,6 @@ describe("service worker: /api/* network-only; static shell cached", { timeout: 
   test("install precaches the shell", async () => {
     const h = await sw();
     await h.lifecycle("install");
-    assert.ok(h.stores.get("friday-v6-shell")?.some((e) => e.url === `${ORIGIN}/offline`));
+    assert.ok(h.stores.get("friday-v7-shell")?.some((e) => e.url === `${ORIGIN}/offline`));
   });
 });

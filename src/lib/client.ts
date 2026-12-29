@@ -9,7 +9,8 @@ import type {
   Task,
 } from "./storage/types";
 
-import { WorkspaceEpoch } from "./client-store";
+import { OFFLINE_WRITE_MESSAGE, WorkspaceEpoch, writeBlocked } from "./client-store";
+import type { ImportReport } from "./backup";
 
 /** The workspace epoch every response reports: subscribe to learn of a replaced workspace. */
 export const workspaceEpoch = new WorkspaceEpoch();
@@ -32,9 +33,18 @@ export function redirectToUnlock() {
 /** Writes still allowed while the restored workspace's data loads: restore again, sign out. */
 const ALLOWED_WHILE_STALE = /^\/(backup|auth)(\/|\?|$)/;
 
+/** navigator.onLine, or true where there is no navigator (SSR, tests). */
+export const browserOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
+
+/** Why a write can't be sent right now (offline, or a restore still loading), or null. */
+export function writeRefusal(path = ""): string | null {
+  return writeBlocked({ online: browserOnline(), stale: workspaceEpoch.stale && !ALLOWED_WHILE_STALE.test(path) });
+}
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
-  if (init.method && init.method !== "GET" && workspaceEpoch.stale && !ALLOWED_WHILE_STALE.test(path)) {
-    throw new ApiError(409, "The workspace was just restored from a backup — wait for it to load, then try again");
+  if (init.method && init.method !== "GET") {
+    const refusal = writeRefusal(path);
+    if (refusal) throw new ApiError(refusal === OFFLINE_WRITE_MESSAGE ? 503 : 409, refusal);
   }
   const res = await fetch(`/api/v1${path}`, {
     ...init,
@@ -104,9 +114,8 @@ export function uploadWithProgress(
   onProgress: (fraction: number) => void,
   signal?: AbortSignal,
 ): Promise<Attachment> {
-  if (workspaceEpoch.stale) {
-    return Promise.reject(new ApiError(409, "The workspace was just restored from a backup — wait for it to load, then try again"));
-  }
+  const refusal = writeRefusal("/attachments");
+  if (refusal) return Promise.reject(new ApiError(refusal === OFFLINE_WRITE_MESSAGE ? 503 : 409, refusal));
   return new Promise((resolve, reject) => {
     const fd = new FormData();
     fd.set("file", input.file);
@@ -148,6 +157,13 @@ export const api = {
   login: (token: string) => call<{ authenticated: boolean }>("/auth/login", { method: "POST", body: body({ token }) }),
   logout: () => call<{ authenticated: boolean }>("/auth/logout", { method: "POST" }),
   seed: () => call<{ projects: Project[] }>("/seed", { method: "POST" }),
+
+  /** The restore size limit and backup format this server accepts. */
+  backupLimits: () => call<{ maxBytes: number; format: string; version: number }>("/backup/limits"),
+  /** The whole workspace as backup JSON (text), checked before any download starts. */
+  backupText: () => text("/backup", "Backup"),
+  /** Restore a backup: into an empty workspace, or (replace) over everything in it. */
+  restoreBackup: (json: string, replace: boolean) => call<ImportReport>(`/backup${replace ? "?mode=replace" : ""}`, { method: "POST", body: json }),
 
   projects: () => call<Project[]>("/projects"),
   project: (id: string) => call<ProjectContext>(`/projects/${id}?include=context`),

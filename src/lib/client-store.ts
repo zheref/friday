@@ -544,3 +544,19 @@ export function indexHint(summary: IndexSummary): { text: string; retry: boolean
   if (summary === "partial") return { text: "Some results couldn’t load", retry: true };
   return null;
 }
+
+// ---- writes while offline / restoring ---------------------------------------------------
+
+export const OFFLINE_WRITE_MESSAGE = "You’re offline — changes can’t be saved until this device reaches the Friday server again";
+export const STALE_WRITE_CLIENT_MESSAGE = "The workspace was just restored from a backup — wait for it to load, then try again";
+
+/**
+ * Why a write must not be sent now (null: send it). Checked BEFORE any optimistic change, so a
+ * refused edit never shows as if it were saved. `online` is navigator.onLine: false means the
+ * browser knows it has no network; a server that is merely down is caught by the request itself.
+ */
+export function writeBlocked(state: { online: boolean; stale: boolean }): string | null {
+  if (!state.online) return OFFLINE_WRITE_MESSAGE;
+  if (state.stale) return STALE_WRITE_CLIENT_MESSAGE;
+  return null;
+}
