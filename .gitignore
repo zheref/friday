@@ -43,3 +43,8 @@ npm-debug.log*
 .DS_Store
 .idea/
 *.swp
+# nen writes generated output here; committed configuration lives in nen/.
+.nen/
+# nen/workflow.json's reports.dir -- generated reports, never committed.
+Reports/
+.claude/worktrees/

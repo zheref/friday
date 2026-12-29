@@ -1,0 +1,22 @@
+{
+  "$schema": "nen.contract/v1",
+  "project": {
+    "lanes": {
+      "nextjs": {
+        "stack": "nextjs",
+        "cwd": "."
+      }
+    },
+    "defaultLane": "nextjs",
+    "verbs": {
+      "nextjs": {}
+    },
+    "hosts": {
+      "*": [
+        "darwin",
+        "linux",
+        "win32"
+      ]
+    }
+  }
+}
