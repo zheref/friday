@@ -31,7 +31,7 @@ failures. `details` holds structured extras such as `{ maxBytes }`. `code` is se
 | 409 | Conflict: stale workspace epoch, non-empty workspace on restore/seed, or a storage conflict |
 | 413 | Body over a size limit (`details.maxBytes` says which) |
 | 415 | Wrong `Content-Type` (JSON endpoints need `application/json`; upload needs `multipart/form-data`) |
-| 422 | The workspace can't be exported as a valid backup, or the backup is over `FRIDAY_MAX_BACKUP_MB` |
+| 422 | A write holds a name on the [privacy denylist](#privacy-denylist); or the workspace can't be exported as a valid backup, or the backup is over `FRIDAY_MAX_BACKUP_MB` |
 | 429 | Too many failed logins (`Retry-After` seconds) |
 | 500 / 503 | Server or storage failure (503 also from the service worker when the browser is offline: `x-friday-offline: 1`) |
 
@@ -53,6 +53,27 @@ may omit the header, and writes without it are never refused for staleness.
 **Same-origin guard.** Browser writes from another site (`Origin` / `Sec-Fetch-Site: cross-site`)
 get 403. Clients that send no `Origin`, such as the CLI and curl, pass.
 
+**Projects by id or codename.** Every project has a unique `codename`: a lowercase slug matching
+`^[a-z0-9][a-z0-9-]{0,62}$`. Wherever a project is named, its codename works in place of its
+`prj_…` id: `/projects/{id}`, `/projects/{id}/export`, and every `projectId`, `fromProjectId`,
+`toProjectId`, `?projectId=` and `?projectIds=`. An unknown codename gets 404 in a path or in
+`projectIds`, and 400 elsewhere. Responses always carry the `prj_…` id.
+
+<a id="privacy-denylist"></a>**Privacy denylist (optional).** Names that must never be stored
+here (employers, clients, people) can be listed in a file on the server:
+`~/.config/friday/denylist.txt`, or the path in `FRIDAY_DENYLIST_FILE`. One term per line; blank
+lines and lines starting with `#` are ignored. Every write is then checked, ignoring case: all text
+in JSON bodies (including restored backups) and attachment filenames, but not file contents. A
+match is refused with 422 and nothing is stored:
+
+```json
+{ "error": { "message": "Request blocked by privacy denylist: use project codenames instead of protected names." } }
+```
+
+The answer never says which term matched. Terms match anywhere in a text, so a very short one also
+blocks words that contain it. Edits to the file apply at the next write, without a restart. With no
+file there is no check; a file that exists but can't be read refuses writes with 503.
+
 **Limits.**
 
 | Limit | Value | Env |
@@ -61,6 +82,8 @@ get 403. Clients that send no `Origin`, such as the CLI and curl, pass.
 | Text fields (`body`, `description`, `context`…) | 200,000 chars | — |
 | `name` / `title` | 200 / 300 chars | — |
 | Link `note` | 2,000 chars | — |
+| Ticket `title` / `url` | 300 / 2,000 chars | — |
+| History `body` / `limit` | 20,000 chars / 1–500 (default: all) | — |
 | `metadata` | 64 KiB serialized, 32 levels deep | — |
 | `assignees` | 20 entries, names ≤ 120 chars | — |
 | Search `q` / `limit` | 200 chars / 1–200 (default 50) | — |
@@ -69,7 +92,7 @@ get 403. Clients that send no `Origin`, such as the CLI and curl, pass.
 | Backup export / restore | 100 MB | `FRIDAY_MAX_BACKUP_MB` |
 | Text preview | 256 KiB | — |
 
-**Ids.** The prefix gives the type: `prj_`, `tsk_`, `note_`, `dec_`, `lnk_`, `att_`. Timestamps
+**Ids.** The prefix gives the type: `prj_`, `tsk_`, `note_`, `dec_`, `lnk_`, `att_`, `tkt_`, `hst_`. Timestamps
 are ISO-8601 UTC. A `deadline` is `YYYY-MM-DD`, an ISO datetime, or `null`.
 
 **Enums.**
@@ -82,6 +105,8 @@ are ISO-8601 UTC. A `deadline` is `YYYY-MM-DD`, an ISO datetime, or `null`.
 | Assignee kind | `self` `agent` `person`, written as `{ "kind": "agent", "name": "claude" }` or the string `"agent:claude"` |
 | Decision status | `proposed` `accepted` `superseded` `rejected` |
 | Link kind | `relates_to` `depends_on` `blocks` `duplicates` `parent_of` |
+| Ticket provider | `jira` `github` |
+| History kind | `comment` `update` `blocker` `scope` `decision` `note`; `event` is written by Friday only |
 
 **CLI exit codes.**
 
@@ -101,7 +126,7 @@ Unauthenticated liveness probe. Returns 200, or 503 when storage is down. It nev
 paths, counts or the token.
 
 ```json
-{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 3 }, "authRequired": false }
+{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 5 }, "authRequired": false }
 ```
 
 CLI: `friday health`
@@ -146,7 +171,7 @@ CLI: `friday seed [--force]`
 
 ## Projects
 
-`Project = { id, name, description (Markdown), status, metadata, createdAt, updatedAt }`
+`Project = { id, codename, name, description (Markdown), status, metadata, createdAt, updatedAt }`
 
 ### GET /api/v1/projects
 
@@ -156,23 +181,25 @@ CLI: `friday projects list [--status active,paused]`
 
 ### POST /api/v1/projects
 
-Body `{ name (required, ≤200), description?, status?, metadata? }`. Returns 201 `{ data: Project }`.
+Body `{ name (required, ≤200), codename?, description?, status?, metadata? }`. Returns 201
+`{ data: Project }`. Without a `codename`, a unique one is derived from the name (`-2`, `-3`, … when
+taken). A malformed codename gets 400 and one already in use 409.
 
-CLI: `friday projects create --name <s> [--description] [--status] [--meta k=v]`
+CLI: `friday projects create --name <s> [--codename] [--description] [--status] [--meta k=v]`
 
 ### GET /api/v1/projects/{id}
 
-Returns `{ data: Project }`. With `?include=context` it returns the full project context instead:
+`{id}` is the project's id or codename. Returns `{ data: Project }`. With `?include=context` it returns the full project context instead:
 `{ project, tasks, notes, decisions, links, attachments }`.
 
 CLI: `friday projects get <id> [--context]`
 
 ### PATCH /api/v1/projects/{id}
 
-Body: any of `name`, `description`, `status`, `metadata`. Unknown fields get 400. Returns
-`{ data: Project }`.
+Body: any of `name`, `codename`, `description`, `status`, `metadata`. Unknown fields get 400, a
+codename in use 409. Returns `{ data: Project }`. Renaming a project keeps its codename.
 
-CLI: `friday projects update <id> [--name] [--description] [--status] [--meta k=v]`
+CLI: `friday projects update <id> [--name] [--codename] [--description] [--status] [--meta k=v]`
 
 ### DELETE /api/v1/projects/{id}
 
@@ -192,7 +219,7 @@ CLI: `friday projects export <id> [--out file] [--json]` (`--json --out` writes 
 
 ## Tasks
 
-`Task = { id, projectId, title, body, status, priority, deadline, assignees: { kind, name }[], createdAt, updatedAt }`
+`Task = { id, projectId, title, body, status, priority, deadline, assignees: { kind, name }[], tickets: TaskTicket[], createdAt, updatedAt }`
 
 ### GET /api/v1/tasks
 
@@ -200,7 +227,7 @@ Every filter is optional, and filters combine with AND.
 
 | Param | Meaning |
 |---|---|
-| `projectId` | One project |
+| `projectId` | One project (id or codename) |
 | `status` | Comma-separated task statuses |
 | `priority` | Comma-separated priorities |
 | `assignee` | `agent` (kind), `agent:claude` (kind:name), or `none` (unassigned) |
@@ -229,7 +256,9 @@ CLI: `friday tasks get <id>`
 ### PATCH /api/v1/tasks/{id}
 
 Body: any of `projectId` (move the task), `title`, `body`, `status`, `priority`, `deadline`
-(`null` clears it), `assignees` (replaces the list). Returns `{ data: Task }`.
+(`null` clears it), `assignees` (replaces the list). Returns `{ data: Task }`. Changes to
+`status`, `priority`, `deadline`, `assignees` or `projectId` are recorded as `event` entries in the
+task's history.
 
 CLI: `friday tasks update <id> …`, or `friday tasks done|start|block <id>`
 
@@ -243,8 +272,85 @@ CLI: `friday tasks delete <id>`
 ### GET /api/v1/tasks/{id}/export
 
 Returns one task as `text/markdown`. Accepts `?download` and `?format=json` (`{ markdown, … }`).
+Linked tickets are on a `Ticket:` line near the top. A task with history has a `## Catch up`
+section: its latest blockers first, then its 10 latest entries.
 
 CLI: `friday tasks export <id> [--out file] [--json]`
+
+## Task tickets
+
+`TaskTicket = { id, taskId, provider: "jira" | "github", key, url, title, createdAt }`. A ticket is a
+reference only: Friday never contacts Jira or GitHub. Tasks carry theirs in `tickets`. Linking and
+unlinking each record an `event` in the task's history.
+
+### GET /api/v1/tasks/{id}/tickets
+
+Returns `{ data: TaskTicket[] }`, oldest link first.
+
+CLI: `friday tickets list <taskId>`, or `friday tasks ticket list <taskId>`
+
+### POST /api/v1/tasks/{id}/tickets
+
+Body: either `{ input, title? }`, where `input` is one of these references,
+
+| `input` | `provider` · `key` · `url` |
+|---|---|
+| `ABC-123` | jira · `ABC-123` · `null` |
+| `https://jira.example.com/browse/ABC-123` | jira · `ABC-123` · that URL |
+| `owner/repo#45` | github · `owner/repo#45` · its github.com issue URL |
+| `https://github.com/owner/repo/issues/45` (or `/pull/45`) | github · `owner/repo#45` · that URL |
+
+or the explicit `{ provider, key, url?, title? }`. URLs must be http(s). Returns 201
+`{ data: TaskTicket }`. An unrecognized reference gets 400; a ticket the task already has gets 409.
+
+CLI: `friday tickets add <taskId> <reference> [--title <s>]`, or
+`friday tickets add <taskId> --provider jira --key ABC-123 [--ticket-url <url>]`
+(also as `friday tasks ticket add …`)
+
+### DELETE /api/v1/tasks/{id}/tickets/{id}
+
+The second id is the ticket's `tkt_…`. Returns `{ data: { id, deleted: true } }`.
+
+CLI: `friday tickets remove <taskId> <ticketId>`, or `friday tasks ticket remove …`
+
+## Task history
+
+`TaskHistoryEntry = { id, taskId, kind, body (Markdown), createdAt, updatedAt, deletedAt }`
+
+### GET /api/v1/tasks/{id}/history
+
+Newest first.
+
+| Param | Meaning |
+|---|---|
+| `kind` | Comma-separated history kinds |
+| `limit` | 1–500 (default: every entry) |
+| `includeDeleted=1` | Also entries that were deleted (`deletedAt` set) |
+
+Returns `{ data: TaskHistoryEntry[] }`.
+
+CLI: `friday tasks history list <taskId> [--kind] [--limit] [--include-deleted]`
+
+### POST /api/v1/tasks/{id}/history
+
+Body `{ body (required, ≤20,000), kind? }`; `kind` defaults to `comment` and can't be `event`.
+Returns 201 `{ data: TaskHistoryEntry }`.
+
+CLI: `friday tasks history add <taskId> "text" [--kind]`, or `friday tasks comment <taskId> "text" [--kind]`
+
+### PATCH /api/v1/tasks/{id}/history/{id}
+
+The second id is the entry's `hst_…`. Body: any of `body`, `kind`. Returns
+`{ data: TaskHistoryEntry }`. An `event` gets 400, a deleted entry 404.
+
+CLI: `friday tasks history edit <taskId> <entryId> ["text"] [--kind]`
+
+### DELETE /api/v1/tasks/{id}/history/{id}
+
+Soft delete: sets `deletedAt`. The text stays in the database, in `?includeDeleted=1` and in
+backups. Returns `{ data: { id, deleted: true } }`. An `event` gets 400.
+
+CLI: `friday tasks history delete <taskId> <entryId>`
 
 ## Notes
 
@@ -408,7 +514,7 @@ decisions, links and attachment list.
 
 | Param | Meaning |
 |---|---|
-| `projectIds=a,b` | Exactly these projects, in this order (all projects when omitted; unknown id → 404) |
+| `projectIds=a,b` | Exactly these projects (ids or codenames), in this order (all projects when omitted; unknown id → 404) |
 | `format=json` | `{ data: { markdown, projectIds, bytes } }` |
 | `download` | `Content-Disposition: attachment` |
 
@@ -435,7 +541,9 @@ CLI: `friday search <words…> [--types] [--project] [--limit]`
 ## Backup & restore
 
 The backup format is `{ format: "friday-backup", version: 1, exportedAt, app: { name, version,
-schemaVersion }, projects, tasks, notes, decisions, links, attachments }`.
+schemaVersion }, projects, tasks, notes, decisions, links, attachments, tickets, history }`.
+Backups made before codenames, tickets and history existed still restore: `tickets` and `history`
+may be absent, and a project without a `codename` gets one derived from its name.
 
 **Attachments in backups.** A backup holds attachment *metadata* only. The file bytes stay in
 `$FRIDAY_DATA_DIR/attachments`. On restore, an attachment row comes back only when its file is
@@ -506,6 +614,9 @@ CLI: `friday backup limits`
 | `FRIDAY_ACCESS_TOKEN` | Access gate token (server); Bearer token (CLI) |
 | `FRIDAY_LAN_ENV_FILE` | Access gate config for a LAN deployment |
 | `FRIDAY_AUTH_LOOPBACK` | Loopback trust when gated |
+| `FRIDAY_TLS_CERT` / `FRIDAY_TLS_KEY` | PEM certificate and key files: `scripts/serve.mjs` also serves HTTPS (from the environment or `FRIDAY_LAN_ENV_FILE`) |
+| `FRIDAY_TLS_PORT` | HTTPS port (default `3131`) |
+| `FRIDAY_DENYLIST_FILE` | Privacy denylist (default `~/.config/friday/denylist.txt`) |
 | `FRIDAY_MAX_UPLOAD_MB` | Upload cap |
 | `FRIDAY_MAX_BUNDLE_MB` | Bundle export cap |
 | `FRIDAY_MAX_BACKUP_MB` | Backup export / restore cap |

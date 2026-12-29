@@ -6,7 +6,9 @@ import { adjacentColumn, BOARD_COLUMNS, type BoardColumn, groupForBoard, isMove 
 import { deadlineLabel } from "@/lib/dates";
 import type { Task } from "@/lib/storage/types";
 
-import { Assignees, Dot, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
+import { TaskStatusIcon } from "./icons";
+import { TicketChips } from "./Tickets";
+import { Assignees, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
 
 const DRAG_TYPE = "application/x-friday-task";
 
@@ -111,18 +113,18 @@ export function Board({ tasks, onMove, onOpen }: Props) {
             over === col ? "border-cyan/50 bg-cyan/5" : "border-line bg-surface/40"
           }`}
         >
-          <header className="flex items-center gap-2 px-1.5 pb-2 pt-1">
-            <Dot status={col} />
-            <h3 className="text-[12px] font-medium text-ink-2">{TASK_STATUS_LABEL[col]}</h3>
+          <header className="flex min-w-0 items-center gap-2 overflow-hidden px-1.5 pb-2 pt-1">
+            <TaskStatusIcon status={col} />
+            <h3 className="min-w-0 truncate text-[12px] font-medium text-ink-2">{TASK_STATUS_LABEL[col]}</h3>
             <span className="font-mono text-[10px] text-muted">{cols[col].length || ""}</span>
             <span className="kbd ml-auto opacity-60">{ci + 1}</span>
           </header>
-          <ul className="flex flex-1 flex-col gap-1.5">
+          <ul className="flex min-w-0 flex-1 flex-col gap-1.5">
             {cols[col].map((t, ri) => {
               const dl = deadlineLabel(t.deadline, today);
               const finished = t.status === "done" || t.status === "cancelled";
               return (
-                <li key={t.id}>
+                <li key={t.id} className="min-w-0">
                   <div
                     role="button"
                     tabIndex={0}
@@ -139,15 +141,18 @@ export function Board({ tasks, onMove, onOpen }: Props) {
                     onDragEnd={() => (setDragId(null), setOver(null))}
                     onClick={() => onOpen(t)}
                     onKeyDown={(e) => onCardKey(e, t, ci, ri)}
-                    className={`group cursor-grab rounded-lg border border-line bg-surface-2/80 px-3 py-2 text-left outline-none transition-[border-color,opacity] hover:border-line-strong focus-visible:border-cyan/60 active:cursor-grabbing ${
+                    className={`group min-w-0 cursor-grab overflow-hidden rounded-lg border border-line bg-surface-2/80 px-3 py-2 text-left outline-none transition-[border-color,opacity] hover:border-line-strong focus-visible:border-cyan/60 active:cursor-grabbing ${
                       dragId === t.id ? "drag-ghost" : ""
                     }`}
                   >
-                    <p className={`text-[13px] leading-snug ${finished ? "text-muted line-through" : "text-ink"}`}>{t.title}</p>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <p title={t.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] text-[13px] leading-snug ${finished ? "text-muted line-through" : "text-ink"}`}>
+                      {t.title}
+                    </p>
+                    <div className="mt-1.5 flex min-w-0 flex-wrap items-center overflow-hidden gap-x-2 gap-y-1">
                       <PriorityBadge priority={t.priority} />
-                      {t.status === "cancelled" && <span className="text-[10px] text-muted">cancelled</span>}
-                      {dl && !finished && <span className={`font-mono text-[10px] ${dl.tone}`}>{dl.text}</span>}
+                      {t.status === "cancelled" && <span className="min-w-0 max-w-full truncate text-[10px] text-muted">cancelled</span>}
+                      {dl && !finished && <span className={`min-w-0 max-w-full truncate font-mono text-[10px] ${dl.tone}`}>{dl.text}</span>}
+                      <TicketChips tickets={t.tickets} max={2} />
                       <Assignees assignees={t.assignees} max={2} />
                     </div>
                   </div>

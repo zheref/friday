@@ -127,7 +127,7 @@ describe("P2: attachments follow a task moved between projects", () => {
     raw.close();
     const reopened = new SqliteStorageAdapter(t.dbPath, t.attachmentsDir);
     t.store = reopened;
-    assert.equal((await reopened.health()).schemaVersion, 4);
+    assert.equal((await reopened.health()).schemaVersion, 5);
     assert.equal((await reopened.getAttachment(att.id))?.projectId, b.id);
     validateBackup(await reopened.exportWorkspace("x"));
   });

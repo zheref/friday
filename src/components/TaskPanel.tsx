@@ -1,5 +1,6 @@
 "use client";
 
+import { Copy, Download, Paperclip, Trash2, X } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
 
 import { api, copyText } from "@/lib/client";
@@ -19,7 +20,10 @@ import { draftReducer, openDraft, SaveGate, submittedRevs } from "@/lib/draft";
 import { taskChanges } from "@/lib/workspace-state";
 
 import { AttachmentList, DropOverlay, UploadQueue, uploadHint, useFileDrop, usePasteFiles, useUploader } from "./Attachments";
+import { Glyph, TaskStatusIcon } from "./icons";
 import { MarkdownEditor } from "./Markdown";
+import { TaskHistory } from "./TaskHistory";
+import { TicketEditor } from "./Tickets";
 import { TASK_STATUS_LABEL, useToast } from "./ui";
 
 type Props = {
@@ -168,13 +172,13 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
         <span className="font-mono text-[11px] text-muted">{task.id}</span>
         <div className="ml-auto flex items-center gap-1.5">
           <button className="btn" onClick={copy} title="Copy task as Markdown">
-            Copy task
+            <Glyph icon={Copy} /> Copy task
           </button>
           <a className="btn" href={`/api/v1/tasks/${task.id}/export?download`} download title="Download the task as .md">
-            .md
+            <Glyph icon={Download} /> .md
           </a>
           <button className="btn-ghost" onClick={onClose} aria-label="Close (Esc)">
-            ✕
+            <Glyph icon={X} md />
           </button>
         </div>
       </header>
@@ -195,11 +199,11 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
               key={s}
               onClick={() => quickStatus(s)}
               aria-pressed={shownStatus === s}
-              className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
                 shownStatus === s ? "border-cyan/50 bg-cyan/10 text-cyan" : "border-line text-muted hover:text-ink"
               }`}
             >
-              {TASK_STATUS_LABEL[s]}
+              <TaskStatusIcon status={s} /> {TASK_STATUS_LABEL[s]}
             </button>
           ))}
         </div>
@@ -233,9 +237,9 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
           <span className="label">Assignees</span>
           <div className="flex flex-wrap gap-1.5">
             {draft.assignees.map((a) => (
-              <span key={`${a.kind}:${a.name}`} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-2 py-0.5 pl-2.5 pr-1 text-xs">
+              <span key={`${a.kind}:${a.name}`} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-line bg-surface-2 py-0.5 pl-2.5 pr-1 text-xs">
                 <span className={a.kind === "agent" ? "text-cyan" : a.kind === "self" ? "text-amber" : "text-ink-2"}>{a.kind}</span>
-                <span className="text-ink">{a.name}</span>
+                <span className="min-w-0 truncate text-ink">{a.name}</span>
                 <button
                   className="rounded-full px-1 text-muted hover:text-danger"
                   aria-label={`Remove ${a.name}`}
@@ -266,6 +270,8 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
           </div>
         </div>
 
+        <TicketEditor task={task} onChanged={onChanged} />
+
         <MarkdownEditor
           label="Body"
           value={draft.body}
@@ -277,7 +283,7 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
           <div className="flex items-center justify-between">
             <span className="label">Attachments</span>
             <button className="btn-ghost text-xs" onClick={() => fileRef.current?.click()}>
-              + Attach
+              <Glyph icon={Paperclip} /> Attach
             </button>
             <input
               ref={fileRef}
@@ -294,16 +300,18 @@ export function TaskPanel({ task, shownStatus, attachments, onClose, onChanged, 
             <AttachmentList
               attachments={files}
               onDeleted={filesChanged}
-              empty={<p className="text-xs text-muted">Drop files here, paste with ⌘V, or use + Attach.</p>}
+              empty={<p className="text-xs text-muted">Drop files here, paste with ⌘V, or use Attach.</p>}
             />
           )}
           <p className="text-[11px] text-muted">{uploadHint(uploader.limits)}</p>
         </div>
+
+        <TaskHistory task={task} />
       </div>
 
       <footer className="flex items-center gap-2 border-t border-line px-5 py-3">
         <button className="btn-ghost text-danger/80 hover:text-danger" onClick={remove}>
-          Delete
+          <Glyph icon={Trash2} /> Delete
         </button>
         <span className="ml-auto text-[11px] text-muted">
           <span className="kbd">⌘S</span> save · <span className="kbd">Esc</span> close

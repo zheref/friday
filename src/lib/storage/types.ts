@@ -2,6 +2,10 @@
 // Nothing outside src/lib/storage should know which backend is in use.
 
 import type { ImportReport, WorkspaceSnapshot } from "../backup";
+import type { HistoryKind, UserHistoryKind } from "../history";
+import type { TicketProvider } from "../tickets";
+
+export type { HistoryKind, TicketProvider, UserHistoryKind };
 
 export const PROJECT_STATUSES = ["active", "paused", "completed", "archived"] as const;
 export const TASK_STATUSES = ["todo", "in_progress", "blocked", "done", "cancelled"] as const;
@@ -21,6 +25,8 @@ export type Metadata = Record<string, unknown>;
 
 export interface Project {
   id: string;
+  /** Unique lowercase slug (see codename.ts): the handle used outside this machine. */
+  codename: string;
   name: string;
   description: string; // Markdown
   status: ProjectStatus;
@@ -34,6 +40,28 @@ export interface Assignee {
   name: string;
 }
 
+/** A Jira or GitHub ticket linked to a task (a reference only: Friday never calls either). */
+export interface TaskTicket {
+  id: string;
+  taskId: string;
+  provider: TicketProvider;
+  key: string;
+  url: string | null;
+  title: string | null;
+  createdAt: string;
+}
+
+export interface TaskHistoryEntry {
+  id: string;
+  taskId: string;
+  kind: HistoryKind;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Set when the entry was (soft) deleted. */
+  deletedAt: string | null;
+}
+
 export interface Task {
   id: string;
   projectId: string;
@@ -43,6 +71,7 @@ export interface Task {
   priority: TaskPriority;
   deadline: string | null; // ISO date (YYYY-MM-DD) or datetime
   assignees: Assignee[];
+  tickets: TaskTicket[]; // oldest link first
   createdAt: string;
   updatedAt: string;
 }
@@ -91,8 +120,9 @@ export interface Attachment {
 
 // ---- inputs ---------------------------------------------------------------
 
-export type ProjectCreate = Pick<Project, "name"> & Partial<Pick<Project, "description" | "status" | "metadata">>;
-export type ProjectUpdate = Partial<Pick<Project, "name" | "description" | "status" | "metadata">>;
+/** Without a `codename`, a unique one is derived from the name. */
+export type ProjectCreate = Pick<Project, "name"> & Partial<Pick<Project, "codename" | "description" | "status" | "metadata">>;
+export type ProjectUpdate = Partial<Pick<Project, "name" | "codename" | "description" | "status" | "metadata">>;
 
 export type TaskCreate = Pick<Task, "projectId" | "title"> &
   Partial<Pick<Task, "body" | "status" | "priority" | "deadline" | "assignees">>;
@@ -107,6 +137,19 @@ export interface TaskFilter {
   priority?: TaskPriority[];
   q?: string;
 }
+
+export type TicketCreate = Pick<TaskTicket, "provider" | "key"> & Partial<Pick<TaskTicket, "url" | "title">>;
+
+export interface HistoryFilter {
+  kind?: HistoryKind[];
+  limit?: number;
+  includeDeleted?: boolean;
+}
+export interface HistoryCreate {
+  kind?: UserHistoryKind;
+  body: string;
+}
+export type HistoryUpdate = Partial<HistoryCreate>;
 
 export type NoteCreate = Pick<Note, "projectId" | "title"> & Partial<Pick<Note, "body">>;
 export type NoteUpdate = Partial<Pick<Note, "title" | "body">>;
@@ -155,6 +198,8 @@ export interface StorageAdapter {
 
   listProjects(filter?: { status?: ProjectStatus[] }): Promise<Project[]>;
   getProject(id: string): Promise<Project | null>;
+  /** The id of the project with this id OR codename; null when there is none. */
+  resolveProjectId(ref: string): Promise<string | null>;
   createProject(input: ProjectCreate): Promise<Project>;
   updateProject(id: string, input: ProjectUpdate): Promise<Project | null>;
   deleteProject(id: string): Promise<boolean>;
@@ -164,6 +209,20 @@ export interface StorageAdapter {
   createTask(input: TaskCreate): Promise<Task>;
   updateTask(id: string, input: TaskUpdate): Promise<Task | null>;
   deleteTask(id: string): Promise<boolean>;
+
+  // Tickets and history belong to one task: a task (or an entry of another task) that doesn't
+  // exist is null / false. Linking, unlinking and tracked task changes record `event` entries.
+  listTickets(taskId: string): Promise<TaskTicket[] | null>;
+  addTicket(taskId: string, input: TicketCreate): Promise<TaskTicket | null>;
+  removeTicket(taskId: string, ticketId: string): Promise<boolean>;
+
+  /** Newest first, without soft-deleted entries unless asked. */
+  listHistory(taskId: string, filter?: HistoryFilter): Promise<TaskHistoryEntry[] | null>;
+  addHistory(taskId: string, input: HistoryCreate): Promise<TaskHistoryEntry | null>;
+  /** Refuses (invalid) `event` entries; a deleted entry is null. */
+  updateHistory(taskId: string, entryId: string, input: HistoryUpdate): Promise<TaskHistoryEntry | null>;
+  /** Soft delete: the entry stays, with `deletedAt` set. Refuses (invalid) `event` entries. */
+  deleteHistory(taskId: string, entryId: string): Promise<boolean>;
 
   listNotes(filter?: { projectId?: string }): Promise<Note[]>;
   getNote(id: string): Promise<Note | null>;

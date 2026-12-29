@@ -1,5 +1,5 @@
 import {
-  assignees, ENUMS, handle, idParam, notFound, nullableDate, ok, oneOf, optionalId, readJson, requiredIfPresent, str,
+  assignees, ENUMS, handle, idParam, notFound, nullableDate, ok, oneOf, optionalProject, readJson, requiredIfPresent, str,
 } from "@/lib/api";
 import { getStorage } from "@/lib/storage";
 
@@ -19,7 +19,7 @@ export const PATCH = handle<P>(async (req, { id }) => {
   idParam(id, "Task", "tsk");
   const b = await readJson(req, { allowed: ["projectId", "title", "body", "status", "priority", "deadline", "assignees"] });
   const t = await getStorage().updateTask(id, {
-    projectId: optionalId(b, "projectId", "prj"),
+    projectId: await optionalProject(b, "projectId"),
     title: requiredIfPresent(b, "title", 300),
     body: str(b, "body"),
     status: oneOf(b, "status", ENUMS.TASK_STATUSES),

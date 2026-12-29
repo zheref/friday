@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/v1/export[?projectIds=a,b][&download][&format=json] — several projects (all when
+ * GET /api/v1/export[?projectIds=a,b (ids or codenames), or ?projectId=a][&download][&format=json] — several projects (all when
  * projectIds is omitted, in sidebar order) as one Markdown bundle. Behind the access gate like
  * every API route; refused with 413 past FRIDAY_MAX_BUNDLE_MB (default 8) so a huge workspace
  * can't be pulled into memory and onto a clipboard at once.
@@ -16,8 +16,14 @@ export const dynamic = "force-dynamic";
 export const GET = handle(async (req) => {
   const url = new URL(req.url);
   const s = getStorage();
-  const requested = parseProjectIds(url.searchParams.get("projectIds"));
-  const ids = requested ?? (await s.listProjects()).map((p) => p.id);
+  const requested = parseProjectIds(url.searchParams.get("projectIds") ?? url.searchParams.get("projectId"));
+  // Ids and codenames can name the same project: resolve first, then include each once.
+  const resolved = requested && (await Promise.all(requested.map(async (ref) => {
+    const id = await s.resolveProjectId(ref);
+    if (!id) throw new HttpError(404, `Project ${ref} not found`);
+    return id;
+  })));
+  const ids = resolved ? [...new Set(resolved)] : (await s.listProjects()).map((p) => p.id);
   const cap = maxBundleBytes();
   const ctxs: ProjectContext[] = [];
   let bytes = 0;

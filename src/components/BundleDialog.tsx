@@ -1,5 +1,6 @@
 "use client";
 
+import { Copy, Download } from "lucide-react";
 // Pick projects and copy (or download) them as ONE Markdown bundle — GET /api/v1/export.
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -10,7 +11,8 @@ import { bundleQuery, toggleAll } from "@/lib/bundle-select";
 import { matchesQuery } from "@/lib/records";
 import type { Project } from "@/lib/storage/types";
 
-import { Dot, useToast } from "./ui";
+import { Glyph, ProjectStatusIcon } from "./icons";
+import { useToast } from "./ui";
 
 export function BundleDialog({ projects, initial, onClose }: { projects: Project[]; initial: string[]; onClose: () => void }) {
   const toast = useToast();
@@ -102,7 +104,7 @@ export function BundleDialog({ projects, initial, onClose }: { projects: Project
             <li key={p.id}>
               <label className="flex cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-sm hover:bg-surface-2">
                 <input type="checkbox" checked={picked.has(p.id)} onChange={() => toggle(p.id)} className="accent-cyan" />
-                <Dot status={p.status} />
+                <ProjectStatusIcon status={p.status} />
                 <span className={`truncate ${p.status === "archived" ? "text-muted" : ""}`}>{p.name}</span>
                 <span className="ml-auto font-mono text-[10px] text-muted">{p.status}</span>
               </label>
@@ -124,15 +126,15 @@ export function BundleDialog({ projects, initial, onClose }: { projects: Project
           </button>
           {ids.length ? (
             <a className="btn" href={`/api/v1/export?${q.search}&download`} download onClick={() => toast("Bundle download started")}>
-              Download .md
+              <Glyph icon={Download} /> Download .md
             </a>
           ) : (
             <button className="btn" disabled>
-              Download .md
+              <Glyph icon={Download} /> Download .md
             </button>
           )}
           <button className="btn-accent" disabled={!ids.length || busy} onClick={copy} title="Copy Markdown (⌘↵)">
-            {busy ? "Copying…" : "Copy Markdown"}
+            <Glyph icon={Copy} /> {busy ? "Copying…" : "Copy Markdown"}
           </button>
         </footer>
       </div>

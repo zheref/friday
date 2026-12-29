@@ -6,7 +6,7 @@ export type Resolved =
   | { help?: undefined; fn: (ctx: { pos: string[]; flags: Flags }) => Promise<void>; pos: string[]; flags: Flags };
 export function parse(argv: string[]): { pos: string[]; flags: Flags };
 export function switchesFor(resource?: string, action?: string): Set<string>;
-export function positionalLimit(resource: string, action?: string): number;
+export function positionalLimit(...words: (string | undefined)[]): number;
 export function resolve(argv: string[]): Resolved;
 export function isEntryPoint(argv1?: string, moduleUrl?: string): boolean;
 export function safeDownloadName(filename: unknown): string;

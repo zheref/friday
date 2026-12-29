@@ -1,5 +1,6 @@
 import { HttpError, handle, ok, readTextLimited } from "@/lib/api";
 import { BackupValidationError, serializeBackup, validateBackup } from "@/lib/backup";
+import { assertAllowedByDenylist } from "@/lib/denylist";
 import { APP_VERSION } from "@/lib/config";
 import { maxBackupBytes } from "@/lib/limits";
 import { getStorage } from "@/lib/storage";
@@ -63,6 +64,7 @@ export const POST = handle(async (req) => {
   }
   const mode = new URL(req.url).searchParams.get("mode");
   if (mode && mode !== "replace") throw new HttpError(400, 'mode must be "replace" when given');
+  assertAllowedByDenylist(json); // a restore writes too: it must not bring protected names back
   const snapshot = validateBackup(json);
   const report = await getStorage().importWorkspace(snapshot, { replace: mode === "replace" });
   return ok(report, 201);

@@ -6,6 +6,8 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { BACKUP_FORMAT, BACKUP_VERSION, type ImportReport, type WorkspaceSnapshot } from "../backup";
+import { CODENAME_RULE, deriveCodename, isCodename } from "../codename";
+import { describeTaskChanges, ticketEvent } from "../history";
 import { isSafeFilename, toSafeFilename } from "../limits";
 import { SYMMETRIC_LINK_KINDS } from "../links";
 import {
@@ -15,6 +17,10 @@ import {
   type Decision,
   type DecisionCreate,
   type DecisionUpdate,
+  type HistoryCreate,
+  type HistoryFilter,
+  type HistoryKind,
+  type HistoryUpdate,
   type LinkCreate,
   type Note,
   type NoteCreate,
@@ -31,12 +37,16 @@ import {
   type Task,
   type TaskCreate,
   type TaskFilter,
+  type TaskHistoryEntry,
+  type TaskTicket,
   type TaskUpdate,
+  type TicketCreate,
 } from "./types";
 
 type Row = Record<string, SQLInputValue>;
 
-const MIGRATIONS: string[] = [
+/** A step is SQL, or code when SQL can't express it. Each runs in its own transaction. */
+const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
   // v1 — Milestone 1 schema
   `
   CREATE TABLE projects (
@@ -142,6 +152,44 @@ const MIGRATIONS: string[] = [
   UPDATE meta SET value = CAST(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) AS TEXT) WHERE key = 'epoch';
   INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', CAST(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) AS TEXT));
   `,
+  // v5 — project codenames, task tickets and task history.
+  (db) => {
+    const columns = db.prepare("PRAGMA table_info(projects)").all() as { name: string }[];
+    if (!columns.some((c) => c.name === "codename")) db.exec("ALTER TABLE projects ADD COLUMN codename TEXT");
+    // Oldest project first, so the same database always gets the same codenames.
+    const taken = new Set((db.prepare("SELECT codename FROM projects WHERE codename IS NOT NULL").all() as { codename: string }[]).map((r) => r.codename));
+    const set = db.prepare("UPDATE projects SET codename = $codename WHERE id = $id");
+    for (const p of db.prepare("SELECT id, name FROM projects WHERE codename IS NULL ORDER BY created_at, id").all() as { id: string; name: string }[]) {
+      const codename = deriveCodename(p.name, (c) => taken.has(c));
+      taken.add(codename);
+      set.run({ id: p.id, codename });
+    }
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_codename ON projects(codename);
+
+      CREATE TABLE IF NOT EXISTS task_tickets (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK (provider IN ('jira','github')),
+        key TEXT NOT NULL,
+        url TEXT,
+        title TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (task_id, provider, key)
+      );
+
+      CREATE TABLE IF NOT EXISTS task_history (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('comment','update','blocker','scope','decision','note','event')),
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_history_task ON task_history(task_id, created_at DESC);
+    `);
+  },
 ];
 
 /** SQLite's bound-parameter ceiling is 32,766 here; stay far below it. */
@@ -195,7 +243,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const { user_version: current } = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
     for (let v = current; v < MIGRATIONS.length; v++) {
       this.tx(() => {
-        this.db.exec(MIGRATIONS[v]);
+        // Another process may have migrated while this one waited for the write lock.
+        const { user_version: at } = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
+        if (at > v) return;
+        const step = MIGRATIONS[v];
+        if (typeof step === "string") this.db.exec(step);
+        else step(this.db);
         this.db.exec(`PRAGMA user_version = ${v + 1}`);
       });
     }
@@ -268,6 +321,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   private toProject(r: Row): Project {
     return {
       id: String(r.id),
+      codename: String(r.codename),
       name: String(r.name),
       description: String(r.description),
       status: r.status as ProjectStatus,
@@ -287,6 +341,20 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return this.readProject(id);
   }
 
+  async resolveProjectId(ref: string): Promise<string | null> {
+    const r = this.get("SELECT id FROM projects WHERE id = $ref OR codename = $ref", { ref });
+    return r ? String(r.id) : null;
+  }
+
+  /** The codename to store: the one asked for, if valid and free, else one derived from the name. */
+  private codenameFor(asked: string | undefined, name: string, ownId = ""): string {
+    const taken = (codename: string) => !!this.get("SELECT 1 AS x FROM projects WHERE codename = $codename AND id <> $ownId", { codename, ownId });
+    if (asked === undefined) return deriveCodename(name, taken);
+    if (!isCodename(asked)) throw new StorageError(`"codename" must be ${CODENAME_RULE}`, "invalid");
+    if (taken(asked)) throw new StorageError(`Another project already uses the codename "${asked}"`, "conflict");
+    return asked;
+  }
+
   private readProject(id: string): Project | null {
     const r = this.get("SELECT * FROM projects WHERE id = $id", { id });
     return r ? this.toProject(r) : null;
@@ -298,10 +366,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
     this.guard(() =>
       this.tx(() =>
         this.run(
-          `INSERT INTO projects (id, name, description, status, metadata, created_at, updated_at)
-           VALUES ($id, $name, $description, $status, $metadata, $ts, $ts)`,
+          `INSERT INTO projects (id, codename, name, description, status, metadata, created_at, updated_at)
+           VALUES ($id, $codename, $name, $description, $status, $metadata, $ts, $ts)`,
           {
             id,
+            codename: this.codenameFor(input.codename, input.name),
             name: input.name,
             description: input.description ?? "",
             status: input.status ?? "active",
@@ -325,8 +394,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
         if (!cur) return null;
         const next = { ...cur, ...stripUndefined(input) };
         this.run(
-          `UPDATE projects SET name=$name, description=$description, status=$status, metadata=$metadata, updated_at=$ts WHERE id=$id`,
-          { id, name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: laterThan(cur.updatedAt) },
+          `UPDATE projects SET codename=$codename, name=$name, description=$description, status=$status, metadata=$metadata, updated_at=$ts WHERE id=$id`,
+          { id, codename: this.codenameFor(next.codename, next.name, id), name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: laterThan(cur.updatedAt) },
         );
         return this.readProject(id);
       }),
@@ -372,8 +441,37 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return map;
   }
 
+  private toTicket(r: Row): TaskTicket {
+    return {
+      id: String(r.id),
+      taskId: String(r.task_id),
+      provider: r.provider as TaskTicket["provider"],
+      key: String(r.key),
+      url: r.url == null ? null : String(r.url),
+      title: r.title == null ? null : String(r.title),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  private ticketsFor(taskIds: string[]): Map<string, TaskTicket[]> {
+    const map = new Map<string, TaskTicket[]>();
+    for (let start = 0; start < taskIds.length; start += PARAM_BATCH) {
+      const params: Row = {};
+      const keys = taskIds.slice(start, start + PARAM_BATCH).map((t, i) => ((params[`t${i}`] = t), `$t${i}`));
+      for (const r of this.all(`SELECT * FROM task_tickets WHERE task_id IN (${keys.join(",")}) ORDER BY task_id, created_at, id`, params)) {
+        const t = this.toTicket(r);
+        const list = map.get(t.taskId);
+        if (list) list.push(t);
+        else map.set(t.taskId, [t]);
+      }
+    }
+    return map;
+  }
+
   private toTasks(rows: Row[]): Task[] {
-    const assignees = this.assigneesFor(rows.map((r) => String(r.id)));
+    const ids = rows.map((r) => String(r.id));
+    const assignees = this.assigneesFor(ids);
+    const tickets = this.ticketsFor(ids);
     return rows.map((r) => ({
       id: String(r.id),
       projectId: String(r.project_id),
@@ -383,6 +481,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       priority: r.priority as Task["priority"],
       deadline: r.deadline == null ? null : String(r.deadline),
       assignees: assignees.get(String(r.id)) ?? [],
+      tickets: tickets.get(String(r.id)) ?? [],
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     }));
@@ -505,13 +604,153 @@ export class SqliteStorageAdapter implements StorageAdapter {
           this.touchProject(cur.projectId);
         }
         this.touchProject(next.projectId);
-        return this.readTask(id);
+        const after = this.readTask(id)!;
+        const moved = after.projectId !== cur.projectId ? { from: this.codenameOf(cur.projectId), to: this.codenameOf(after.projectId) } : undefined;
+        for (const line of describeTaskChanges(cur, after, moved)) this.writeHistory(id, "event", line);
+        return after;
       }),
     );
   }
 
+  private codenameOf(projectId: string): string {
+    return this.readProject(projectId)?.codename ?? projectId;
+  }
+
   async deleteTask(id: string): Promise<boolean> {
     return this.tx(() => this.run("DELETE FROM tasks WHERE id = $id", { id }).changes > 0);
+  }
+
+  // ---- tickets --------------------------------------------------------------
+
+  private taskExists(id: string): boolean {
+    return !!this.get("SELECT 1 AS x FROM tasks WHERE id = $id", { id });
+  }
+
+  /** A task's tickets are part of the task, so changing them is a new version of it. */
+  private touchTask(id: string) {
+    const r = this.get("SELECT project_id, updated_at FROM tasks WHERE id = $id", { id })!;
+    this.run("UPDATE tasks SET updated_at = $ts WHERE id = $id", { id, ts: laterThan(String(r.updated_at)) });
+    this.touchProject(String(r.project_id));
+  }
+
+  async listTickets(taskId: string): Promise<TaskTicket[] | null> {
+    return this.taskExists(taskId) ? (this.ticketsFor([taskId]).get(taskId) ?? []) : null;
+  }
+
+  async addTicket(taskId: string, input: TicketCreate): Promise<TaskTicket | null> {
+    const id = newId("tkt");
+    return this.guard(() =>
+      this.tx(() => {
+        if (!this.taskExists(taskId)) return null;
+        const { provider, key } = input;
+        if (this.get("SELECT 1 AS x FROM task_tickets WHERE task_id = $taskId AND provider = $provider AND key = $key", { taskId, provider, key })) {
+          throw new StorageError(`${key} is already linked to this task`, "conflict");
+        }
+        // Later than the task's other tickets, so "oldest link first" never ties.
+        const last = this.get("SELECT MAX(created_at) AS at FROM task_tickets WHERE task_id = $taskId", { taskId })?.at;
+        this.run(
+          "INSERT INTO task_tickets (id, task_id, provider, key, url, title, created_at) VALUES ($id, $taskId, $provider, $key, $url, $title, $ts)",
+          { id, taskId, provider, key, url: input.url ?? null, title: input.title || null, ts: laterThan(typeof last === "string" ? last : null) },
+        );
+        this.writeHistory(taskId, "event", ticketEvent("linked", input));
+        this.touchTask(taskId);
+        return this.toTicket(this.get("SELECT * FROM task_tickets WHERE id = $id", { id })!);
+      }),
+    );
+  }
+
+  async removeTicket(taskId: string, ticketId: string): Promise<boolean> {
+    return this.tx(() => {
+      const r = this.get("SELECT * FROM task_tickets WHERE id = $ticketId AND task_id = $taskId", { ticketId, taskId });
+      if (!r) return false;
+      this.run("DELETE FROM task_tickets WHERE id = $ticketId", { ticketId });
+      this.writeHistory(taskId, "event", ticketEvent("unlinked", this.toTicket(r)));
+      this.touchTask(taskId);
+      return true;
+    });
+  }
+
+  // ---- history --------------------------------------------------------------
+
+  private toHistory(r: Row): TaskHistoryEntry {
+    return {
+      id: String(r.id),
+      taskId: String(r.task_id),
+      kind: r.kind as HistoryKind,
+      body: String(r.body),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+      deletedAt: r.deleted_at == null ? null : String(r.deleted_at),
+    };
+  }
+
+  /** Append an entry (inside the caller's transaction), stamped later than the task's last one. */
+  private writeHistory(taskId: string, kind: HistoryKind, body: string): string {
+    const id = newId("hst");
+    const last = this.get("SELECT MAX(created_at) AS at FROM task_history WHERE task_id = $taskId", { taskId })?.at;
+    this.run("INSERT INTO task_history (id, task_id, kind, body, created_at, updated_at) VALUES ($id, $taskId, $kind, $body, $ts, $ts)", {
+      id,
+      taskId,
+      kind,
+      body,
+      ts: laterThan(typeof last === "string" ? last : null),
+    });
+    return id;
+  }
+
+  private readHistory(taskId: string, id: string): TaskHistoryEntry | null {
+    const r = this.get("SELECT * FROM task_history WHERE id = $id AND task_id = $taskId", { id, taskId });
+    return r ? this.toHistory(r) : null;
+  }
+
+  async listHistory(taskId: string, filter: HistoryFilter = {}): Promise<TaskHistoryEntry[] | null> {
+    if (!this.taskExists(taskId)) return null;
+    const where = ["task_id = $taskId"];
+    const params: Row = { taskId };
+    if (!filter.includeDeleted) where.push("deleted_at IS NULL");
+    if (filter.kind?.length) where.push(`kind IN (${filter.kind.map((k, i) => ((params[`k${i}`] = k), `$k${i}`)).join(",")})`);
+    params.limit = filter.limit ?? -1; // SQLite: a negative LIMIT is no limit
+    return this.all(`SELECT * FROM task_history WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id LIMIT $limit`, params).map((r) => this.toHistory(r));
+  }
+
+  async addHistory(taskId: string, input: HistoryCreate): Promise<TaskHistoryEntry | null> {
+    return this.guard(() =>
+      this.tx(() => (this.taskExists(taskId) ? this.readHistory(taskId, this.writeHistory(taskId, input.kind ?? "comment", input.body)) : null)),
+    );
+  }
+
+  /** The live entry to change, or null; refuses the entries Friday recorded itself. */
+  private editableHistory(taskId: string, entryId: string): TaskHistoryEntry | null {
+    const cur = this.readHistory(taskId, entryId);
+    if (!cur || cur.deletedAt) return null;
+    if (cur.kind === "event") throw new StorageError("Event entries are recorded by Friday and can't be changed", "invalid");
+    return cur;
+  }
+
+  async updateHistory(taskId: string, entryId: string, input: HistoryUpdate): Promise<TaskHistoryEntry | null> {
+    return this.guard(() =>
+      this.tx(() => {
+        const cur = this.editableHistory(taskId, entryId);
+        if (!cur) return null;
+        this.run("UPDATE task_history SET kind = $kind, body = $body, updated_at = $ts WHERE id = $id", {
+          id: entryId,
+          kind: input.kind ?? cur.kind,
+          body: input.body ?? cur.body,
+          ts: laterThan(cur.updatedAt),
+        });
+        return this.readHistory(taskId, entryId);
+      }),
+    );
+  }
+
+  async deleteHistory(taskId: string, entryId: string): Promise<boolean> {
+    return this.tx(() => {
+      const cur = this.editableHistory(taskId, entryId);
+      if (!cur) return false;
+      const ts = laterThan(cur.updatedAt);
+      this.run("UPDATE task_history SET deleted_at = $ts, updated_at = $ts WHERE id = $id", { id: entryId, ts });
+      return true;
+    });
   }
 
   // ---- notes ----------------------------------------------------------------
@@ -865,11 +1104,14 @@ export class SqliteStorageAdapter implements StorageAdapter {
         exportedAt: now(),
         app: { name: "friday", version: appVersion, schemaVersion: Number(user_version) },
         projects: this.all("SELECT * FROM projects ORDER BY created_at, id").map((r) => this.toProject(r)),
-        tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")),
+        // Tickets have their own collection: a task row stays the shape older backups have.
+        tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")).map(({ tickets: _, ...t }) => t),
         notes: this.all("SELECT * FROM notes ORDER BY created_at, id").map((r) => this.toNote(r)),
         decisions: this.all("SELECT * FROM decisions ORDER BY created_at, id").map((r) => this.toDecision(r)),
         links: this.all("SELECT * FROM project_links ORDER BY created_at, id").map((r) => this.toLink(r)),
         attachments: this.all("SELECT * FROM attachments ORDER BY created_at, id").map((r) => this.toAttachment(r)),
+        tickets: this.all("SELECT * FROM task_tickets ORDER BY created_at, id").map((r) => this.toTicket(r)),
+        history: this.all("SELECT * FROM task_history ORDER BY created_at, id").map((r) => this.toHistory(r)),
       };
       return snap;
     } finally {
@@ -923,15 +1165,19 @@ export class SqliteStorageAdapter implements StorageAdapter {
         this.run("UPDATE meta SET value = $e WHERE key = 'epoch'", { e: String(Math.max(Date.now(), prevEpoch + 1)) });
         if (!empty) {
           // Children first is unnecessary with cascades, but explicit is clearer.
-          for (const t of ["task_assignees", "attachments", "project_links", "decisions", "notes", "tasks", "projects"]) {
+          for (const t of ["task_history", "task_tickets", "task_assignees", "attachments", "project_links", "decisions", "notes", "tasks", "projects"]) {
             this.db.exec(`DELETE FROM ${t}`);
           }
         }
+        // Backups from before codenames: derive one, never one that the backup itself assigns.
+        const codenames = new Set(snap.projects.map((p) => p.codename).filter((c) => c !== undefined));
         for (const p of snap.projects) {
+          const codename = p.codename ?? deriveCodename(p.name, (c) => codenames.has(c));
+          codenames.add(codename);
           this.run(
-            `INSERT INTO projects (id, name, description, status, metadata, created_at, updated_at)
-             VALUES ($id, $name, $description, $status, $metadata, $c, $u)`,
-            { id: p.id, name: p.name, description: p.description, status: p.status, metadata: JSON.stringify(p.metadata), c: p.createdAt, u: p.updatedAt },
+            `INSERT INTO projects (id, codename, name, description, status, metadata, created_at, updated_at)
+             VALUES ($id, $codename, $name, $description, $status, $metadata, $c, $u)`,
+            { id: p.id, codename, name: p.name, description: p.description, status: p.status, metadata: JSON.stringify(p.metadata), c: p.createdAt, u: p.updatedAt },
           );
         }
         for (const t of snap.tasks) {
@@ -941,6 +1187,18 @@ export class SqliteStorageAdapter implements StorageAdapter {
             { id: t.id, p: t.projectId, title: t.title, body: t.body, status: t.status, priority: t.priority, deadline: t.deadline, c: t.createdAt, u: t.updatedAt },
           );
           this.writeAssignees(t.id, t.assignees);
+        }
+        for (const t of snap.tickets ?? []) {
+          this.run(
+            "INSERT INTO task_tickets (id, task_id, provider, key, url, title, created_at) VALUES ($id, $t, $provider, $key, $url, $title, $c)",
+            { id: t.id, t: t.taskId, provider: t.provider, key: t.key, url: t.url, title: t.title, c: t.createdAt },
+          );
+        }
+        for (const h of snap.history ?? []) {
+          this.run(
+            "INSERT INTO task_history (id, task_id, kind, body, created_at, updated_at, deleted_at) VALUES ($id, $t, $kind, $body, $c, $u, $d)",
+            { id: h.id, t: h.taskId, kind: h.kind, body: h.body, c: h.createdAt, u: h.updatedAt, d: h.deletedAt },
+          );
         }
         for (const n of snap.notes) {
           this.run(
@@ -992,6 +1250,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
         decisions: snap.decisions.length,
         links: snap.links.length,
         attachments: keepAttachments.length,
+        ...(snap.tickets?.length ? { tickets: snap.tickets.length } : {}),
+        ...(snap.history?.length ? { history: snap.history.length } : {}),
       },
       skippedAttachments,
     };

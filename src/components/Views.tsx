@@ -1,5 +1,6 @@
 "use client";
 
+import { CalendarClock } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
 import {
@@ -21,7 +22,8 @@ import type { TaskPatch } from "@/lib/board";
 import { isFinished } from "@/lib/filters";
 import type { Project, Task } from "@/lib/storage/types";
 
-import { Assignees, Empty, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
+import { TicketChips } from "./Tickets";
+import { Assignees, Empty, isShortLabel, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
 
 interface ViewProps {
   tasks: Task[];
@@ -43,7 +45,7 @@ const BUCKET_TONE: Record<DeadlineBucket, string> = {
 function TaskLine({ task, projectName, onPatch, onOpen, children }: { task: Task; projectName?: string; onPatch: ViewProps["onPatch"]; onOpen: ViewProps["onOpen"]; children?: React.ReactNode }) {
   const finished = isFinished(task.status);
   return (
-    <li className="group flex items-center gap-3 rounded-lg border border-line bg-surface/60 px-3 py-2 transition-colors hover:border-line-strong">
+    <li className="group flex min-w-0 items-center gap-3 overflow-hidden rounded-lg border border-line bg-surface/60 px-3 py-2 transition-colors hover:border-line-strong">
       <input
         type="checkbox"
         className="size-3.5 shrink-0 cursor-pointer accent-cyan-400"
@@ -53,15 +55,18 @@ function TaskLine({ task, projectName, onPatch, onOpen, children }: { task: Task
         title={TASK_STATUS_LABEL[task.status]}
       />
       <button className="min-w-0 flex-1 text-left" onClick={() => onOpen(task)}>
-        <span className={`block truncate text-sm ${finished ? "text-muted line-through" : "text-ink"}`}>{task.title}</span>
-        <span className="flex items-center gap-2 text-[11px] text-muted">
-          {projectName && <span className="truncate">{projectName}</span>}
-          {task.status === "in_progress" && <span className="text-cyan/80">in progress</span>}
-          {task.status === "blocked" && <span className="text-danger">blocked</span>}
+        <span title={task.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] text-sm ${finished ? "text-muted line-through" : "text-ink"}`}>{task.title}</span>
+        <span className="flex min-w-0 items-center gap-2 overflow-hidden text-[11px] text-muted">
+          {projectName && <span className={`min-w-0 truncate ${isShortLabel(projectName) ? "shrink-0" : ""}`}>{projectName}</span>}
+          {task.status === "in_progress" && <span className="shrink-0 text-cyan/80">in progress</span>}
+          {task.status === "blocked" && <span className="shrink-0 text-danger">blocked</span>}
+          <TicketChips tickets={task.tickets} max={1} />
         </span>
       </button>
       {children}
-      <PriorityBadge priority={task.priority} />
+      <span className="shrink-0">
+        <PriorityBadge priority={task.priority} />
+      </span>
     </li>
   );
 }
@@ -126,7 +131,7 @@ export function DeadlinesView({ tasks, projects, onPatch, onOpen }: ViewProps) {
   const groups = useMemo(() => groupByDeadline(tasks, today), [tasks, today]);
   const name = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const [showNone, setShowNone] = useState(true);
-  if (!tasks.length) return <Empty>Nothing matches. Deadlines across every project show up here.</Empty>;
+  if (!tasks.length) return <Empty icon={CalendarClock}>Nothing matches. Deadlines across every project show up here.</Empty>;
   return (
     <div className="space-y-6">
       {DEADLINE_BUCKETS.map((b) => {
@@ -151,7 +156,9 @@ export function DeadlinesView({ tasks, projects, onPatch, onOpen }: ViewProps) {
               <ul className="space-y-1.5">
                 {list.map((t) => (
                   <TaskLine key={t.id} task={t} projectName={name.get(t.projectId)} onPatch={onPatch} onOpen={onOpen}>
-                    <Assignees assignees={t.assignees} max={2} />
+                    <span className="flex min-w-0 max-w-[30%] shrink-0">
+                      <Assignees assignees={t.assignees} max={2} />
+                    </span>
                     <DeadlineInput task={t} onPatch={onPatch} />
                   </TaskLine>
                 ))}
@@ -273,9 +280,9 @@ export function AssignmentsView({
                 return (
                   <div key={k}>
                     {(key === "agent" || key === "person") && (
-                      <div className="mb-1 flex items-baseline gap-2 px-1 text-[12px]">
-                        <span className={key === "agent" ? "text-cyan/90" : "text-ink"}>@{b.name}</span>
-                        <span className="font-mono text-[10px] text-muted">
+                      <div className="mb-1 flex min-w-0 items-baseline gap-2 overflow-hidden px-1 text-[12px]">
+                        <span className={`min-w-0 truncate ${key === "agent" ? "text-cyan/90" : "text-ink"}`}>@{b.name}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted">
                           {b.open.length} open · {b.done.length} {doneWord}
                         </span>
                       </div>

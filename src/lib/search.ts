@@ -232,14 +232,14 @@ const LINK_KIND_LABEL = (k: string) => k.replace(/_/g, " ");
 export function buildSearchDocs(data: SearchData): SearchDoc[] {
   const name = new Map(data.projects.map((p) => [p.id, p.name]));
   const docs: SearchDoc[] = [];
-  for (const p of data.projects) docs.push({ type: "project", id: p.id, projectId: p.id, title: p.name, body: p.description, meta: p.status });
+  for (const p of data.projects) docs.push({ type: "project", id: p.id, projectId: p.id, title: p.name, body: [p.description, p.codename].filter(Boolean).join("\n"), meta: p.status });
   for (const t of data.tasks ?? []) {
     docs.push({
       type: "task",
       id: t.id,
       projectId: t.projectId,
       title: t.title,
-      body: [t.body, ...t.assignees.map((a) => `@${a.name}`)].join("\n"),
+      body: [t.body, ...t.assignees.map((a) => `@${a.name}`), ...t.tickets.map((k) => k.key)].join("\n"),
       meta: name.get(t.projectId) ?? "",
     });
   }

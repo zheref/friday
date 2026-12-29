@@ -29,10 +29,10 @@ friday health                 # or: node <repo>/bin/friday.mjs health  /  npm ru
 ## Start of work: load context
 
 ```bash
-friday projects list                         # find the project id (prj_…)
+friday projects list                         # find the project: its id (prj_…) or codename; either works everywhere
 friday projects export <projectId>           # FULL context as Markdown: overview, metadata, tasks by status, decisions, notes, links
 friday tasks list --assignee agent:<you>     # what's assigned to you, across projects
-friday tasks export <taskId>                 # one task as Markdown (body + attachments)
+friday tasks export <taskId>                 # one task as Markdown (tickets, a "Catch up" of recent history, body, attachments)
 friday search "flaky deploy" --types task,note   # one ranked list across the workspace
 friday bundle --projects prj_a,prj_b         # several projects as ONE Markdown doc (all when omitted)
 ```
@@ -46,7 +46,7 @@ pasted into a model context.
 friday tasks create --project <id> --title "…" --body-file plan.md \
   --priority high --deadline 2027-01-15 --assignee agent:claude --assignee self
 friday tasks start <taskId>        # status → in_progress
-friday tasks block <taskId>        # status → blocked (then add a note explaining why)
+friday tasks block <taskId>        # status → blocked (then say why: tasks comment --kind blocker)
 friday tasks done  <taskId>        # status → done
 friday tasks update <taskId> --body-file updated.md   # --body - reads stdin
 friday tasks update <taskId> --assignee agent:claude  # replaces the assignee list
@@ -59,6 +59,16 @@ friday tasks list --unassigned --status todo          # up for grabs
 - Priority: `low | medium | high | urgent`
 - Filters: `--project`, `--status`, `--priority`, `--assignee kind[:name]` or `--unassigned`, `--due overdue|today|week|none` (with `--today YYYY-MM-DD` / `--tz Area/City`), `--q`.
 - Assignee: `kind:name`, kind ∈ `self` (the user) | `agent` (an AI agent) | `person` (another human). `self` alone means the user.
+
+```bash
+friday tasks comment <taskId> "Retries work; tests next"               # --kind comment|update|blocker|scope|decision|note
+friday tasks comment <taskId> "Waiting for staging access" --kind blocker
+friday tasks history list <taskId> --limit 20       # newest first; changes and ticket links are recorded as `event`
+friday tasks history edit <taskId> <entryId> "…"    # or: history delete (soft)
+friday tickets add <taskId> ABC-123                 # or owner/repo#45, or a Jira / GitHub URL
+friday tickets list <taskId>                        # friday tickets remove <taskId> <ticketId>
+```
+
 - Bodies are Markdown. Keep acceptance criteria as `- [ ]` checklists and tick them as you go.
 
 ## Notes, decisions, links, attachments
@@ -102,7 +112,8 @@ browser tabs reload instead of writing into the restored data.
 2. **Claim work explicitly.** Add yourself (`agent:<name>`) and set `in_progress` when you start; `done` only when acceptance criteria are met.
 3. **Log the why.** Non-obvious choices go in `decisions`; findings and scratch go in `notes`.
 4. **Don't delete** projects, tasks, notes or files unless the user asked. Prefer `cancelled` for tasks.
-5. **Never put secrets** (tokens, passwords) in task bodies, notes or attachments.
+5. **Use codenames.** Never write employer, client or customer names. A 422 "privacy denylist" answer means a protected name was in the text: rewrite it with the codename.
+6. **Never put secrets** (tokens, passwords) in task bodies, notes or attachments.
 
 ## REST API (if the CLI isn't available)
 
@@ -120,6 +131,8 @@ On a gated server send `Authorization: Bearer $FRIDAY_ACCESS_TOKEN`.
 | backup | `GET /backup` · `POST /backup` (`?mode=replace`) · `GET /backup/limits` |
 | projects | `GET/POST /projects` · `GET/PATCH/DELETE /projects/:id` (`?include=context`) · `GET /projects/:id/export` (Markdown; `?format=json`) |
 | tasks | `GET /tasks?projectId=&status=a,b&priority=&assignee=agent:claude|none&due=&today=&tz=&q=` · `POST /tasks` · `GET/PATCH/DELETE /tasks/:id` · `GET /tasks/:id/export` |
+| task tickets | `GET/POST /tasks/:id/tickets` (`{input}` or `{provider,key,url?}`) · `DELETE /tasks/:id/tickets/:ticketId` |
+| task history | `GET/POST /tasks/:id/history` (`?kind=&limit=&includeDeleted=1`; `{kind?,body}`) · `PATCH/DELETE /tasks/:id/history/:entryId` |
 | notes | `GET /notes?projectId=` · `POST /notes` · `GET/PATCH/DELETE /notes/:id` |
 | decisions | `GET /decisions?projectId=` · `POST /decisions` · `GET/PATCH/DELETE /decisions/:id` |
 | links | `GET /links?projectId=` · `POST /links` · `GET/DELETE /links/:id` |

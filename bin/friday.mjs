@@ -24,10 +24,12 @@ export const HELP_SECTIONS = {
   backup limits                                the largest backup this server restores, and its format`,
   projects: `  projects list [--status active,paused]
   projects get <id> [--context]                 --context: tasks, notes, decisions, links, attachments too
-  projects create --name <s> [--description <md>] [--status <s>] [--meta key=value ...]
-  projects update <id> [--name] [--description] [--status] [--meta key=value ...]
+  projects create --name <s> [--codename <slug>] [--description <md>] [--status <s>] [--meta key=value ...]
+                                               without --codename, a unique one is derived from the name
+  projects update <id> [--name] [--codename <slug>] [--description] [--status] [--meta key=value ...]
   projects delete <id>
-  projects export <id> [--out file] [--json]   full project context as Markdown (--json: {markdown, context}; --out writes either)`,
+  projects export <id> [--out file] [--json]   full project context as Markdown (--json: {markdown, context}; --out writes either)
+  Everywhere a project <id> is accepted (--project, --projects, --from, --to too), its codename works as well.`,
   tasks: `  tasks list [--project <id>] [--status todo,in_progress] [--priority high,urgent]
              [--assignee agent | agent:claude | none] [--unassigned] [--due overdue|today|week|none]
              [--today YYYY-MM-DD] [--tz Area/City] [--q text]
@@ -37,7 +39,20 @@ export const HELP_SECTIONS = {
   tasks update <id> [same flags as create; --assignee replaces the list; --deadline none clears]
   tasks done <id>  |  tasks start <id>  |  tasks block <id>
   tasks delete <id>
-  tasks export <id> [--out file] [--json]      one task as Markdown (--json: {markdown, …}; --out writes either)`,
+  tasks export <id> [--out file] [--json]      one task as Markdown (--json: {markdown, …}; --out writes either)
+  tasks ticket list|add|remove …               Jira / GitHub ticket links (same as \`friday tickets …\`, below)
+  tasks comment <taskId> "text" [--kind comment|update|blocker|scope|decision|note]
+                                               shorthand for \`tasks history add\`
+  tasks history list <taskId> [--kind blocker,update,event] [--limit 20] [--include-deleted]
+  tasks history add <taskId> "text" [--kind <kind>]        text also from --body, --body - (stdin) or --body-file
+  tasks history edit <taskId> <entryId> ["text"] [--kind <kind>]
+  tasks history delete <taskId> <entryId>      soft delete (events recorded by Friday can't be changed)`,
+  tickets: `  tickets list <taskId>
+  tickets add <taskId> <reference> [--title <s>]
+                                               reference: ABC-123, a Jira /browse/ URL, owner/repo#45, or a GitHub
+                                               issue / pull request URL
+  tickets add <taskId> --provider jira|github --key <key> [--ticket-url <url>] [--title <s>]
+  tickets remove <taskId> <ticketId>`,
   notes: `  notes list [--project <id>]
   notes get <id>
   notes create --project <id> --title <s> [--body <md> | --body-file f.md]
@@ -83,7 +98,7 @@ Global: --url <url>      Friday server (default FRIDAY_URL, else http://127.0.0.
         --json-body '<json>'   send a raw JSON body for create/update
 Exit:   0 ok · 1 API error (message on stderr) · 2 usage · 3 unreachable · 4 authentication required/failed
 Statuses — project: active|paused|completed|archived · task: todo|in_progress|blocked|done|cancelled
-Priority: low|medium|high|urgent · Assignee kinds: self|agent|person · Docs: docs/API.md, skills/friday/SKILL.md`;
+Priority: low|medium|high|urgent · Assignee kinds: self|agent|person · Docs: docs/API.md, skills/friday/SKILL.md, skills/friday-corporate/SKILL.md`;
 }
 
 // ---- arg parsing ------------------------------------------------------------
@@ -98,6 +113,7 @@ const COMMAND_SWITCHES = {
   "backup import": ["replace"],
   "projects get": ["context"],
   "tasks list": ["unassigned"],
+  "tasks history": ["include-deleted"],
 };
 
 /** Positional arguments each command accepts after `<resource> <action>`; anything extra is an error. */
@@ -111,11 +127,17 @@ const ONE_ARG = new Set([
   "attachments get", "attachments upload", "attachments download", "attachments preview", "attachments delete",
   "help",
 ]);
+const MORE_ARGS = {
+  "tasks comment": 2,
+  "tasks history list": 1, "tasks history add": 2, "tasks history edit": 3, "tasks history delete": 2,
+  "tasks ticket list": 1, "tasks ticket add": 2, "tasks ticket remove": 2,
+  "tickets list": 1, "tickets add": 2, "tickets remove": 2,
+};
 /** Commands whose positionals are free text (the search words). */
 const ANY_ARGS = new Set(["search"]);
-export const positionalLimit = (resource, action) => {
-  const key = action ? `${resource} ${action}` : resource;
-  return ANY_ARGS.has(key) ? Infinity : ONE_ARG.has(key) ? 1 : 0;
+export const positionalLimit = (...words) => {
+  const key = words.filter(Boolean).join(" ");
+  return MORE_ARGS[key] ?? (ANY_ARGS.has(key) ? Infinity : ONE_ARG.has(key) ? 1 : 0);
 };
 
 export class UsageError extends Error {}
@@ -330,6 +352,13 @@ export const ROUTE_COVERAGE = {
   "PATCH /tasks/:id": "tasks update",
   "DELETE /tasks/:id": "tasks delete",
   "GET /tasks/:id/export": "tasks export",
+  "GET /tasks/:id/tickets": "tickets list",
+  "POST /tasks/:id/tickets": "tickets add",
+  "DELETE /tasks/:id/tickets/:id": "tickets remove",
+  "GET /tasks/:id/history": "tasks history list",
+  "POST /tasks/:id/history": "tasks history add",
+  "PATCH /tasks/:id/history/:id": "tasks history edit",
+  "DELETE /tasks/:id/history/:id": "tasks history delete",
   "GET /notes": "notes list",
   "POST /notes": "notes create",
   "GET /notes/:id": "notes get",
@@ -352,6 +381,47 @@ export const ROUTE_COVERAGE = {
   "GET /attachments/:id/content": "attachments download",
   "GET /export": "bundle",
   "GET /search": "search",
+};
+
+const enc = encodeURIComponent;
+
+const tickets = {
+  list: async ({ pos }) => print(await request("GET", `/tasks/${enc(need(pos[0], "<taskId>"))}/tickets`)),
+  add: async ({ pos, flags }) => {
+    const task = need(pos[0], "<taskId>");
+    const explicit = flags.provider !== undefined || flags.key !== undefined;
+    if (!explicit && !flags["json-body"]) need(pos[1], "<reference> (ABC-123, owner/repo#45 or a ticket URL)");
+    print(await request("POST", `/tasks/${enc(task)}/tickets`, {
+      json: jsonBody(flags, { input: pos[1], provider: flags.provider, key: flags.key, url: flags["ticket-url"], title: flags.title }),
+    }));
+  },
+  remove: async ({ pos }) =>
+    print(await request("DELETE", `/tasks/${enc(need(pos[0], "<taskId>"))}/tickets/${enc(need(pos[1], "<ticketId>"))}`)),
+};
+
+async function addHistory({ pos, flags }) {
+  const task = need(pos[0], "<taskId>");
+  const body = pos[1] ?? readBody(flags);
+  if (!flags["json-body"]) need(body, `the text: "…", --body or --body-file`);
+  print(await request("POST", `/tasks/${enc(task)}/history`, { json: jsonBody(flags, { kind: flags.kind, body }) }));
+}
+
+const history = {
+  list: async ({ pos, flags }) =>
+    print(await request("GET", `/tasks/${enc(need(pos[0], "<taskId>"))}/history${qs({
+      kind: flags.kind,
+      limit: flags.limit,
+      includeDeleted: flags["include-deleted"] === true ? 1 : undefined,
+    })}`)),
+  add: addHistory,
+  edit: async ({ pos, flags }) => {
+    const p = `/tasks/${enc(need(pos[0], "<taskId>"))}/history/${enc(need(pos[1], "<entryId>"))}`;
+    const change = jsonBody(flags, { kind: flags.kind, body: pos[2] ?? readBody(flags) });
+    if (!Object.keys(change).length) die(`nothing to change: pass the new "text" and/or --kind`);
+    print(await request("PATCH", p, { json: change }));
+  },
+  delete: async ({ pos }) =>
+    print(await request("DELETE", `/tasks/${enc(need(pos[0], "<taskId>"))}/history/${enc(need(pos[1], "<entryId>"))}`)),
 };
 
 const commands = {
@@ -420,11 +490,11 @@ const commands = {
     get: async ({ pos, flags }) => print(await request("GET", `/projects/${need(pos[0], "<id>")}${flags.context ? "?include=context" : ""}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/projects", {
-        json: jsonBody(flags, { name: need(flags.name, "--name"), description: flags.description, status: flags.status, metadata: meta(flags) }),
+        json: jsonBody(flags, { name: need(flags.name, "--name"), codename: flags.codename, description: flags.description, status: flags.status, metadata: meta(flags) }),
       })),
     update: async ({ pos, flags }) =>
       print(await request("PATCH", `/projects/${need(pos[0], "<id>")}`, {
-        json: jsonBody(flags, { name: flags.name, description: flags.description, status: flags.status, metadata: meta(flags) }),
+        json: jsonBody(flags, { name: flags.name, codename: flags.codename, description: flags.description, status: flags.status, metadata: meta(flags) }),
       })),
     delete: async ({ pos }) => print(await request("DELETE", `/projects/${need(pos[0], "<id>")}`)),
     export: async ({ pos, flags }) => exportMarkdown(`/projects/${need(pos[0], "<id>")}/export`, flags),
@@ -477,7 +547,12 @@ const commands = {
     block: async ({ pos }) => print(await request("PATCH", `/tasks/${need(pos[0], "<id>")}`, { json: { status: "blocked" } })),
     delete: async ({ pos }) => print(await request("DELETE", `/tasks/${need(pos[0], "<id>")}`)),
     export: async ({ pos, flags }) => exportMarkdown(`/tasks/${need(pos[0], "<id>")}/export`, flags),
+    ticket: tickets,
+    history,
+    comment: addHistory,
   },
+
+  tickets,
 
   notes: {
     list: async ({ flags }) => print(await request("GET", `/notes${qs({ projectId: flags.project })}`)),
@@ -586,6 +661,19 @@ export function resolve(argv) {
     fn = entry[action];
     args = rest;
     key = [resource, action];
+    if (typeof fn !== "function") {
+      // A group (`tasks history`, `tasks ticket`): the next word picks the command.
+      const group = fn;
+      const [sub, ...more] = rest;
+      const actions = `Actions: ${Object.keys(group).join(", ")}`;
+      if (sub === undefined) fn = async () => die(`\`friday ${key.join(" ")}\` needs an action. ${actions}`);
+      else if (!Object.hasOwn(group, sub)) throw new UsageError(`unknown action "${sub}" for ${key.join(" ")}. ${actions}`);
+      else {
+        fn = group[sub];
+        args = more;
+        key = [resource, action, sub];
+      }
+    }
   }
   const limit = positionalLimit(...key);
   if (args.length > limit) {

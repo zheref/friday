@@ -16,6 +16,18 @@ function tryFile(base) {
   return null;
 }
 
+/** Components: Node strips types but not JSX, so .tsx goes through the TypeScript compiler. */
+export async function load(url, context, next) {
+  if (!url.startsWith("file:") || !url.endsWith(".tsx")) return next(url, context);
+  const { default: ts } = await import("typescript");
+  const file = fileURLToPath(url);
+  const { outputText } = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+    fileName: file,
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  return { format: "module", source: outputText, shortCircuit: true };
+}
+
 export async function resolve(specifier, context, next) {
   if (specifier === "server-only") return { url: STUB, shortCircuit: true };
   // Next's entry points are CommonJS files without an "exports" map: ESM needs the extension.

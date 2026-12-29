@@ -1,5 +1,26 @@
 "use client";
 
+import {
+  CalendarClock,
+  Copy,
+  DatabaseBackup,
+  Download,
+  FolderKanban,
+  FolderPlus,
+  Layers,
+  Link2,
+  ListChecks,
+  Lock,
+  type LucideIcon,
+  Paperclip,
+  Plus,
+  Scale,
+  Search,
+  Sparkles,
+  SquareKanban,
+  StickyNote,
+  Users,
+} from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
@@ -32,6 +53,7 @@ import {
   TaskStore,
   OFFLINE_WRITE_MESSAGE,
 } from "@/lib/client-store";
+import { CODENAME_RULE, isCodename, MAX_CODENAME } from "@/lib/codename";
 import { deadlineBucket } from "@/lib/dates";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, filtersToParams, isFinished, type TaskFilters } from "@/lib/filters";
@@ -48,15 +70,18 @@ import { BrandMark } from "./BrandMark";
 import { BundleDialog } from "./BundleDialog";
 import { CommandPalette, type PaletteAction } from "./CommandPalette";
 import { FilterBar } from "./FilterBar";
+import { Glyph, ProjectStatusIcon, TaskStatusIcon } from "./icons";
 import { MarkdownEditor, MarkdownView } from "./Markdown";
 import { SearchView } from "./SearchView";
 import { DecisionsSection, FilesSection, LinksSection, NotesSection } from "./Sections";
 import { TaskPanel } from "./TaskPanel";
-import { Assignees, deadlineInfo, Dot, Empty, PriorityBadge, TASK_STATUS_LABEL, ToastProvider, useToast, useToday } from "./ui";
+import { TicketChips } from "./Tickets";
+import { Assignees, deadlineInfo, Empty, PriorityBadge, TASK_STATUS_LABEL, ToastProvider, useToast, useToday } from "./ui";
 import { AssignmentsView, DeadlinesView } from "./Views";
 
 const TABS = ["tasks", "notes", "decisions", "links", "files"] as const;
 type Tab = (typeof TABS)[number];
+const TAB_ICON: Record<Tab, LucideIcon> = { tasks: ListChecks, notes: StickyNote, decisions: Scale, links: Link2, files: Paperclip };
 
 /** Top-level views. "project" is the default (no ?view=). */
 const VIEWS = ["project", "deadlines", "assignments", "search"] as const;
@@ -166,6 +191,7 @@ function WorkspaceInner() {
   const [filtersOpen, setFiltersOpen] = useState(() => activeFilterCount({ ...filters, q: "" }) > 0);
   const [session, setSession] = useState<{ authRequired: boolean; via: string | null } | null>(null);
 
+  const newCodenameRef = useRef<HTMLInputElement>(null);
   const newProjectRef = useRef<HTMLInputElement>(null);
   const newTaskRef = useRef<HTMLInputElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -677,14 +703,16 @@ function WorkspaceInner() {
   }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle, backup, help]);
 
   // ---- actions --------------------------------------------------------------------
-  async function createProject(name: string) {
+  async function createProject(name: string, codename?: string): Promise<boolean> {
     try {
-      const p = await api.createProject({ name });
+      const p = await api.createProject({ name, codename });
       await loadProjects();
       select(p.id);
       toast(`Project “${p.name}” created`);
+      return true;
     } catch (e) {
       toast((e as Error).message, "error");
+      return false;
     }
   }
 
@@ -768,7 +796,7 @@ function WorkspaceInner() {
             title="Copy several projects as one Markdown bundle"
             aria-label="Copy multi-project bundle"
           >
-            ⧉ Bundle
+            <Glyph icon={Layers} /> Bundle
           </button>
         </div>
 
@@ -777,7 +805,7 @@ function WorkspaceInner() {
             onClick={() => setPalette(true)}
             className="flex w-full items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-1.5 text-left text-[13px] text-muted transition-colors hover:border-line-strong hover:text-ink-2"
           >
-            <span aria-hidden>⌕</span> Jump to…
+            <Glyph icon={Search} /> Jump to…
             <span className="kbd ml-auto">⌘K</span>
           </button>
         </div>
@@ -798,9 +826,7 @@ function WorkspaceInner() {
                   view === v ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"
                 }`}
               >
-                <span aria-hidden className={`w-2 text-center text-[10px] ${view === v ? "text-cyan" : "text-muted"}`}>
-                  {v === "deadlines" ? "◷" : v === "assignments" ? "◎" : "⌕"}
-                </span>
+                <Glyph icon={v === "deadlines" ? CalendarClock : v === "assignments" ? Users : Search} className={view === v ? "text-cyan" : "text-muted"} />
                 {label}
                 {extra}
               </button>
@@ -808,19 +834,32 @@ function WorkspaceInner() {
           ))}
         </ul>
 
-        <div className="label px-5 pb-1.5 pt-2">Projects</div>
+        <div className="label flex items-center gap-2 px-5 pb-1.5 pt-2">
+          <Glyph icon={FolderKanban} /> Projects
+        </div>
         <form
           className="px-3 pb-2"
           onSubmit={(e) => {
             e.preventDefault();
             const v = newProjectRef.current?.value.trim();
-            if (v) {
-              createProject(v);
+            const code = newCodenameRef.current?.value.trim();
+            if (!v) return;
+            if (code && !isCodename(code)) return toast(`Codename: ${CODENAME_RULE}`, "error");
+            void createProject(v, code || undefined).then((ok) => {
+              if (!ok) return; // a taken codename, offline…: keep what was typed
               newProjectRef.current!.value = "";
-            }
+              newCodenameRef.current!.value = "";
+            });
           }}
         >
-          <input ref={newProjectRef} className="field py-1.5 text-[13px]" placeholder="New project…  (p)" aria-label="New project name" />
+          <input ref={newProjectRef} className="peer field py-1.5 text-[13px]" placeholder="New project…  (p)" aria-label="New project name" />
+          {/* Appears once a name is being typed. */}
+          <div className="mt-1.5 flex gap-1.5 peer-placeholder-shown:hidden">
+            <input ref={newCodenameRef} className="field min-w-0 flex-1 py-1 font-mono text-[12px]" placeholder="codename (auto)" maxLength={MAX_CODENAME} aria-label="Codename (optional)" title={CODENAME_RULE} />
+            <button type="submit" className="btn-accent px-2 py-1" aria-label="Create project" title="Create project (↵)">
+              <Glyph icon={FolderPlus} />
+            </button>
+          </div>
         </form>
 
         <ul className="flex-1 space-y-px overflow-y-auto px-2 pb-3" aria-label="Projects">
@@ -835,8 +874,11 @@ function WorkspaceInner() {
                     on ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"
                   }`}
                 >
-                  <Dot status={p.status} />
-                  <span className={`truncate ${p.status === "archived" ? "text-muted" : ""}`}>{p.name}</span>
+                  <ProjectStatusIcon status={p.status} />
+                  <span className="min-w-0 flex-1">
+                    <span className={`block truncate ${p.status === "archived" ? "text-muted" : ""}`}>{p.name}</span>
+                    <span className="block truncate font-mono text-[10px] text-muted">{p.codename}</span>
+                  </span>
                   {on && <span className="ml-auto h-3.5 w-0.5 rounded-full bg-cyan" />}
                 </button>
               </li>
@@ -852,12 +894,12 @@ function WorkspaceInner() {
           </span>
           <span className="flex items-center gap-3">
             {session?.authRequired && session.via === "session" && (
-              <button className="hover:text-amber" onClick={lock} title="Lock this browser (sign out)">
-                lock
+              <button className="inline-flex items-center gap-1 hover:text-amber" onClick={lock} title="Lock this browser (sign out)">
+                <Glyph icon={Lock} /> lock
               </button>
             )}
-            <button className="hover:text-ink" onClick={() => setBackup(true)} title="Download a backup, or restore one">
-              backup
+            <button className="inline-flex items-center gap-1 hover:text-ink" onClick={() => setBackup(true)} title="Download a backup, or restore one">
+              <Glyph icon={DatabaseBackup} /> backup
             </button>
             <button className="hover:text-ink" onClick={() => setHelp(true)}>
               <span className="kbd">?</span> keys
@@ -954,7 +996,31 @@ function WorkspaceInner() {
                     className="w-full bg-transparent text-2xl font-semibold tracking-tight outline-none"
                     aria-label="Project name"
                   />
-                  <div className="mt-1.5 flex items-center gap-3 text-xs text-muted">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+                    <input
+                      key={`codename-${ctx.project.id}-${ctx.project.updatedAt}`}
+                      defaultValue={ctx.project.codename}
+                      size={Math.max(8, ctx.project.codename.length)}
+                      maxLength={MAX_CODENAME}
+                      onBlur={(e) => {
+                        const el = e.currentTarget;
+                        const v = el.value.trim();
+                        if (v === ctx.project.codename) return;
+                        if (!isCodename(v)) {
+                          toast(`Codename: ${CODENAME_RULE}`, "error");
+                          el.value = ctx.project.codename;
+                          return;
+                        }
+                        void patchProject({ codename: v }).then((ok) => !ok && (el.value = ctx.project.codename));
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") e.currentTarget.blur();
+                        if (e.key === "Escape") e.currentTarget.value = ctx.project.codename;
+                      }}
+                      className="max-w-full rounded border border-line bg-surface-2 px-1.5 py-px font-mono text-cyan/90 outline-none focus:border-cyan/60"
+                      aria-label="Project codename"
+                      title="Codename: how agents and the CLI refer to this project"
+                    />
                     <span className="font-mono">{ctx.project.id}</span>
                     <span>·</span>
                     <span>
@@ -974,10 +1040,10 @@ function WorkspaceInner() {
                   ))}
                 </select>
                 <button className="btn-accent" onClick={copyProject} title="Copy full project context as Markdown (c)">
-                  Copy context <span className="kbd border-cyan/30 text-cyan/80">c</span>
+                  <Glyph icon={Copy} /> Copy context <span className="kbd border-cyan/30 text-cyan/80">c</span>
                 </button>
                 <a className="btn" href={`/api/v1/projects/${ctx.project.id}/export?download`} title="Download .md">
-                  .md
+                  <Glyph icon={Download} /> .md
                 </a>
               </div>
 
@@ -1000,9 +1066,9 @@ function WorkspaceInner() {
                       role="tab"
                       aria-selected={tab === t}
                       onClick={() => setTab(t)}
-                      className={`relative px-3 pb-2.5 pt-1 text-[13px] capitalize transition-colors ${tab === t ? "text-ink" : "text-muted hover:text-ink-2"}`}
+                      className={`relative inline-flex items-center gap-1.5 px-3 pb-2.5 pt-1 text-[13px] capitalize transition-colors ${tab === t ? "text-ink" : "text-muted hover:text-ink-2"}`}
                     >
-                      {t} <span className="ml-0.5 font-mono text-[10px] text-muted">{n || ""}</span>
+                      <Glyph icon={TAB_ICON[t]} /> {t} <span className="font-mono text-[10px] text-muted">{n || ""}</span>
                       <span className="sr-only"> (key {i + 1})</span>
                       {tab === t && <span className="absolute inset-x-2 -bottom-px h-px bg-cyan shadow-[0_0_8px_rgb(34_211_238/0.8)]" />}
                     </button>
@@ -1017,7 +1083,7 @@ function WorkspaceInner() {
                   <div className="space-y-3">
                     <div className="flex gap-2">
                       <form
-                        className="flex-1"
+                        className="flex flex-1 gap-2"
                         onSubmit={(e) => {
                           e.preventDefault();
                           const v = newTaskRef.current?.value.trim();
@@ -1028,6 +1094,9 @@ function WorkspaceInner() {
                         }}
                       >
                         <input ref={newTaskRef} className="field" placeholder="Add a task and press Enter…  (n)" aria-label="New task title" />
+                        <button type="submit" className="btn-accent shrink-0">
+                          <Glyph icon={Plus} /> New task
+                        </button>
                       </form>
                       <div className="flex rounded-md border border-line p-0.5 text-[12px]" role="tablist" aria-label="Task layout">
                         {(["list", "board"] as const).map((m) => (
@@ -1036,10 +1105,10 @@ function WorkspaceInner() {
                             role="tab"
                             aria-selected={(m === "board") === board}
                             onClick={() => nav({ mode: m === "board" ? "board" : null })}
-                            className={`rounded px-2.5 capitalize transition-colors ${(m === "board") === board ? "bg-surface-3 text-ink" : "text-muted hover:text-ink-2"}`}
+                            className={`inline-flex items-center gap-1.5 rounded px-2.5 capitalize transition-colors ${(m === "board") === board ? "bg-surface-3 text-ink" : "text-muted hover:text-ink-2"}`}
                             title={`${m} (b)`}
                           >
-                            {m}
+                            <Glyph icon={m === "board" ? SquareKanban : ListChecks} /> {m}
                           </button>
                         ))}
                       </div>
@@ -1051,7 +1120,7 @@ function WorkspaceInner() {
                           Drag cards between columns · or focus a card: <span className="kbd">←→↑↓</span> move · <span className="kbd">⇧←/→</span> or{" "}
                           <span className="kbd">1–4</span> change status · <span className="kbd">↵</span> open
                         </p>
-                        {projectTasks.length ? <Board tasks={visibleTasks} onMove={moveTask} onOpen={openTask} /> : <Empty>No tasks yet. Add one above.</Empty>}
+                        {projectTasks.length ? <Board tasks={visibleTasks} onMove={moveTask} onOpen={openTask} /> : <Empty icon={ListChecks}>No tasks yet. Add one above.</Empty>}
                       </>
                     ) : (
                       <>
@@ -1068,7 +1137,7 @@ function WorkspaceInner() {
                           )}
                         </div>
                         {!visibleTasks.length && (
-                          <Empty>{activeFilterCount(filters) ? "No tasks match these filters." : "No open tasks. Add one above — or let an agent do it via the CLI."}</Empty>
+                          <Empty icon={ListChecks}>{activeFilterCount(filters) ? "No tasks match these filters." : "No open tasks. Add one above — or let an agent do it via the CLI."}</Empty>
                         )}
                         <ul className="space-y-1.5">
                           {visibleTasks.map((t, i) => (
@@ -1200,7 +1269,7 @@ function Onboarding({ onCreate, onSample }: { onCreate: () => void; onSample: ()
       </ul>
       <div className="mt-6 flex flex-wrap gap-2">
         <button className="btn-accent" onClick={onCreate}>
-          Create first project <span className="kbd border-cyan/30 text-cyan/80">p</span>
+          <Glyph icon={FolderPlus} /> Create first project <span className="kbd border-cyan/30 text-cyan/80">p</span>
         </button>
         <button
           className="btn"
@@ -1211,7 +1280,7 @@ function Onboarding({ onCreate, onSample }: { onCreate: () => void; onSample: ()
             setBusy(false);
           }}
         >
-          {busy ? "Loading…" : "Load sample workspace"}
+          <Glyph icon={Sparkles} /> {busy ? "Loading…" : "Load sample workspace"}
         </button>
       </div>
     </div>
@@ -1233,7 +1302,7 @@ function TaskRow({ task, active, focusKey, onOpen, onToggle }: { task: Task; act
   return (
     <li
       ref={ref}
-      className={`flex items-center gap-3 rounded-lg border px-4 py-2.5 transition-colors ${
+      className={`flex min-w-0 items-center gap-3 overflow-hidden rounded-lg border px-4 py-2.5 transition-colors ${
         active ? "border-cyan/40 bg-surface-2" : "border-line bg-surface/60 hover:border-line-strong"
       }`}
     >
@@ -1243,14 +1312,19 @@ function TaskRow({ task, active, focusKey, onOpen, onToggle }: { task: Task; act
         aria-label={task.status === "done" ? `Reopen “${task.title}”` : `Mark “${task.title}” done`}
         title={`${TASK_STATUS_LABEL[task.status]} — click to ${task.status === "done" ? "reopen" : "finish"}`}
       >
-        <Dot status={task.status} />
+        <TaskStatusIcon status={task.status} md />
       </button>
       <button ref={openRef} onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-        <span className={`min-w-0 flex-1 truncate text-sm ${finished ? "text-muted line-through" : ""}`}>{task.title}</span>
-        {task.status === "blocked" && <span className="text-[11px] text-danger">{TASK_STATUS_LABEL.blocked}</span>}
-        <Assignees assignees={task.assignees} />
-        {dl && !finished && <span className={`font-mono text-[11px] ${dl.tone}`}>{dl.text}</span>}
-        <PriorityBadge priority={task.priority} />
+        <span title={task.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] flex-1 text-sm ${finished ? "text-muted line-through" : ""}`}>{task.title}</span>
+        {task.status === "blocked" && <span className="shrink-0 text-[11px] text-danger">{TASK_STATUS_LABEL.blocked}</span>}
+        <span className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-3 overflow-hidden">
+          <TicketChips tickets={task.tickets} max={2} />
+          <Assignees assignees={task.assignees} />
+        </span>
+        {dl && !finished && <span className={`shrink-0 font-mono text-[11px] ${dl.tone}`}>{dl.text}</span>}
+        <span className="shrink-0">
+          <PriorityBadge priority={task.priority} />
+        </span>
       </button>
     </li>
   );

@@ -4,6 +4,10 @@ import { NextResponse } from "next/server";
 
 import { authRequired, decideAccess, getAccessConfig } from "./auth";
 import { BackupValidationError } from "./backup";
+import { CODENAME_RULE, isCodename, isProjectRef } from "./codename";
+import { assertAllowedByDenylist } from "./denylist";
+import { HISTORY_KINDS, USER_HISTORY_KINDS } from "./history";
+import { HttpError } from "./http-error";
 import { isIsoDate, MAX_ASSIGNEE_NAME, MAX_ASSIGNEES, MAX_METADATA_BYTES, MAX_METADATA_DEPTH, metadataBytes, metadataDepth } from "./limits";
 import {
   ASSIGNEE_KINDS,
@@ -18,16 +22,9 @@ import {
   getStorage,
 } from "./storage";
 import { forWorkspace, STALE_WRITE_MESSAGE } from "./storage/write-context";
+import { TICKET_PROVIDERS } from "./tickets";
 
-export class HttpError extends Error {
-  readonly status: number;
-  readonly details?: unknown;
-  constructor(status: number, message: string, details?: unknown) {
-    super(message);
-    this.status = status;
-    this.details = details;
-  }
-}
+export { HttpError };
 
 export const ok = (data: unknown, status = 200) => NextResponse.json({ data }, { status });
 export const notFound = (what: string) => new HttpError(404, `${what} not found`);
@@ -208,7 +205,11 @@ export async function readFormLimited(req: Request, max: number): Promise<FormDa
   }
 }
 
-export async function readJson(req: Request, opts: { allowed?: readonly string[]; maxBytes?: number } = {}): Promise<Record<string, unknown>> {
+/**
+ * A JSON object body: size-capped, unknown fields refused, and checked against the privacy
+ * denylist (`denylist: false` only for a body that is never stored — the login token).
+ */
+export async function readJson(req: Request, opts: { allowed?: readonly string[]; maxBytes?: number; denylist?: boolean } = {}): Promise<Record<string, unknown>> {
   const type = req.headers.get("content-type") ?? "";
   if (!type.toLowerCase().includes("application/json")) throw new HttpError(415, "Expected Content-Type: application/json");
   const text = await readTextLimited(req, opts.maxBytes ?? MAX_JSON_BYTES);
@@ -225,6 +226,7 @@ export async function readJson(req: Request, opts: { allowed?: readonly string[]
       throw new HttpError(400, `Unknown field(s): ${unknown.join(", ")}. Allowed: ${opts.allowed.join(", ")}`);
     }
   }
+  if (opts.denylist !== false) assertAllowedByDenylist(body);
   return body as Record<string, unknown>;
 }
 
@@ -257,6 +259,48 @@ export function queryId(url: URL, key: string, prefix: string): string | undefin
   const v = url.searchParams.get(key);
   if (!v) return undefined;
   if (!ID_RE.test(v) || !v.startsWith(`${prefix}_`)) throw new HttpError(400, `"${key}" must be an id like ${prefix}_xxxxxxxx`);
+  return v;
+}
+
+// ---- projects by id or codename ------------------------------------------------
+
+/** A path parameter → the project's id; anything that names no project is a 404. */
+export async function projectParam(ref: string): Promise<string> {
+  const id = isProjectRef(ref) ? await getStorage().resolveProjectId(ref) : null;
+  if (!id) throw notFound("Project");
+  return id;
+}
+
+/** An id is passed through as before (storage says whether it exists); a codename is looked up. */
+export async function resolveProjectRef(key: string, ref: string): Promise<string> {
+  if (!isProjectRef(ref)) throw new HttpError(400, `"${key}" must be an id like prj_xxxxxxxx or a project's codename`);
+  if (!isCodename(ref)) return ref;
+  const id = await getStorage().resolveProjectId(ref);
+  if (!id) throw new HttpError(400, `"${key}" must be an id like prj_xxxxxxxx or a project's codename: no project is called "${ref}"`);
+  return id;
+}
+
+export async function optionalProject(b: Body, key: string): Promise<string | undefined> {
+  const v = b[key];
+  if (v === undefined || v === null || v === "") return undefined;
+  return resolveProjectRef(key, typeof v === "string" ? v : "");
+}
+
+export async function requiredProject(b: Body, key: string): Promise<string> {
+  const id = await optionalProject(b, key);
+  if (!id) throw new HttpError(400, `"${key}" is required`);
+  return id;
+}
+
+export async function queryProject(url: URL, key = "projectId"): Promise<string | undefined> {
+  const v = url.searchParams.get(key);
+  return v ? resolveProjectRef(key, v) : undefined;
+}
+
+export function codename(b: Body): string | undefined {
+  const v = b.codename;
+  if (v === undefined) return undefined;
+  if (!isCodename(v)) throw new HttpError(400, `"codename" must be ${CODENAME_RULE}`);
   return v;
 }
 
@@ -346,7 +390,7 @@ export function csvParam<T extends string>(url: URL, key: string, allowed: reado
   return parts as T[];
 }
 
-export const ENUMS = { PROJECT_STATUSES, TASK_STATUSES, TASK_PRIORITIES, DECISION_STATUSES, LINK_KINDS };
+export const ENUMS = { PROJECT_STATUSES, TASK_STATUSES, TASK_PRIORITIES, DECISION_STATUSES, LINK_KINDS, HISTORY_KINDS, USER_HISTORY_KINDS, TICKET_PROVIDERS };
 
 export function markdownResponse(md: string, filename: string, download: boolean) {
   return new Response(md, {

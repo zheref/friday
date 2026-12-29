@@ -1,5 +1,6 @@
 "use client";
 
+import { Copy, FilePlus2, Link2, Scale, StickyNote, Trash2, Unlink, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { api, copyText, workspaceEpoch } from "@/lib/client";
@@ -21,6 +22,7 @@ import { DECISION_SORTS, type DecisionSort, filterDecisions, filterNotes, NOTE_S
 import { type DeepLink, resolveDeepLink } from "@/lib/workspace-state";
 
 import { AttachmentList, DropOverlay, UploadQueue, uploadHint, useFileDrop, usePasteFiles, useUploader } from "./Attachments";
+import { Glyph, ProjectStatusIcon } from "./icons";
 import { MarkdownEditor } from "./Markdown";
 import { Empty, useToast } from "./ui";
 
@@ -285,11 +287,11 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened, onUserOpen }: S
             onClick={() => copy(noteToMarkdown({ ...(open.record ?? { id: "(unsaved)", projectId, createdAt: "", updatedAt: "" }), title, body } as Note, ctx.project), "Note")}
             title="Copy this note as Markdown (as edited)"
           >
-            Copy Markdown
+            <Glyph icon={Copy} /> Copy Markdown
           </button>
           {open.record && (
             <button className="btn-ghost text-danger/80" onClick={() => remove(open.record!)}>
-              Delete
+              <Glyph icon={Trash2} /> Delete
             </button>
           )}
         </div>
@@ -301,27 +303,27 @@ export function NotesSection({ ctx, refresh, deepLink, onOpened, onUserOpen }: S
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <button className="btn" onClick={() => userStart("new")}>
-          + New note
+          <Glyph icon={FilePlus2} /> New note
         </button>
         {ctx.notes.length > 1 && <ListTools what="notes" query={query} onQuery={setQuery} sort={sort} sorts={NOTE_SORTS} onSort={setSort} />}
       </div>
-      {!ctx.notes.length && <Empty>Notes hold the project’s working memory — research, meeting notes, scratch.</Empty>}
+      {!ctx.notes.length && <Empty icon={StickyNote}>Notes hold the project’s working memory — research, meeting notes, scratch.</Empty>}
       {query && (
         <p className="text-xs text-muted" aria-live="polite">
           {shown.length} of {ctx.notes.length} notes
         </p>
       )}
       {shown.map((n) => (
-        <div key={n.id} className="flex items-start rounded-lg border border-line bg-surface/60 transition-colors hover:border-line-strong">
+        <div key={n.id} className="flex min-w-0 items-start overflow-hidden rounded-lg border border-line bg-surface/60 transition-colors hover:border-line-strong">
           <button onClick={() => userStart(n)} className="min-w-0 flex-1 px-4 py-3 text-left">
-            <div className="flex items-baseline justify-between gap-3">
-              <span className="font-medium">{n.title}</span>
+            <div className="flex min-w-0 items-baseline justify-between gap-3">
+              <span title={n.title} className="line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] font-medium">{n.title}</span>
               <span className="shrink-0 font-mono text-[11px] text-muted">{day(sort === "created" ? n.createdAt : n.updatedAt)}</span>
             </div>
-            {n.body && <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm text-muted">{n.body}</p>}
+            {n.body && <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] text-muted">{n.body}</p>}
           </button>
           <button className="btn-ghost m-2 shrink-0 text-xs" onClick={() => copy(noteToMarkdown(n, ctx.project), "Note")} aria-label={`Copy note “${n.title}” as Markdown`} title="Copy as Markdown">
-            Copy
+            <Glyph icon={Copy} /> Copy
           </button>
         </div>
       ))}
@@ -404,7 +406,7 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened, onUserOpen 
             }
             title="Copy this decision as Markdown (as edited)"
           >
-            Copy Markdown
+            <Glyph icon={Copy} /> Copy Markdown
           </button>
           {open.record && (
             <button
@@ -422,7 +424,7 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened, onUserOpen 
                 }
               }}
             >
-              Delete
+              <Glyph icon={Trash2} /> Delete
             </button>
           )}
         </div>
@@ -434,7 +436,7 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened, onUserOpen 
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <button className="btn" onClick={() => userStart("new")}>
-          + Log decision
+          <Glyph icon={Scale} /> Log decision
         </button>
         {ctx.decisions.length > 1 && (
           <ListTools what="decisions" query={query} onQuery={setQuery} sort={sort} sorts={DECISION_SORTS} onSort={setSort}>
@@ -449,7 +451,7 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened, onUserOpen 
           </ListTools>
         )}
       </div>
-      {!ctx.decisions.length && <Empty>A decisions log keeps the “why” — so you and your agents don’t relitigate it.</Empty>}
+      {!ctx.decisions.length && <Empty icon={Scale}>A decisions log keeps the “why” — so you and your agents don’t relitigate it.</Empty>}
       {(query || status !== "all") && (
         <p className="text-xs text-muted" aria-live="polite">
           {shown.length} of {ctx.decisions.length} decisions
@@ -463,18 +465,18 @@ export function DecisionsSection({ ctx, refresh, deepLink, onOpened, onUserOpen 
                 d.status === "accepted" ? "bg-cyan" : d.status === "proposed" ? "bg-amber" : "bg-line-strong"
               }`}
             />
-            <div className="flex items-start rounded-lg border border-line bg-surface/60 hover:border-line-strong">
+            <div className="flex min-w-0 items-start overflow-hidden rounded-lg border border-line bg-surface/60 hover:border-line-strong">
               <button onClick={() => userStart(d)} className="min-w-0 flex-1 px-4 py-3 text-left">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className={`font-medium ${d.status === "superseded" || d.status === "rejected" ? "text-muted line-through" : ""}`}>{d.title}</span>
+                <div className="flex min-w-0 items-baseline justify-between gap-3">
+                  <span title={d.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] font-medium ${d.status === "superseded" || d.status === "rejected" ? "text-muted line-through" : ""}`}>{d.title}</span>
                   <span className="shrink-0 font-mono text-[11px] text-muted">
                     {d.status} · {day(d.decidedAt ?? d.createdAt)}
                   </span>
                 </div>
-                {d.decision && <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm text-muted">{d.decision}</p>}
+                {d.decision && <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] text-muted">{d.decision}</p>}
               </button>
               <button className="btn-ghost m-2 shrink-0 text-xs" onClick={() => copy(decisionToMarkdown(d, ctx.project), "Decision")} aria-label={`Copy decision “${d.title}” as Markdown`} title="Copy as Markdown">
-                Copy
+                <Glyph icon={Copy} /> Copy
               </button>
             </div>
           </li>
@@ -541,15 +543,16 @@ export function LinksSection({ ctx, refresh, projects, onOpen }: SectionProps & 
       </h3>
       {!rows.length && <p className="px-1 text-xs text-muted">None.</p>}
       {rows.map((l) => (
-        <div key={l.id} className="flex items-center gap-2 rounded-lg border border-line px-4 py-2.5 text-sm">
+        <div key={l.id} className="flex min-w-0 items-center gap-2 overflow-hidden rounded-lg border border-line px-4 py-2.5 text-sm">
           <span className="shrink-0 text-muted">This project</span>
           <span className="shrink-0 font-medium text-amber/90">{linkLabel(l.kind, l.dir)}</span>
-          <button className="truncate font-medium text-ink underline-offset-2 hover:text-cyan hover:underline" onClick={() => onOpen(l.otherId)} title="Go to this project">
-            {l.project?.name ?? l.otherId} →
+          <button className="inline-flex min-w-0 items-center gap-1.5 font-medium text-ink underline-offset-2 hover:text-cyan hover:underline" onClick={() => onOpen(l.otherId)} title="Go to this project">
+            {l.project && <ProjectStatusIcon status={l.project.status} />}
+            <span className="truncate">{l.project?.name ?? l.otherId} →</span>
           </button>
-          {l.note && <span className="truncate text-muted">— {l.note}</span>}
+          {l.note && <span className="min-w-0 truncate text-muted">— {l.note}</span>}
           <button className="btn-ghost ml-auto shrink-0 text-xs" disabled={busy === l.id} onClick={() => unlink(l)} aria-label={`Unlink ${l.project?.name ?? l.otherId}`}>
-            {busy === l.id ? "…" : "Unlink"}
+            <Glyph icon={Unlink} /> {busy === l.id ? "…" : "Unlink"}
           </button>
         </div>
       ))}
@@ -590,14 +593,14 @@ export function LinksSection({ ctx, refresh, projects, onOpen }: SectionProps & 
         <div className="flex flex-wrap items-center gap-2">
           <input className="field w-56 flex-1" placeholder="Note (optional) — why they’re related" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} aria-label="Link note" />
           <button className="btn-accent" type="submit" disabled={!to || !!problem || busy === "add"}>
-            {busy === "add" ? "Linking…" : "Link"}
+            <Glyph icon={Link2} /> {busy === "add" ? "Linking…" : "Link"}
           </button>
         </div>
         {problem && <p className="text-xs text-danger/90">{problem}</p>}
         {!others.length && <p className="text-xs text-muted">Create another project to link it here.</p>}
       </form>
       {!outgoing.length && !incoming.length ? (
-        <Empty>Link related projects — dependencies, blockers, parents — so context crosses boundaries.</Empty>
+        <Empty icon={Link2}>Link related projects — dependencies, blockers, parents — so context crosses boundaries.</Empty>
       ) : (
         <>
           {group("Outgoing", "links this project made", outgoing)}
@@ -625,6 +628,7 @@ export function FilesSection({ ctx, refresh }: SectionProps) {
         onClick={() => input.current?.click()}
         className="block w-full rounded-lg border border-dashed border-line px-6 py-7 text-center text-sm text-muted transition-colors hover:border-line-strong hover:text-ink-2"
       >
+        <Glyph icon={Upload} md className="mx-auto mb-2 opacity-70" />
         <span className="font-medium text-ink-2">Drop files, paste with ⌘V, or click to upload</span>
         <span className="mt-1 block text-xs">{uploadHint(uploader.limits)}</span>
       </button>

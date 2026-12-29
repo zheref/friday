@@ -86,9 +86,32 @@ than 16 characters, the gate fails **closed**: LAN clients get 503, and `serve.m
 startup. Rotating the token invalidates every browser session cookie. Restart with
 `lanctl restart friday` after editing it.
 
-`lan.env` is **only** for the access gate. The server reads exactly two keys from it,
-`FRIDAY_ACCESS_TOKEN` and `FRIDAY_AUTH_LOOPBACK`, and ignores anything else, including the size
-limits below.
+`lan.env` is **only** for the access gate and HTTPS. The server reads exactly five keys from it:
+`FRIDAY_ACCESS_TOKEN` and `FRIDAY_AUTH_LOOPBACK`, and for HTTPS `FRIDAY_TLS_CERT`, `FRIDAY_TLS_KEY`
+and `FRIDAY_TLS_PORT`. It ignores anything else, including the size limits below.
+
+**HTTPS (optional).** Browsers install Friday as an app, run its service worker and allow the
+clipboard only over `https://` (or on `localhost`). To serve HTTPS next to HTTP, add to `lan.env`:
+
+```bash
+FRIDAY_TLS_CERT=~/.config/friday/tls/cert.pem    # the certificate, followed by any intermediates
+FRIDAY_TLS_KEY=~/.config/friday/tls/key.pem      # chmod 600
+# FRIDAY_TLS_PORT=3131                           # the default
+```
+
+- Restart, and look for a second `friday ready on https://…` line in the logs. If the files are
+  missing or invalid, or the port is taken, the log says `HTTPS is off — …` and HTTP keeps serving.
+- The certificate must name the host you type in the browser, and every device must trust the CA that
+  signed it (for example a local CA such as mkcert's, installed on each device). Clicking through a
+  certificate warning isn't enough: the browser still refuses the service worker, so no install.
+- A renewed certificate is picked up at the next restart.
+- Signing in over HTTPS sets a `Secure` cookie. Cookies are shared by every port of a host, and a
+  browser won't let the plain-HTTP address replace a `Secure` one, so use one of the two addresses per
+  browser (sign out on HTTPS before going back to HTTP).
+
+**Privacy denylist (optional).** Names listed in `~/.config/friday/denylist.txt` (chmod 600), or in the
+file `FRIDAY_DENYLIST_FILE` points to, are refused in every write. Set the variable in `friday.env`
+like the size limits below. See "Privacy denylist" in [API.md](API.md).
 
 **Size limits** are read from the server process's own environment:
 

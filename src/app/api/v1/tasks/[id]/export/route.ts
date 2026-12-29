@@ -10,8 +10,8 @@ export const GET = handle<{ id: string }>(async (req, { id }) => {
   const s = getStorage();
   const task = await s.getTask(id);
   if (!task) throw notFound("Task");
-  const [project, attachments] = await Promise.all([s.getProject(task.projectId), s.listAttachments({ taskId: id })]);
-  const md = taskToMarkdown(task, project, attachments);
+  const [project, attachments, history] = await Promise.all([s.getProject(task.projectId), s.listAttachments({ taskId: id }), s.listHistory(id)]);
+  const md = taskToMarkdown(task, project, attachments, history ?? []);
   const url = new URL(req.url);
   if (url.searchParams.get("format") === "json") return ok({ markdown: md, task });
   return markdownResponse(md, `${task.title}.md`, url.searchParams.has("download"));

@@ -1,5 +1,7 @@
 // Workspace backup format + strict validation. Pure: no storage, no IO.
 
+import { CODENAME_RULE, isCodename } from "./codename";
+import { HISTORY_KINDS, MAX_HISTORY_BODY } from "./history";
 import {
   isIsoDate,
   isIsoTimestamp,
@@ -24,7 +26,10 @@ import {
   TASK_PRIORITIES,
   TASK_STATUSES,
   type Task,
+  type TaskHistoryEntry,
+  type TaskTicket,
 } from "./storage/types";
+import { isTicketKey, isTicketUrl, MAX_TICKET_TITLE, TICKET_PROVIDERS } from "./tickets";
 
 export const BACKUP_FORMAT = "friday-backup";
 export const BACKUP_VERSION = 1;
@@ -34,18 +39,23 @@ export interface WorkspaceSnapshot {
   version: typeof BACKUP_VERSION;
   exportedAt: string;
   app: { name: "friday"; version: string; schemaVersion: number };
-  projects: Project[];
-  tasks: Task[];
+  /** `codename` is absent in backups from before codenames: one is derived on restore. */
+  projects: (Omit<Project, "codename"> & Partial<Pick<Project, "codename">>)[];
+  /** Without their tickets, which are a collection of their own. */
+  tasks: Omit<Task, "tickets">[];
   notes: Note[];
   decisions: Decision[];
   links: ProjectLink[];
   /** Metadata only; file bytes stay in $FRIDAY_DATA_DIR/attachments. */
   attachments: Attachment[];
+  /** Absent in backups from before tickets and history. */
+  tickets?: TaskTicket[];
+  history?: TaskHistoryEntry[];
 }
 
 export interface ImportReport {
   mode: "empty" | "replace";
-  imported: Record<"projects" | "tasks" | "notes" | "decisions" | "links" | "attachments", number>;
+  imported: Record<"projects" | "tasks" | "notes" | "decisions" | "links" | "attachments", number> & Partial<Record<"tickets" | "history", number>>;
   /** Attachment rows skipped because their file is not on disk (or its sha256 differs). */
   skippedAttachments: { id: string; filename: string; reason: string }[];
 }
@@ -77,6 +87,7 @@ const isoDateOrNull: Check = (v) =>
 const oneOf = (allowed: readonly string[]): Check => (v) =>
   typeof v === "string" && allowed.includes(v) ? null : `must be one of ${allowed.join("|")}`;
 const nullable = (c: Check): Check => (v) => (v === null ? null : c(v));
+const optional = (c: Check): Check => (v) => (v === undefined ? null : c(v));
 const metadataCheck: Check = (v) =>
   !isObj(v)
     ? "must be an object"
@@ -99,7 +110,7 @@ const assigneesCheck: Check = (v) => {
 
 const SCHEMAS: Record<string, Record<string, Check>> = {
   projects: {
-    id: id("prj"), name: text(200, true), description: text(), status: oneOf(PROJECT_STATUSES), metadata: metadataCheck,
+    id: id("prj"), codename: optional((v) => (isCodename(v) ? null : `must be ${CODENAME_RULE}`)), name: text(200, true), description: text(), status: oneOf(PROJECT_STATUSES), metadata: metadataCheck,
     createdAt: iso, updatedAt: iso,
   },
   tasks: {
@@ -118,7 +129,17 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
     id: id("att"), projectId: id("prj"), taskId: nullable(id("tsk")), filename: safeFilename, mimeType: text(255, true),
     size: nonNegInt, sha256: sha, createdAt: iso,
   },
+  tickets: {
+    id: id("tkt"), taskId: id("tsk"), provider: oneOf(TICKET_PROVIDERS), key: text(200, true),
+    url: nullable((v) => (isTicketUrl(v) ? null : "must be an http(s) URL")), title: nullable(text(MAX_TICKET_TITLE)), createdAt: iso,
+  },
+  history: {
+    id: id("hst"), taskId: id("tsk"), kind: oneOf(HISTORY_KINDS), body: text(MAX_HISTORY_BODY, true), createdAt: iso, updatedAt: iso,
+    deletedAt: nullable(iso),
+  },
 };
+/** Collections added after the first backups: absent means empty. */
+const OPTIONAL_COLLECTIONS = new Set(["tickets", "history"]);
 
 export const MAX_ROWS = 100_000;
 /** Validation stops collecting (and stops working) once this many issues are found. */
@@ -152,6 +173,7 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
 
   for (const [collection, schema] of Object.entries(SCHEMAS)) {
     const rows = input[collection];
+    if (rows === undefined && OPTIONAL_COLLECTIONS.has(collection)) continue;
     if (!Array.isArray(rows)) {
       add(`${collection} must be an array`);
       continue;
@@ -187,6 +209,23 @@ export function validateBackup(input: unknown): WorkspaceSnapshot {
   snap.tasks.forEach((t, i) => ref(`tasks[${i}]`, t.projectId));
   snap.notes.forEach((n, i) => ref(`notes[${i}]`, n.projectId));
   snap.decisions.forEach((d, i) => ref(`decisions[${i}]`, d.projectId));
+  const codenames = new Set<string>();
+  snap.projects.forEach((p, i) => {
+    if (p.codename === undefined) return;
+    if (codenames.has(p.codename)) add(`projects[${i}].codename "${p.codename}" is duplicated`);
+    codenames.add(p.codename);
+  });
+  const ticketKeys = new Set<string>();
+  snap.tickets?.forEach((t, i) => {
+    if (!taskProject.has(t.taskId)) add(`tickets[${i}] references unknown task ${t.taskId}`);
+    if (!isTicketKey(t.provider, t.key)) add(`tickets[${i}].key is not a ${t.provider} ticket key`);
+    const key = `${t.taskId}|${t.provider}|${t.key}`;
+    if (ticketKeys.has(key)) add(`tickets[${i}] duplicates another ticket of its task`);
+    ticketKeys.add(key);
+  });
+  snap.history?.forEach((h, i) => {
+    if (!taskProject.has(h.taskId)) add(`history[${i}] references unknown task ${h.taskId}`);
+  });
   const linkKeys = new Set<string>();
   snap.links.forEach((l, i) => {
     ref(`links[${i}]`, l.fromProjectId);

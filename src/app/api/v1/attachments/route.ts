@@ -1,5 +1,6 @@
-import { HttpError, handle, ok, queryId, readFormLimited } from "@/lib/api";
+import { HttpError, handle, ok, queryId, queryProject, readFormLimited, resolveProjectRef } from "@/lib/api";
 import { maxUploadBytes } from "@/lib/attachments-config";
+import { assertAllowedByDenylist } from "@/lib/denylist";
 import { humanSize, normalizeMime } from "@/lib/files";
 import { getStorage } from "@/lib/storage";
 
@@ -11,7 +12,7 @@ const ID_RE = /^[a-z]{2,6}_[A-Za-z0-9_-]{4,64}$/;
 export const GET = handle(async (req) => {
   const url = new URL(req.url);
   return ok(
-    await getStorage().listAttachments({ projectId: queryId(url, "projectId", "prj"), taskId: queryId(url, "taskId", "tsk") }),
+    await getStorage().listAttachments({ projectId: await queryProject(url), taskId: queryId(url, "taskId", "tsk") }),
   );
 });
 
@@ -27,16 +28,15 @@ export const POST = handle(async (req) => {
   const projectId = form.get("projectId");
   const taskId = form.get("taskId");
   if (!(file instanceof File)) throw new HttpError(400, '"file" is required');
-  if (typeof projectId !== "string" || !ID_RE.test(projectId) || !projectId.startsWith("prj_")) {
-    throw new HttpError(400, '"projectId" must be an id like prj_xxxxxxxx');
-  }
+  assertAllowedByDenylist(file.name);
+  const project = await resolveProjectRef("projectId", typeof projectId === "string" ? projectId : "");
   if (taskId !== null && taskId !== "" && (typeof taskId !== "string" || !ID_RE.test(taskId) || !taskId.startsWith("tsk_"))) {
     throw new HttpError(400, '"taskId" must be an id like tsk_xxxxxxxx');
   }
   if (file.size > MAX_BYTES) throw new HttpError(413, `${file.name} is ${humanSize(file.size)} — the limit is ${humanSize(MAX_BYTES)}`);
   if (file.size === 0) throw new HttpError(400, `${file.name || "File"} is empty`);
   const att = await getStorage().createAttachment({
-    projectId,
+    projectId: project,
     taskId: typeof taskId === "string" && taskId ? taskId : null,
     filename: file.name,
     // No type from the browser (or a generic one): the extension decides. Never trusted for

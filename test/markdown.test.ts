@@ -7,6 +7,7 @@ import { tempStore, type TempStore } from "./helpers.ts";
 
 const project: Project = {
   id: "prj_abc123",
+  codename: "atlas",
   name: "Atlas",
   description: "# Goals\nShip it.",
   status: "active",
@@ -24,6 +25,7 @@ const task: Task = {
   priority: "high",
   deadline: "2027-01-15",
   assignees: [{ kind: "self", name: "me" }, { kind: "agent", name: "claude" }],
+  tickets: [],
   createdAt: "2026-12-02T10:00:00.000Z",
   updatedAt: "2026-12-21T10:00:00.000Z",
 };

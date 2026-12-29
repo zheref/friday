@@ -1,10 +1,13 @@
 "use client";
 
+import { Inbox, type LucideIcon } from "lucide-react";
 import { createContext, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
 import { deadlineLabel } from "@/lib/dates";
 import { todayClock } from "@/lib/today";
-import type { Assignee, AssigneeKind, ProjectStatus, TaskPriority, TaskStatus } from "@/lib/storage/types";
+import type { Assignee, AssigneeKind, TaskPriority, TaskStatus } from "@/lib/storage/types";
+
+import { Glyph, PRIORITY_ICON } from "./icons";
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   todo: "To do",
@@ -13,22 +16,6 @@ export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   done: "Done",
   cancelled: "Cancelled",
 };
-
-const STATUS_COLOR: Record<TaskStatus | ProjectStatus, string> = {
-  todo: "bg-muted",
-  in_progress: "bg-cyan shadow-[0_0_8px_rgb(34_211_238/0.6)]",
-  blocked: "bg-danger",
-  done: "bg-ok",
-  cancelled: "bg-line-strong",
-  active: "bg-cyan shadow-[0_0_8px_rgb(34_211_238/0.6)]",
-  paused: "bg-amber",
-  completed: "bg-ok",
-  archived: "bg-line-strong",
-};
-
-export function Dot({ status }: { status: TaskStatus | ProjectStatus }) {
-  return <span aria-hidden className={`inline-block size-2 shrink-0 rounded-full ${STATUS_COLOR[status]}`} />;
-}
 
 const PRIORITY_STYLE: Record<TaskPriority, string> = {
   urgent: "border-amber/50 bg-amber/15 text-amber",
@@ -39,14 +26,20 @@ const PRIORITY_STYLE: Record<TaskPriority, string> = {
 
 export function PriorityBadge({ priority }: { priority: TaskPriority }) {
   return (
-    <span className={`rounded border px-1.5 py-px font-mono text-[10px] uppercase tracking-wider ${PRIORITY_STYLE[priority]}`}>
-      {priority}
+    <span className={`inline-flex min-w-0 max-w-full items-center gap-0.5 rounded border py-px pl-1 pr-1.5 font-mono text-[10px] uppercase tracking-wider ${PRIORITY_STYLE[priority]}`}>
+      <Glyph icon={PRIORITY_ICON[priority]} />
+      <span className="min-w-0 truncate">{priority}</span>
     </span>
   );
 }
 
-export function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="rounded-lg border border-dashed border-line px-6 py-10 text-center text-sm text-muted">{children}</div>;
+export function Empty({ children, icon = Inbox }: { children: React.ReactNode; icon?: LucideIcon }) {
+  return (
+    <div className="rounded-lg border border-dashed border-line px-6 py-10 text-center text-sm text-muted">
+      <Glyph icon={icon} md className="mx-auto mb-2 opacity-70" />
+      {children}
+    </div>
+  );
 }
 
 /** The local calendar day, kept current across midnight (lib/today.ts): re-renders when it changes. */
@@ -61,17 +54,20 @@ export function deadlineInfo(deadline: string | null): { text: string; tone: str
 
 const ASSIGNEE_TONE: Record<AssigneeKind, string> = { agent: "text-cyan/80", self: "text-amber/80", person: "text-ink-2" };
 
+/** Short labels keep their width, so a long neighbour is the one that gives way. */
+export const isShortLabel = (s: string) => s.length <= 10;
+
 export function Assignees({ assignees, max = 3 }: { assignees: Assignee[]; max?: number }) {
   if (!assignees.length) return null;
   const extra = assignees.length - max;
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden">
       {assignees.slice(0, max).map((a) => (
-        <span key={`${a.kind}:${a.name}`} className={`truncate text-[11px] ${ASSIGNEE_TONE[a.kind]}`} title={`${a.kind}: ${a.name}`}>
+        <span key={`${a.kind}:${a.name}`} className={`min-w-0 max-w-full truncate text-[11px] ${isShortLabel(a.name) ? "shrink-0" : ""} ${ASSIGNEE_TONE[a.kind]}`} title={`${a.kind}: ${a.name}`}>
           @{a.name}
         </span>
       ))}
-      {extra > 0 && <span className="text-[11px] text-muted">+{extra}</span>}
+      {extra > 0 && <span className="shrink-0 text-[11px] text-muted">+{extra}</span>}
     </span>
   );
 }

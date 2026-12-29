@@ -1,4 +1,5 @@
 // Browser-side REST client for /api/v1. The UI uses exactly the API agents use.
+import type { UserHistoryKind } from "./history";
 import type {
   Attachment,
   Decision,
@@ -7,6 +8,8 @@ import type {
   ProjectContext,
   ProjectLink,
   Task,
+  TaskHistoryEntry,
+  TaskTicket,
 } from "./storage/types";
 
 import { OFFLINE_WRITE_MESSAGE, serverMaybeReachable as reachable, WorkspaceEpoch, writeBlocked } from "./client-store";
@@ -196,6 +199,14 @@ export const api = {
   createTask: (input: Partial<Task> & { projectId: string; title: string }) => call<Task>("/tasks", { method: "POST", body: body(input) }),
   updateTask: (id: string, input: Partial<Task>) => call<Task>(`/tasks/${id}`, { method: "PATCH", body: body(input) }),
   deleteTask: (id: string) => call(`/tasks/${id}`, { method: "DELETE" }),
+  /** `input`: a pasted key or URL (parseTicketReference). */
+  addTicket: (taskId: string, input: { input: string; title?: string }) => call<TaskTicket>(`/tasks/${taskId}/tickets`, { method: "POST", body: body(input) }),
+  removeTicket: (taskId: string, ticketId: string) => call(`/tasks/${taskId}/tickets/${ticketId}`, { method: "DELETE" }),
+  history: (taskId: string, limit: number) => call<TaskHistoryEntry[]>(`/tasks/${taskId}/history?limit=${limit}`),
+  addHistory: (taskId: string, input: { kind: UserHistoryKind; body: string }) => call<TaskHistoryEntry>(`/tasks/${taskId}/history`, { method: "POST", body: body(input) }),
+  updateHistory: (taskId: string, id: string, input: { kind?: UserHistoryKind; body?: string }) =>
+    call<TaskHistoryEntry>(`/tasks/${taskId}/history/${id}`, { method: "PATCH", body: body(input) }),
+  deleteHistory: (taskId: string, id: string) => call(`/tasks/${taskId}/history/${id}`, { method: "DELETE" }),
   exportTask: (id: string) => text(`/tasks/${id}/export`, "Export"),
 
   note: (id: string) => call<Note>(`/notes/${id}`),

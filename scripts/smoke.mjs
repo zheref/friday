@@ -5,6 +5,7 @@
 // data dirs (never ~/.friday-data) in three phases:
 //   1. open server            — health, CRUD, validation, exports, seed, backup, CLI
 //   2. gated, loopback bypass — loopback passes; a non-loopback Host needs a token
+//   2b. HTTPS next to HTTP, privacy denylist
 //   3. gated, FRIDAY_AUTH_LOOPBACK=1 — Bearer, cookie login/logout, CLI --token / exit 4
 //   4. fail-closed — env file without a token; bare `next start` (no trusted wrapper)
 //   5. oldest supported Node (22.13–22.17, when installed) — serve.mjs + CLI really run
@@ -18,6 +19,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -164,6 +166,10 @@ async function boot(tag, env = {}, { bare = false, node = process.execPath } = {
       FRIDAY_ACCESS_TOKEN: "",
       FRIDAY_LAN_ENV_FILE: "",
       FRIDAY_AUTH_LOOPBACK: "",
+      FRIDAY_TLS_CERT: "",
+      FRIDAY_TLS_KEY: "",
+      FRIDAY_TLS_PORT: "",
+      FRIDAY_DENYLIST_FILE: path.join(dataDir, "no-denylist.txt"), // never the developer's own
       NEXT_TELEMETRY_DISABLED: "1",
       ...env,
       FRIDAY_DATA_DIR: dataDir,
@@ -289,6 +295,62 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     r = await api("PATCH", `/tasks/${ids.t}`, { status: "in_progress", assignees: ["agent:claude"] });
     assert.deepEqual(r.json.data.assignees, [{ kind: "agent", name: "claude" }]);
     assert.equal((await api("GET", `/tasks?status=in_progress&projectId=${ids.a}`)).json.data.length, 1);
+  });
+
+  await step("codenames: derived, set, unique; work in place of the id everywhere", async () => {
+    const a = (await api("GET", `/projects/${ids.a}`)).json.data;
+    assert.match(a.codename, /^smoke-alpha(-\d+)?$/);
+    ids.code = `smoke-${Date.now().toString(36)}`;
+    assert.equal((await api("PATCH", `/projects/${ids.a}`, { codename: ids.code })).json.data.codename, ids.code);
+    assert.equal((await api("PATCH", `/projects/${ids.b}`, { codename: ids.code })).status, 409);
+    assert.equal((await api("PATCH", `/projects/${ids.b}`, { codename: "Not Valid" })).status, 400);
+    assert.equal((await api("GET", `/projects/${ids.code}`)).json.data.id, ids.a);
+    assert.ok((await api("GET", `/tasks?projectId=${ids.code}`)).json.data.some((t) => t.id === ids.t));
+    assert.match((await api("GET", `/export?projectIds=${ids.code}`)).text, /Smoke Alpha/);
+    assert.equal((await api("GET", "/projects/no-such-codename")).status, 404);
+  });
+
+  await step("tickets: link by key and URL, on the task, duplicate 409, unlink", async () => {
+    let r = await api("POST", `/tasks/${ids.t}/tickets`, { input: "https://github.com/acme/widgets/pull/45", title: "Retry" });
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.json.data.key, "acme/widgets#45");
+    r = await api("POST", `/tasks/${ids.t}/tickets`, { input: "ABC-123" });
+    assert.equal(r.json.data.provider, "jira");
+    assert.equal((await api("POST", `/tasks/${ids.t}/tickets`, { input: "ABC-123" })).status, 409);
+    assert.equal((await api("POST", `/tasks/${ids.t}/tickets`, { input: "not a ticket" })).status, 400);
+    assert.equal((await api("GET", `/tasks/${ids.t}`)).json.data.tickets.length, 2);
+    assert.equal((await api("DELETE", `/tasks/${ids.t}/tickets/${r.json.data.id}`)).status, 200);
+    assert.equal((await api("GET", `/tasks/${ids.t}/tickets`)).json.data.length, 1);
+  });
+
+  await step("history: events recorded, comment, edit, soft delete, Catch up in the export", async () => {
+    const h = `/tasks/${ids.t}/history`;
+    const events = (await api("GET", `${h}?kind=event`)).json.data.map((e) => e.body);
+    assert.ok(events.includes("Status changed from todo to in progress"), events.join(" | "));
+    assert.ok(events.some((e) => e.startsWith("Ticket unlinked: ABC-123")));
+    const b = (await api("POST", h, { kind: "blocker", body: "Waiting for access" })).json.data;
+    const c = (await api("POST", h, { body: "typo" })).json.data;
+    assert.equal((await api("PATCH", `${h}/${c.id}`, { body: "fixed" })).json.data.body, "fixed");
+    assert.equal((await api("DELETE", `${h}/${c.id}`)).status, 200);
+    assert.equal((await api("GET", h)).json.data[0].id, b.id, "newest first, without the deleted one");
+    const md = (await api("GET", `/tasks/${ids.t}/export`)).text;
+    assert.match(md, /\*\*Ticket:\*\* \[acme\/widgets#45\]\(https:\/\/github\.com/);
+    assert.match(md, /## Catch up[\s\S]*Blocker:\*\* Waiting for access/);
+  });
+
+  await step("cli: codename lookup, tickets, comment, history", async () => {
+    const env = { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN ?? "" };
+    const j = (args) => JSON.parse(cli(base, args, env));
+    assert.equal(j(["projects", "get", ids.code]).id, ids.a);
+    assert.ok(j(["tasks", "list", "--project", ids.code]).length >= 1);
+    const k = j(["tickets", "add", ids.t, "XYZ-9", "--title", "Follow-up"]);
+    assert.equal(j(["tasks", "ticket", "list", ids.t]).length, 2);
+    assert.equal(j(["tasks", "ticket", "remove", ids.t, k.id]).deleted, true);
+    const e = j(["tasks", "comment", ids.t, "Scope grew", "--kind", "scope"]);
+    assert.equal(e.kind, "scope");
+    assert.equal(j(["tasks", "history", "edit", ids.t, e.id, "Scope shrank"]).body, "Scope shrank");
+    assert.equal(j(["tasks", "history", "delete", ids.t, e.id]).deleted, true);
+    assert.equal(j(["tasks", "history", "list", ids.t, "--kind", "scope", "--include-deleted"]).length, 1);
   });
 
   await step("notes + decisions + links", async () => {
@@ -457,7 +519,8 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     assert.equal(again.text, r.text, "deterministic");
     r = await api("GET", "/export?download");
     assert.equal(r.headers.get("content-disposition"), 'attachment; filename="friday-bundle.md"');
-    assert.equal((await api("GET", "/export?projectIds=nope")).status, 400);
+    assert.equal((await api("GET", "/export?projectIds=Not_A_Ref")).status, 400);
+    assert.equal((await api("GET", "/export?projectIds=no-such-codename")).status, 404);
     assert.equal((await api("GET", `/export?projectIds=${ids.a},prj_missing1`)).status, 404);
     const dup = await api("POST", "/links", { fromProjectId: ids.b, toProjectId: ids.a, kind: "depends_on" });
     assert.equal(dup.status, 201, "the reverse of a directional link is a different relationship");
@@ -771,6 +834,89 @@ async function phaseGatedLoopback(token) {
   }
 }
 
+// ---- phase 2b: HTTPS next to HTTP, and the privacy denylist ------------------------
+
+/** One HTTPS request that trusts only `ca`. */
+function tlsRequest(port, ca, method, p, { body, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.request({ host: "127.0.0.1", port, path: p, method, ca, headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers } }, (res) => {
+      let text = "";
+      res.on("data", (d) => (text += d));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text }));
+    });
+    req.on("error", reject);
+    req.end(body ? JSON.stringify(body) : undefined);
+  });
+}
+
+async function phaseTls(token) {
+  const dir = tmpDir("tls");
+  const [cert, key, deny, envFile] = ["cert.pem", "key.pem", "denylist.txt", "lan.env"].map((f) => path.join(dir, f));
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
+  } catch {
+    console.log("  – skipped: openssl can't create a test certificate here");
+    return;
+  }
+  const port = await freePort();
+  fs.writeFileSync(envFile, `FRIDAY_ACCESS_TOKEN="${token}"\nFRIDAY_AUTH_LOOPBACK=1\nFRIDAY_TLS_CERT=${cert}\nFRIDAY_TLS_KEY=${key}\nFRIDAY_TLS_PORT=${port}\n`, { mode: 0o600 });
+  fs.writeFileSync(deny, "# protected\n\nZorblatt Industries\n");
+  // Empty strings mean "unset" here, so the env file's values apply.
+  const srv = await boot("tls", { FRIDAY_LAN_ENV_FILE: envFile, FRIDAY_DENYLIST_FILE: deny });
+  const ca = fs.readFileSync(cert);
+  const auth = { authorization: `Bearer ${token}` };
+  try {
+    await step("https: served next to http, behind the same gate", async () => {
+      assert.match(srv.log(), new RegExp(`friday ready on https://127\\.0\\.0\\.1:${port}`));
+      assert.equal((await tlsRequest(port, ca, "GET", "/api/v1/health")).status, 200);
+      assert.equal((await tlsRequest(port, ca, "GET", "/api/v1/projects")).status, 401);
+      assert.equal((await client(srv.base)("GET", "/health")).status, 200, "http still answers");
+    });
+    await step("https: the session cookie is Secure there, and not over http (whatever the client claims)", async () => {
+      const s = await tlsRequest(port, ca, "POST", "/api/v1/auth/login", { body: { token } });
+      assert.equal(s.status, 200, s.text);
+      assert.match(String(s.headers["set-cookie"]), /; Secure/);
+      const cookie = String(s.headers["set-cookie"]).split(";")[0];
+      assert.equal((await tlsRequest(port, ca, "GET", "/api/v1/projects", { headers: { cookie } })).status, 200);
+      const p = await client(srv.base)("POST", "/auth/login", { token }, { "x-forwarded-proto": "https" });
+      assert.equal(p.status, 200);
+      assert.doesNotMatch(p.headers.get("set-cookie") ?? "", /Secure/);
+    });
+    await step("https: same-origin browser writes pass, cross-site ones don't; the worker and manifest are served", async () => {
+      const write = (origin) => tlsRequest(port, ca, "POST", "/api/v1/projects", { body: { name: "Over TLS" }, headers: { ...auth, origin } });
+      assert.equal((await write(`https://127.0.0.1:${port}`)).status, 201);
+      assert.equal((await write("https://evil.example")).status, 403);
+      for (const p of ["/sw.js", "/manifest.webmanifest"]) assert.equal((await tlsRequest(port, ca, "GET", p)).status, 200, p);
+    });
+    await step("denylist: a protected name is refused (422, not echoed); edits apply without a restart", async () => {
+      const api = client(srv.base, auth);
+      const r = await api("POST", "/projects", { name: "Site for ZORBLATT industries" });
+      assert.equal(r.status, 422);
+      assert.match(r.json.error.message, /privacy denylist/);
+      assert.doesNotMatch(r.text, /zorblatt/i);
+      const fd = new FormData();
+      fd.set("file", new File(["x"], "zorblatt industries.txt"));
+      fd.set("projectId", "over-tls");
+      assert.equal((await api("POST", "/attachments", fd)).status, 422);
+      assert.ok(!(await api("GET", "/projects")).text.includes("ZORBLATT"));
+      fs.writeFileSync(deny, "# nothing protected any more\n");
+      assert.equal((await api("POST", "/projects", { name: "Zorblatt Industries" })).status, 201);
+    });
+  } finally {
+    await stop(srv);
+  }
+
+  const broken = await boot("tls-broken", { FRIDAY_TLS_CERT: path.join(dir, "missing.pem"), FRIDAY_TLS_KEY: key });
+  try {
+    await step("https: an unusable certificate turns off HTTPS only, and says why", async () => {
+      assert.match(broken.log(), /HTTPS is off — FRIDAY_TLS_CERT could not be read \(ENOENT\)/);
+      assert.equal((await client(broken.base)("GET", "/projects")).status, 200);
+    });
+  } finally {
+    await stop(broken);
+  }
+}
+
 // ---- phase 3: gated, loopback must authenticate too --------------------------------
 
 async function phaseGatedStrict(token) {
@@ -985,6 +1131,8 @@ try {
     await phaseM5();
     console.log("Friday smoke — phase 2: access gate with loopback bypass");
     await phaseGatedLoopback(token);
+    console.log("Friday smoke — phase 2b: HTTPS next to HTTP, privacy denylist");
+    await phaseTls(token);
     console.log("Friday smoke — phase 3: access gate, loopback must authenticate (env file)");
     await phaseGatedStrict(token);
     console.log("Friday smoke — phase 4: fail-closed (tokenless env file, bare next start)");

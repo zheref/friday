@@ -35,7 +35,7 @@ export const POST = handle(
     const early = throttled(); // cheap rejection before reading the body
     if (early) return early;
 
-    const body = await readJson(req, { allowed: ["token"], maxBytes: 4096 });
+    const body = await readJson(req, { allowed: ["token"], maxBytes: 4096, denylist: false });
     // Check again AFTER the await: from here to recordLoginFailure() there is no await, so
     // check + verify + record is atomic and concurrent attempts can't all slip past the limit.
     const late = throttled();

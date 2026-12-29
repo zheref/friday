@@ -2,7 +2,8 @@
 // Pure functions — no storage access — so they are trivially testable. Deterministic: the same
 // records always give byte-identical Markdown (explicit orderings with id tie-breaks, no clock).
 
-import type { Attachment, Decision, Note, Project, ProjectContext, Task, TaskStatus } from "./storage/types";
+import { HISTORY_LABEL } from "./history";
+import type { Attachment, Decision, Note, Project, ProjectContext, Task, TaskHistoryEntry, TaskStatus, TaskTicket } from "./storage/types";
 
 const STATUS_LABEL: Record<TaskStatus, string> = {
   in_progress: "In progress",
@@ -77,6 +78,37 @@ function demote(md: string, by: number) {
 const assigneeText = (t: Task) =>
   t.assignees.length ? t.assignees.map((a) => `${a.name} (${a.kind})`).join(", ") : "unassigned";
 
+/** "[ABC-123](url) (jira) — title, owner/repo#45 (github)" */
+function ticketText(tickets: TaskTicket[]) {
+  return tickets
+    .map((t) => {
+      const ref = t.url ? `[${t.key}](${t.url.replace(/\(/g, "%28").replace(/\)/g, "%29")})` : t.key;
+      return `${ref} (${t.provider})${t.title ? ` — ${oneLine(t.title)}` : ""}`;
+    })
+    .join(", ");
+}
+const ticketLine = (t: Task) => (t.tickets.length ? [`- **Ticket:** ${ticketText(t.tickets)}`] : []);
+
+export const CATCH_UP_ENTRIES = 10;
+const CATCH_UP_BLOCKERS = 3;
+
+/** One history entry as a list item; later lines are indented so they stay inside it. */
+function historyItem(h: TaskHistoryEntry) {
+  const at = `${h.createdAt.slice(0, 10)} ${h.createdAt.slice(11, 16)} UTC`;
+  return `- **${at} · ${HISTORY_LABEL[h.kind]}:** ${demote(h.body, 2).replace(/\n(?=[^\n])/g, "\n  ")}`;
+}
+
+/** What happened lately, newest first: the latest blockers on their own, then the latest entries. */
+function catchUp(history: TaskHistoryEntry[]): string[] {
+  const live = history.filter((h) => !h.deletedAt).sort((a, b) => desc(a.createdAt, b.createdAt) || byId(a, b));
+  if (!live.length) return [];
+  const out = ["", "## Catch up"];
+  const blockers = live.filter((h) => h.kind === "blocker").slice(0, CATCH_UP_BLOCKERS);
+  if (blockers.length) out.push("", "**Blockers**", "", ...blockers.map(historyItem), "", "**Latest activity**");
+  out.push("", ...live.slice(0, CATCH_UP_ENTRIES).map(historyItem));
+  return out;
+}
+
 function attachmentLine(a: Attachment) {
   return `- ${codeSpan(a.filename)} — ${humanSize(a.size)}, ${a.mimeType} (id: \`${a.id}\`)`;
 }
@@ -87,6 +119,7 @@ function taskBlock(t: Task, level: number, attachments: Attachment[] = []) {
     `${h} ${oneLine(t.title)}`,
     "",
     `- **ID:** \`${t.id}\``,
+    ...ticketLine(t),
     `- **Status:** ${STATUS_LABEL[t.status]} · **Priority:** ${t.priority}`,
     `- **Deadline:** ${day(t.deadline)}`,
     `- **Assignees:** ${assigneeText(t)}`,
@@ -97,17 +130,19 @@ function taskBlock(t: Task, level: number, attachments: Attachment[] = []) {
   return lines.join("\n");
 }
 
-export function taskToMarkdown(task: Task, project: Project | null, attachments: Attachment[] = []): string {
+export function taskToMarkdown(task: Task, project: Project | null, attachments: Attachment[] = [], history: TaskHistoryEntry[] = []): string {
   const head = [
     `# Task: ${oneLine(task.title)}`,
     "",
     `- **ID:** \`${task.id}\``,
+    ...ticketLine(task),
     `- **Project:** ${project ? `${oneLine(project.name)} (\`${project.id}\`)` : `\`${task.projectId}\``}`,
     `- **Status:** ${STATUS_LABEL[task.status]}`,
     `- **Priority:** ${task.priority}`,
     `- **Deadline:** ${day(task.deadline)}`,
     `- **Assignees:** ${assigneeText(task)}`,
     `- **Created:** ${day(task.createdAt)} · **Updated:** ${day(task.updatedAt)}`,
+    ...catchUp(history),
     "",
     "## Description",
     "",
@@ -163,6 +198,7 @@ function projectBody(ctx: ProjectContext): string {
     `# Project: ${oneLine(p.name)}`,
     "",
     `- **ID:** \`${p.id}\``,
+    `- **Codename:** \`${p.codename}\``,
     `- **Status:** ${p.status}`,
     `- **Tasks:** ${open} open / ${tasks.length} total · **Notes:** ${notes.length} · **Decisions:** ${decisions.length}`,
     `- **Created:** ${day(p.createdAt)} · **Updated:** ${day(p.updatedAt)}`,

@@ -4,8 +4,9 @@
 //   GET /api/v1/tasks   ?priority=high,urgent  ?due=overdue|today|week|none  ?today=YYYY-MM-DD
 //                       ?tz=America/Bogota (IANA zone datetime deadlines are read in)
 //                       ?assignee=none  (unassigned; joins the existing kind / kind:name forms)
-//   GET /api/v1/search  ?q=  ?types=task,note,…  ?projectId=prj_…  ?limit=1..200
+//   GET /api/v1/search  ?q=  ?types=task,note,…  ?projectId=prj_… or codename  ?limit=1..200
 
+import { isProjectRef } from "./codename";
 import { DUE_FILTERS, type DueFilter, isTimeZone, isYmd, localYmd, ymdIn } from "./dates";
 import { SEARCH_TYPES, type SearchType } from "./search";
 import { TASK_PRIORITIES, type TaskPriority } from "./storage/types";
@@ -63,15 +64,13 @@ export interface SearchQuery {
   limit: number;
 }
 
-const ID_RE = /^prj_[A-Za-z0-9_-]{4,64}$/;
-
 export function parseSearchQuery(p: URLSearchParams): SearchQuery {
   const q = (p.get("q") ?? "").trim();
   if (!q) throw new QueryError('"q" is required');
   if (q.length > MAX_QUERY) throw new QueryError(`"q" exceeds ${MAX_QUERY} characters`);
   const types = csv(p, "types", SEARCH_TYPES);
   const projectId = p.get("projectId") ?? undefined;
-  if (projectId !== undefined && !ID_RE.test(projectId)) throw new QueryError('"projectId" must be an id like prj_xxxxxxxx');
+  if (projectId !== undefined && !isProjectRef(projectId)) throw new QueryError('"projectId" must be a project id like prj_xxxxxxxx or a codename');
   const limitRaw = p.get("limit");
   let limit = 50;
   if (limitRaw !== null) {

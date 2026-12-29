@@ -14,7 +14,7 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-import { type AccessConfig, loadAccessConfig, REMOTE_ADDR_HEADER } from "./access-config.mjs";
+import { type AccessConfig, loadAccessConfig, REMOTE_ADDR_HEADER, trustedWrapperActive } from "./access-config.mjs";
 
 // Config loading lives in plain JS so scripts/serve.mjs can use it on any supported Node.
 export {
@@ -157,8 +157,13 @@ export function decideAccess(headers: Headers, cfg: AccessConfig): AccessDecisio
   return { allowed: false, status: 401, reason: "Authentication required" };
 }
 
-/** Whether to mark cookies Secure: only when the client actually spoke HTTPS to us. */
-export function isHttps(req: Request): boolean {
+/**
+ * Whether to mark cookies Secure: only when the client actually spoke HTTPS to us. Under
+ * scripts/serve.mjs that is the listener's own stamp (overwritten on every request, like the
+ * address); without it the header is client-controlled and only the URL counts.
+ */
+export function isHttps(req: Request, trustedProto = trustedWrapperActive()): boolean {
+  if (trustedProto) return req.headers.get("x-forwarded-proto") === "https";
   try {
     return new URL(req.url).protocol === "https:";
   } catch {

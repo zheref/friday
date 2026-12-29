@@ -17,7 +17,10 @@ register("./resolve-hooks.mjs", import.meta.url);
 for (const name of [
   "FRIDAY_ACCESS_TOKEN", "FRIDAY_LAN_ENV_FILE", "FRIDAY_AUTH_LOOPBACK", "FRIDAY_STORAGE_ADAPTER",
   "FRIDAY_MAX_UPLOAD_MB", "FRIDAY_MAX_BUNDLE_MB", "FRIDAY_MAX_BACKUP_MB", "FRIDAY_URL",
+  "FRIDAY_TLS_CERT", "FRIDAY_TLS_KEY", "FRIDAY_TLS_PORT",
 ]) delete process.env[name];
 const dataDir = mkdtempSync(path.join(os.tmpdir(), "friday-test-data-"));
 process.env.FRIDAY_DATA_DIR = dataDir;
+// Never the developer's own ~/.config/friday/denylist.txt: a term in it would turn writes into 422s.
+process.env.FRIDAY_DENYLIST_FILE = path.join(dataDir, "no-denylist.txt");
 process.on("exit", () => rmSync(dataDir, { recursive: true, force: true }));
