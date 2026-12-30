@@ -281,7 +281,7 @@ describe("storage", () => {
       raw.exec("PRAGMA user_version = 6");
       raw.close();
       assert.deepEqual(await t.reopen().getTask(old.id), want);
-      assert.equal((await t.store.health()).schemaVersion, 8);
+      assert.equal((await t.store.health()).schemaVersion, 9);
       await t.store.updateTask(old.id, { category: "Backend" });
       t.store.close();
       const again = new DatabaseSync(t.dbPath);

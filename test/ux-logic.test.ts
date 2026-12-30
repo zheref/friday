@@ -26,13 +26,13 @@ function task(over: Partial<Task> = {}): Task {
     priority: "medium",
     deadline: null,
     assignees: [],
-    tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [],
+    tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [], subtasks: [],
     createdAt: TS,
     updatedAt: TS,
     ...over,
   };
 }
-const project = (id: string, name: string, description = ""): Project => ({ id, codename: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, description, status: "active", metadata: {}, createdAt: TS, updatedAt: TS });
+const project = (id: string, name: string, description = ""): Project => ({ id, codename: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, description, status: "active", metadata: {}, viewMode: "list", createdAt: TS, updatedAt: TS });
 const filters = (over: Partial<TaskFilters> = {}): TaskFilters => ({ ...DEFAULT_FILTERS, ...over });
 const ids = (ts: { id: string }[]) => ts.map((t) => t.id);
 

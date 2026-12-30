@@ -417,6 +417,66 @@ async function phaseOpen(base, { external = false, dataDir = null } = {}) {
     assert.equal((await api("GET", `/recurring/${id}`)).status, 404);
   });
 
+  await step("recurring toggle: done and open again, seen by the item's timeline", async () => {
+    const { id } = (await api("POST", `/projects/${ids.code}/recurring`, { title: "Toggle me", cadence: "daily", timezone: "UTC" })).json.data;
+    const now = async () => (await api("GET", `/recurring/${id}`)).json.data.timeline.find((o) => o.periodKey === o.today);
+    const { periodKey } = await now();
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await now()).state, "due");
+      assert.equal((await api("POST", `/recurring/${id}/occurrences`, { status: "done", periodKey })).status, 201);
+      assert.equal((await now()).state, "done");
+      assert.equal((await api("DELETE", `/recurring/${id}/occurrences/${periodKey}`)).status, 200);
+    }
+    assert.equal((await api("DELETE", `/recurring/${id}`)).status, 200);
+  });
+
+  await step("subtasks: add, bulk, mark, unmark, rename, reorder, remove, export (API and CLI)", async () => {
+    const env = { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN ?? "" };
+    const j = (args) => JSON.parse(cli(base, args, env));
+    const at = `/tasks/${ids.t}/subtasks`;
+    const list = async () => (await api("GET", at)).json.data.map((s) => `${s.done ? "x" : "-"}${s.title}`);
+    const one = await api("POST", at, { title: "One" });
+    assert.equal(one.status, 201, one.text);
+    assert.equal((await api("POST", at, { titles: ["Two", "Three"] })).json.data.length, 2);
+    assert.equal((await api("POST", at, { items: [{ title: "Four", done: true }] })).status, 201);
+    assert.deepEqual(await list(), ["-One", "-Two", "-Three", "xFour"]);
+    for (const bad of [{}, { title: " " }, { titles: [] }, { title: "a", titles: ["b"] }, { items: [{ name: "x" }] }]) assert.equal((await api("POST", at, bad)).status, 400, JSON.stringify(bad));
+    const status = (await api("GET", `/tasks/${ids.t}`)).json.data.status;
+    const s = (await api("GET", at)).json.data;
+    for (const x of s) assert.equal((await api("POST", `${at}/${x.id}/done`)).json.data.done, true);
+    assert.equal((await api("GET", `/tasks/${ids.t}`)).json.data.status, status, "finishing every subtask doesn't complete the task");
+    assert.equal((await api("POST", `${at}/${s[0].id}/undone`)).json.data.done, false);
+    assert.equal((await api("PATCH", `${at}/${s[0].id}`, { title: "First", position: 3 })).json.data.position, 3);
+    assert.deepEqual(await list(), ["xTwo", "xThree", "xFour", "-First"]);
+    assert.equal((await api("POST", `${at}/reorder`, { ids: [s[0].id] })).status, 400, "every id is needed");
+    assert.equal((await api("POST", `${at}/reorder`, { ids: s.map((x) => x.id) })).status, 200);
+    assert.deepEqual(await list(), ["-First", "xTwo", "xThree", "xFour"]);
+    const md = (await api("GET", `/tasks/${ids.t}/export`)).text;
+    assert.ok(md.includes("**Progress:** 3/4 subtasks (75%)") && md.includes("- [ ] First\n- [x] Two"), md);
+    assert.equal((await api("GET", `/projects/${ids.a}?include=context`)).json.data.tasks.find((t) => t.id === ids.t).subtasks.length, 4);
+    const added = j(["subtask", "add", ids.t, "Five", "Six"]);
+    assert.equal(j(["subtask", "done", ids.t, added[0].id]).done, true);
+    assert.equal(j(["subtask", "undone", ids.t, added[0].id]).done, false);
+    assert.equal(j(["subtasks", "update", ids.t, added[1].id, "--position", "0"]).position, 0);
+    j(["subtask", "reorder", ids.t, ...j(["subtask", "list", ids.t]).map((x) => x.id).reverse()]);
+    for (const x of j(["subtask", "list", ids.t])) assert.equal(j(["subtask", "remove", ids.t, x.id]).deleted, true);
+    assert.deepEqual(await list(), []);
+    assert.ok((await api("GET", `/tasks/${ids.t}/history?kind=event`)).json.data.some((e) => e.body === "Subtask done: One"));
+  });
+
+  await step("project viewMode: list by default, saved, refused when unknown (API and CLI)", async () => {
+    const p = `/projects/${ids.code}`;
+    const mode = async () => (await api("GET", p)).json.data.viewMode;
+    assert.equal(await mode(), "list");
+    assert.equal((await api("PATCH", p, { viewMode: "board" })).json.data.viewMode, "board");
+    assert.equal(await mode(), "board");
+    assert.equal((await api("GET", "/projects")).json.data.find((x) => x.id === ids.a).viewMode, "board");
+    assert.equal((await api("PATCH", p, { viewMode: "grid" })).status, 400);
+    const env = { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN ?? "" };
+    assert.equal(JSON.parse(cli(base, ["project", "update", ids.code, "--view", "list"], env)).viewMode, "list");
+    assert.equal(JSON.parse(cli(base, ["project", "update", ids.code, "--view", "board"], env)).viewMode, "board");
+  });
+
   await step("cli: codename lookup, tickets, comment, history", async () => {
     const env = { FRIDAY_ACCESS_TOKEN: process.env.FRIDAY_ACCESS_TOKEN ?? "" };
     const j = (args) => JSON.parse(cli(base, args, env));

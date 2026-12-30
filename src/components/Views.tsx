@@ -24,7 +24,7 @@ import type { Project, Task } from "@/lib/storage/types";
 import { toggledStatus } from "@/lib/task-status.mjs";
 
 import { TicketChips } from "./Tickets";
-import { Assignees, Empty, isShortLabel, PriorityBadge, StatusWord, TASK_STATUS_LABEL, useToday } from "./ui";
+import { Assignees, Empty, isShortLabel, PriorityBadge, StatusWord, TASK_STATUS_LABEL, TaskProgress, useToday } from "./ui";
 
 interface ViewProps {
   tasks: Task[];
@@ -63,6 +63,7 @@ function TaskLine({ task, projectName, onPatch, onOpen, children }: { task: Task
           <TicketChips tickets={task.tickets} max={1} />
         </span>
       </button>
+      <TaskProgress task={task} className="w-20 shrink-0" />
       {children}
       <span className="shrink-0">
         <PriorityBadge priority={task.priority} />

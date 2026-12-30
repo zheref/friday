@@ -92,16 +92,36 @@ export function TitleField({ editing, value, saving, onEdit, onChange, onSave, o
   );
 }
 
-export function BodyField({ editing, value, saving, onEdit, onChange, onSave, onCancel, editRef }: InlineFieldProps) {
+interface BodyFieldProps extends InlineFieldProps {
+  /** What it is called: "body" of a task, "notes" of a recurring item. */
+  what?: string;
+  empty?: string;
+  placeholder?: string;
+}
+
+export function BodyField({
+  editing,
+  value,
+  saving,
+  onEdit,
+  onChange,
+  onSave,
+  onCancel,
+  editRef,
+  what = "body",
+  empty = "No description. Click to add one.",
+  placeholder = "Context, acceptance criteria, - [ ] checklists, links…",
+}: BodyFieldProps) {
+  const label = what[0].toUpperCase() + what.slice(1);
   if (!editing) {
     return (
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
-          <span className="label">Body</span>
-          <EditButton what="body" onEdit={onEdit} editRef={editRef} />
+          <span className="label">{label}</span>
+          <EditButton what={what} onEdit={onEdit} editRef={editRef} />
         </div>
         <div className="min-w-0 cursor-text break-words rounded-md border border-line bg-surface-2/50 px-4 py-3 [overflow-wrap:anywhere]" onClick={(e) => clickToEdit(e, onEdit)} data-task-body>
-          {value.trim() ? <MarkdownView source={value} /> : <p className="text-sm text-muted">No description. Click to add one.</p>}
+          {value.trim() ? <MarkdownView source={value} /> : <p className="text-sm text-muted">{empty}</p>}
         </div>
       </div>
     );
@@ -117,8 +137,8 @@ export function BodyField({ editing, value, saving, onEdit, onChange, onSave, on
         onSave();
       }}
     >
-      <MarkdownEditor autoFocus label="Body" value={value} placeholder="Context, acceptance criteria, - [ ] checklists, links…" onChange={onChange} />
-      <Actions what="body" saving={saving} onSave={onSave} onCancel={onCancel} keys="⌘↵" />
+      <MarkdownEditor autoFocus label={label} value={value} placeholder={placeholder} onChange={onChange} />
+      <Actions what={what} saving={saving} onSave={onSave} onCancel={onCancel} keys="⌘↵" />
     </div>
   );
 }

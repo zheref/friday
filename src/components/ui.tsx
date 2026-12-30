@@ -4,9 +4,10 @@ import { Inbox, type LucideIcon } from "lucide-react";
 import { createContext, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
 import { deadlineLabel } from "@/lib/dates";
+import { taskProgress } from "@/lib/subtasks";
 import { TASK_STATUS_INFO, TASK_STATUS_LABEL } from "@/lib/task-status.mjs";
 import { todayClock } from "@/lib/today";
-import type { Assignee, AssigneeKind, TaskPriority, TaskStatus } from "@/lib/storage/types";
+import type { Assignee, AssigneeKind, Subtask, TaskPriority, TaskStatus } from "@/lib/storage/types";
 
 import { Glyph, PRIORITY_ICON } from "./icons";
 
@@ -18,6 +19,20 @@ const STATUS_TONE = Object.fromEntries(TASK_STATUS_INFO.map((s) => [s.id, s.tone
 export function StatusWord({ status }: { status: TaskStatus }) {
   if (status !== "ongoing" && status !== "reviewing" && status !== "testing") return null;
   return <span className={`shrink-0 text-[11px] ${STATUS_TONE[status]}`}>{TASK_STATUS_LABEL[status]}</span>;
+}
+
+/** How far along a task is: its subtasks ("3/5"), or 0% / 100% without any. Every task shows one. */
+export function TaskProgress({ task, className = "" }: { task: { status: TaskStatus; subtasks: readonly Pick<Subtask, "done">[] }; className?: string }) {
+  const { total, percent, label } = taskProgress(task);
+  const what = total ? `${label} subtasks done` : `${label} done`;
+  return (
+    <span role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label="Progress" aria-valuetext={what} title={what} className={`flex min-w-0 items-center gap-1.5 ${className}`}>
+      <span className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-line">
+        <span className={`block h-full rounded-full transition-[width] ${percent === 100 ? "bg-ok" : "bg-cyan"}`} style={{ width: `${percent}%` }} />
+      </span>
+      <span className="shrink-0 font-mono text-[10px] text-muted">{label}</span>
+    </span>
+  );
 }
 
 const PRIORITY_STYLE: Record<TaskPriority, string> = {

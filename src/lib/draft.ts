@@ -19,6 +19,9 @@ export interface Draft<T extends object> {
 
 export const openDraft = <T extends object>(base: T): Draft<T> => ({ value: base, base, revs: {} });
 
+/** For an input whose text was just sent: empties it, unless something else was typed meanwhile. */
+export const clearSent = (sent: string) => (now: string) => (now === sent ? "" : now);
+
 /** The user edited these fields. */
 export function editDraft<T extends object>(d: Draft<T>, patch: Partial<T>): Draft<T> {
   const revs = { ...d.revs };

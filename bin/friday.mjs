@@ -26,12 +26,13 @@ export const HELP_SECTIONS = {
   backup limits                                the largest backup this server restores, and its format`,
   projects: `  projects list [--status active,paused]
   projects get <id> [--context]                 --context: tasks, notes, decisions, links, attachments too
-  projects create --name <s> [--codename <slug>] [--description <md>] [--status <s>] [--meta key=value ...]
-                                               without --codename, a unique one is derived from the name
-  projects update <id> [--name] [--codename <slug>] [--description] [--status] [--meta key=value ...]
+  projects create --name <s> [--codename <slug>] [--description <md>] [--status <s>] [--view list|board]
+                  [--meta key=value ...]      without --codename, a unique one is derived from the name
+  projects update <id> [--name] [--codename <slug>] [--description] [--status] [--view list|board] [--meta key=value ...]
   projects delete <id>
   projects export <id> [--out file] [--json]   full project context as Markdown (--json: {markdown, context}; --out writes either)
-  Everywhere a project <id> is accepted (--project, --projects, --from, --to too), its codename works as well.`,
+  Everywhere a project <id> is accepted (--project, --projects, --from, --to too), its codename works as well.
+  \`friday project …\` is the same as \`friday projects …\`.`,
   tasks: `  tasks list [--project <id>] [--status pending,ongoing] [--priority high,urgent]
              [--assignee agent | agent:claude | none] [--unassigned] [--due overdue|today|week|none]
              [--today YYYY-MM-DD] [--tz Area/City] [--q text] [--category <s>] [--effort S,M] [--agent <s>]
@@ -52,6 +53,13 @@ export const HELP_SECTIONS = {
   tasks history add <taskId> "text" [--kind <kind>]        text also from --body, --body - (stdin) or --body-file
   tasks history edit <taskId> <entryId> ["text"] [--kind <kind>]
   tasks history delete <taskId> <entryId>      soft delete (events recorded by Friday can't be changed)`,
+  subtasks: `  subtasks list <taskId>                       a task's checklist, in order (\`friday subtask …\` works too)
+  subtasks add <taskId> "title" ["title" ...] [--done]     several titles are added together, in order
+  subtasks update <taskId> <subtaskId> [--title <s>] [--done true|false] [--position <n>]    0 is the first place
+  subtasks done <taskId> <subtaskId>           ticking every subtask doesn't complete the task
+  subtasks undone <taskId> <subtaskId>
+  subtasks remove <taskId> <subtaskId>
+  subtasks reorder <taskId> <subtaskId> <subtaskId> ...    every subtask of the task, in the new order`,
   tickets: `  tickets list <taskId>
   tickets add <taskId> <reference> [--title <s>]
                                                reference: ABC-123, a Jira /browse/ URL, owner/repo#45, or a GitHub
@@ -138,6 +146,7 @@ const COMMAND_SWITCHES = {
   "projects get": ["context"],
   "tasks list": ["unassigned"],
   "tasks history": ["include-deleted"],
+  "subtasks add": ["done"],
 };
 
 /** Positional arguments each command accepts after `<resource> <action>`; anything extra is an error. */
@@ -160,6 +169,7 @@ const MORE_ARGS = {
   "sessions list": 1, "sessions add": 2, "sessions remove": 2,
   "prs list": 1, "prs add": 2, "prs remove": 2,
   "recurring undo": 2,
+  "subtasks list": 1, "subtasks add": Infinity, "subtasks update": 2, "subtasks done": 2, "subtasks undone": 2, "subtasks remove": 2, "subtasks reorder": Infinity,
 };
 /** Commands whose positionals are free text (the search words). */
 const ANY_ARGS = new Set(["search"]);
@@ -169,6 +179,10 @@ export const positionalLimit = (...words) => {
 };
 
 export class UsageError extends Error {}
+
+/** Singular names people type for a resource. */
+const ALIASES = { project: "projects", subtask: "subtasks" };
+const resourceName = (word) => (Object.hasOwn(ALIASES, word) ? ALIASES[word] : word);
 
 /** The first two bare words (resource, action), skipping global switches and value flags. */
 function leadingWords(argv) {
@@ -181,7 +195,7 @@ function leadingWords(argv) {
       if (!k.includes("=") && !GLOBAL_SWITCHES.includes(k)) i++; // value flag: skip its value
       continue;
     }
-    words.push(a);
+    words.push(words.length ? a : resourceName(a));
   }
   return words;
 }
@@ -393,6 +407,13 @@ export const ROUTE_COVERAGE = {
   "GET /tasks/:id/prs": "prs list",
   "POST /tasks/:id/prs": "prs add",
   "DELETE /tasks/:id/prs/:id": "prs remove",
+  "GET /tasks/:id/subtasks": "subtasks list",
+  "POST /tasks/:id/subtasks": "subtasks add",
+  "PATCH /tasks/:id/subtasks/:id": "subtasks update",
+  "DELETE /tasks/:id/subtasks/:id": "subtasks remove",
+  "POST /tasks/:id/subtasks/:id/done": "subtasks done",
+  "POST /tasks/:id/subtasks/:id/undone": "subtasks undone",
+  "POST /tasks/:id/subtasks/reorder": "subtasks reorder",
   "GET /projects/:id/recurring": "recurring list",
   "POST /projects/:id/recurring": "recurring create",
   "GET /recurring/due": "recurring due",
@@ -470,6 +491,37 @@ const taskLinks = (kind, prefix, idName, fields) => ({
   },
   remove: async ({ pos }) => print(await request("DELETE", `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/${kind}/${idArg(pos[1], prefix, idName)}`)),
 });
+
+const checklistPath = (pos) => `/tasks/${idArg(pos[0], "tsk", "<taskId>")}/subtasks`;
+const subtaskPath = (pos) => `${checklistPath(pos)}/${idArg(pos[1], "sub", "<subtaskId>")}`;
+const subtasks = {
+  list: async ({ pos }) => print(await request("GET", checklistPath(pos))),
+  add: async ({ pos, flags }) => {
+    const p = checklistPath(pos);
+    const titles = pos.slice(1);
+    if (!flags["json-body"] && !titles.length) die('missing "title"');
+    const done = flags.done === true ? true : undefined;
+    print(await request("POST", p, { json: jsonBody(flags, titles.length > 1 ? { items: titles.map((title) => clean({ title, done })) } : { title: titles[0], done }) }));
+  },
+  update: async ({ pos, flags }) => {
+    const p = subtaskPath(pos);
+    const { done, position } = flags;
+    if (done !== undefined && !TRUE_WORDS.has(done) && !FALSE_WORDS.has(done)) die("--done must be true or false");
+    if (position !== undefined && !/^\d{1,6}$/.test(position)) die("--position must be a whole number, 0 for the first");
+    const change = jsonBody(flags, { title: flags.title, done: done === undefined ? undefined : TRUE_WORDS.has(done), position: position === undefined ? undefined : Number(position) });
+    if (!Object.keys(change).length) die("nothing to change: pass --title, --done or --position");
+    print(await request("PATCH", p, { json: change }));
+  },
+  done: async ({ pos }) => print(await request("POST", `${subtaskPath(pos)}/done`)),
+  undone: async ({ pos }) => print(await request("POST", `${subtaskPath(pos)}/undone`)),
+  remove: async ({ pos }) => print(await request("DELETE", subtaskPath(pos))),
+  reorder: async ({ pos, flags }) => {
+    const p = checklistPath(pos);
+    const ids = pos.slice(1).flatMap((s) => s.split(",").map((x) => x.trim()).filter(Boolean));
+    if (!flags["json-body"] && !ids.length) die("missing the subtask ids, in the new order");
+    print(await request("POST", `${p}/reorder`, { json: jsonBody(flags, { ids: ids.map((id) => idArg(id, "sub", "<subtaskId>")) }) }));
+  },
+};
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 /** "mon,thu" or "1,4" → [1, 4] */
@@ -619,11 +671,11 @@ const commands = {
     get: async ({ pos, flags }) => print(await request("GET", `/projects/${projectRef(pos[0])}${flags.context ? "?include=context" : ""}`)),
     create: async ({ flags }) =>
       print(await request("POST", "/projects", {
-        json: jsonBody(flags, { name: need(flags.name, "--name"), codename: flags.codename, description: flags.description, status: flags.status, metadata: meta(flags) }),
+        json: jsonBody(flags, { name: need(flags.name, "--name"), codename: flags.codename, description: flags.description, status: flags.status, viewMode: flags.view, metadata: meta(flags) }),
       })),
     update: async ({ pos, flags }) =>
       print(await request("PATCH", `/projects/${projectRef(pos[0])}`, {
-        json: jsonBody(flags, { name: flags.name, codename: flags.codename, description: flags.description, status: flags.status, metadata: meta(flags) }),
+        json: jsonBody(flags, { name: flags.name, codename: flags.codename, description: flags.description, status: flags.status, viewMode: flags.view, metadata: meta(flags) }),
       })),
     delete: async ({ pos }) => print(await request("DELETE", `/projects/${projectRef(pos[0])}`)),
     export: async ({ pos, flags }) => exportMarkdown(`/projects/${projectRef(pos[0])}/export`, flags),
@@ -689,6 +741,7 @@ const commands = {
     comment: addHistory,
   },
 
+  subtasks,
   tickets,
   sessions: taskLinks("sessions", "ses", "<sessionId>", (flags) => ({ label: flags.label })),
   prs: taskLinks("prs", "pr", "<prId>", (flags) => ({ key: flags.key, title: flags.title })),
@@ -780,11 +833,13 @@ const commands = {
  */
 export function resolve(argv) {
   const { pos, flags } = parse(argv);
-  const [resource, action, ...rest] = pos;
+  const [word, action, ...rest] = pos;
+  const resource = word && resourceName(word);
   if (!resource) return { help: true, flags };
   if (resource === "help") {
-    if (action && !Object.hasOwn(HELP_SECTIONS, action)) throw new UsageError(`no help for "${action}". Topics: ${Object.keys(HELP_SECTIONS).join(", ")}`);
-    return { help: true, topic: action, flags };
+    const topic = action && resourceName(action);
+    if (topic && !Object.hasOwn(HELP_SECTIONS, topic)) throw new UsageError(`no help for "${action}". Topics: ${Object.keys(HELP_SECTIONS).join(", ")}`);
+    return { help: true, topic, flags };
   }
   if (flags.help) return { help: true, topic: Object.hasOwn(HELP_SECTIONS, resource) ? resource : undefined, flags };
   if (!Object.hasOwn(commands, resource)) throw new UsageError(`unknown resource "${resource}". Run: friday help`);

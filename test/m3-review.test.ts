@@ -29,7 +29,7 @@ const task = (over: Partial<Task> = {}): Task => ({
   priority: "medium",
   deadline: null,
   assignees: [],
-  tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [],
+  tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [], subtasks: [],
   createdAt: TS,
   updatedAt: TS,
   ...over,

@@ -174,3 +174,29 @@ export function describeSchedule(item: Schedule & { timeOfDay: string | null }):
     item.cadence === "daily" ? "Daily" : item.cadence === "weekly" ? `Weekly on ${item.weekdays.map((d) => WEEKDAY_LABEL[d]).join(", ")}` : `Monthly on the ${ordinal(item.monthDay ?? 1)}`;
   return item.timeOfDay ? `${when} · ${item.timeOfDay}` : when;
 }
+
+/** The occurrence a card's one toggle is about: the latest one whose day has come. */
+export function activeOccurrence<T extends Pick<DueOccurrence, "periodKey" | "state">>(due: readonly T[]): T | null {
+  return due.filter((d) => d.state !== "upcoming").reduce<T | null>((a, d) => (!a || d.periodKey > a.periodKey ? d : a), null);
+}
+
+/** Missed occurrences listed in an item's own history (the due list shows only the latest). */
+export const TIMELINE_MISSED = 7;
+
+/** One item's occurrences, newest first: the next one, today's, the latest missed ones, and every recorded one. */
+export function itemTimeline(item: RecurringItem, history: RecurringOccurrence[], now: Date): Omit<DueOccurrence, "item">[] {
+  const { day: today, time } = wallClock(now, item.timezone);
+  const rows = new Map<string, Omit<DueOccurrence, "item">>(history.map((o) => [o.periodKey, { periodKey: o.periodKey, today, state: o.status, occurrence: o }]));
+  if (item.active) {
+    const open = (periodKey: string, state: DueState) => void (rows.has(periodKey) || rows.set(periodKey, { periodKey, today, state, occurrence: null }));
+    if (isScheduledOn(item, today)) open(today, item.timeOfDay !== null && time >= item.timeOfDay ? "overdue" : "due");
+    const next = Array.from({ length: LOOKBACK_DAYS }, (_, i) => addDays(today, i + 1)).find((d) => isScheduledOn(item, d));
+    if (next) open(next, "upcoming");
+    let missed = 0;
+    for (let d = previousDay(item, today); d && missed < TIMELINE_MISSED; d = previousDay(item, d)) {
+      if (!rows.has(d)) missed++;
+      open(d, "overdue");
+    }
+  }
+  return [...rows.values()].sort((a, b) => (a.periodKey < b.periodKey ? 1 : -1));
+}

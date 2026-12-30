@@ -4,6 +4,7 @@ import { Bot, GitPullRequest, Plus, Tag, Terminal, Timer, X } from "lucide-react
 import { useState } from "react";
 
 import { api } from "@/lib/client";
+import { clearSent } from "@/lib/draft";
 import { EXTERNAL_LINK, isExternalUrl, MAX_SESSION_LABEL, MAX_URL, urlHost } from "@/lib/external-url";
 import { MAX_PR_TITLE, parsePrUrl, PR_PROVIDER_LABEL } from "@/lib/prs";
 import type { Task, TaskPr, TaskSession } from "@/lib/storage/types";
@@ -121,7 +122,7 @@ function LinkEditor({ label, empty, icon, rows, urlLabel, textLabel, maxText, pr
   async function add() {
     if (!link || busy) return;
     if (!valid) return toast("Paste a full http(s) URL", "error");
-    if (await run(() => onAdd(link, text.trim() || undefined), "Link added")) (setUrl(""), setText(""));
+    if (await run(() => onAdd(link, text.trim() || undefined), "Link added")) (setUrl(clearSent(url)), setText(clearSent(text))); // not a link typed meanwhile
   }
   const onEnter = (e: React.KeyboardEvent) => {
     if (e.key !== "Enter" || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return;

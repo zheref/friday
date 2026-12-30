@@ -3,14 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 
 import { adjacentColumn, BOARD_COLUMNS, type BoardColumn, groupForBoard, isMove } from "@/lib/board";
+import { edgeStep } from "@/lib/board-scroll";
 import { deadlineLabel } from "@/lib/dates";
 import type { Task } from "@/lib/storage/types";
 import { isFinished, TASK_STATUS_INFO } from "@/lib/task-status.mjs";
 
+import { BoardScroll } from "./BoardScroll";
 import { TaskStatusIcon } from "./icons";
 import { PlanningChips, PrChips } from "./TaskLinks";
 import { TicketChips } from "./Tickets";
-import { Assignees, PriorityBadge, TASK_STATUS_LABEL, useToday } from "./ui";
+import { Assignees, PriorityBadge, TASK_STATUS_LABEL, TaskProgress, useToday } from "./ui";
 
 const DRAG_TYPE = "application/x-friday-task";
 
@@ -88,8 +90,23 @@ export function Board({ tasks, onMove, onOpen }: Props) {
     if (task) move(task, to, false);
   }
 
+  /** A card held near a side edge brings the columns beyond it into view. */
+  function scrollAtEdge(e: React.DragEvent<HTMLElement>) {
+    if (!dragId) return;
+    const { left, right } = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.scrollLeft += edgeStep(e.clientX, left, right);
+  }
+
   return (
-    <div ref={root} data-board className="relative grid auto-cols-[minmax(13rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2" aria-describedby="board-help">
+    <div className="min-w-0">
+    <div
+      ref={root}
+      data-board
+      // overscroll: swiping past the first column must not leave the page.
+      className="relative grid auto-cols-[minmax(13rem,1fr)] grid-flow-col gap-3 overflow-x-auto overscroll-x-contain"
+      aria-describedby="board-help"
+      onDragOver={scrollAtEdge}
+    >
       <p id="board-help" className="sr-only">
         Arrow keys move between cards. Shift plus left or right arrow, or keys 1 to 6, move the focused card to another column. Enter opens it.
       </p>
@@ -150,6 +167,7 @@ export function Board({ tasks, onMove, onOpen }: Props) {
                     <p title={t.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] text-[13px] leading-snug ${finished ? "text-muted line-through" : "text-ink"}`}>
                       {t.title}
                     </p>
+                    <TaskProgress task={t} className="mt-1.5" />
                     <div className="mt-1.5 flex min-w-0 flex-wrap items-center overflow-hidden gap-x-2 gap-y-1">
                       <PriorityBadge priority={t.priority} />
                       {dl && !finished && <span className={`min-w-0 max-w-full truncate font-mono text-[10px] ${dl.tone}`}>{dl.text}</span>}
@@ -170,6 +188,8 @@ export function Board({ tasks, onMove, onOpen }: Props) {
           </ul>
         </section>
       ))}
+    </div>
+    <BoardScroll board={root} />
     </div>
   );
 }

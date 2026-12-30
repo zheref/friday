@@ -22,7 +22,7 @@ const noop = () => {};
 const task: Task = {
   id: "tsk_aaaa1111", projectId: "prj_aaaa1111", title: "Wire it", body: "Some **body**\n\n- [ ] a step", status: "ongoing", priority: "high", deadline: null, assignees: [], tickets: [],
   category: LONG, effort: "M", estimateMinutes: 150, agent: LONG,
-  prs: [1, 2].map((n) => ({ id: `pr_aaaa000${n}`, taskId: "tsk_aaaa1111", provider: "github" as const, key: `${LONG}#${n}`, url: `https://github.com/acme/api/pull/${n}`, title: null, createdAt: TS })),
+  subtasks: [], prs: [1, 2].map((n) => ({ id: `pr_aaaa000${n}`, taskId: "tsk_aaaa1111", provider: "github" as const, key: `${LONG}#${n}`, url: `https://github.com/acme/api/pull/${n}`, title: null, createdAt: TS })),
   sessions: [{ id: "ses_aaaa1111", taskId: "tsk_aaaa1111", label: null, url: "https://claude.ai/code/session_example", createdAt: TS }],
   createdAt: TS, updatedAt: TS,
 };

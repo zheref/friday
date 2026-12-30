@@ -12,6 +12,8 @@ import type {
   RecurringItem,
   RecurringOccurrence,
   RecurringUpdate,
+  Subtask,
+  SubtaskUpdate,
   Task,
   TaskHistoryEntry,
   TaskPr,
@@ -178,7 +180,7 @@ export const api = {
   seed: () => call<{ projects: Project[] }>("/seed", { method: "POST" }),
 
   /** The restore size limit and backup format this server accepts. */
-  /** Tickets, history (events and deleted entries too), sessions, PRs, recurring: what a restore would replace. */
+  /** Tickets, history (events and deleted entries too), sessions, PRs, recurring, subtasks: what a restore would replace. */
   backupCounts: () => call<{ counts: Record<OptionalCollection, number> }>("/backup/limits?counts").then((r) => r.counts),
   backupLimits: () => call<{ maxBytes: number; format: string; version: number }>("/backup/limits"),
   /** The whole workspace as backup JSON (text), checked before any download starts. */
@@ -223,8 +225,14 @@ export const api = {
   addPr: (taskId: string, input: { url: string; title?: string }) => call<TaskPr>(`/tasks/${taskId}/prs`, { method: "POST", body: body(input) }),
   removePr: (taskId: string, id: string) => call(`/tasks/${taskId}/prs/${id}`, { method: "DELETE" }),
 
+  addSubtask: (taskId: string, title: string) => call<Subtask>(`/tasks/${taskId}/subtasks`, { method: "POST", body: body({ title }) }),
+  updateSubtask: (taskId: string, id: string, input: SubtaskUpdate) => call<Subtask>(`/tasks/${taskId}/subtasks/${id}`, { method: "PATCH", body: body(input) }),
+  removeSubtask: (taskId: string, id: string) => call(`/tasks/${taskId}/subtasks/${id}`, { method: "DELETE" }),
+
   recurringDue: (window: DueWindow, projectId?: string) => call<DueOccurrence[]>(`/recurring/due?window=${window}${projectId ? `&projectId=${projectId}` : ""}`),
-  recurringItem: (id: string) => call<RecurringItem & { history: RecurringOccurrence[] }>(`/recurring/${id}`),
+  recurringItem: (id: string) => call<RecurringItem & { history: RecurringOccurrence[]; timeline: Omit<DueOccurrence, "item">[] }>(`/recurring/${id}`),
+  /** A project's recurring items, paused ones too. */
+  recurringItems: (projectId: string) => call<RecurringItem[]>(`/projects/${projectId}/recurring`),
   createRecurring: (projectId: string, input: RecurringUpdate) => call<RecurringItem>(`/projects/${projectId}/recurring`, { method: "POST", body: body(input) }),
   updateRecurring: (id: string, input: RecurringUpdate) => call<RecurringItem>(`/recurring/${id}`, { method: "PATCH", body: body(input) }),
   deleteRecurring: (id: string) => call(`/recurring/${id}`, { method: "DELETE" }),

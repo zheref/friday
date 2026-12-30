@@ -2,7 +2,7 @@
 // Pure and client-safe.
 
 import { PR_PROVIDER_LABEL, type PrProvider } from "./prs";
-import { type FormerStatus, parseTaskStatus, TASK_STATUS_LABEL } from "./task-status.mjs";
+import { type FormerStatus, isFinished, parseTaskStatus, TASK_STATUS_LABEL, type TaskStatus } from "./task-status.mjs";
 
 export const HISTORY_KINDS = ["comment", "update", "blocker", "scope", "decision", "note", "event"] as const;
 export type HistoryKind = (typeof HISTORY_KINDS)[number];
@@ -61,6 +61,21 @@ export const ticketEvent = (action: "linked" | "unlinked", t: { provider: string
 export const prEvent = (action: "linked" | "unlinked", p: { provider: PrProvider; key: string }, redact = asIs) => `PR ${action}: ${redact(p.key)} (${PR_PROVIDER_LABEL[p.provider]})`;
 /** The label only: the event is checked text, and the URL isn't. */
 export const sessionEvent = (action: "linked" | "unlinked", s: { label: string | null }, redact = asIs) => `Session ${action}${s.label ? `: ${redact(s.label)}` : ""}`;
+
+/**
+ * The blockers a task still has. Friday keeps no "resolved" flag: a blocker is open while its
+ * entry is there and the task isn't completed.
+ */
+export const openBlockers = <T extends { kind: HistoryKind; deletedAt: string | null }>(entries: readonly T[], status: TaskStatus): T[] =>
+  isFinished(status) ? [] : entries.filter((h) => h.kind === "blocker" && !h.deletedAt);
+
+const LISTED = 5;
+/** Adding several at once is one entry, which names the first few. */
+export function subtaskEvent(action: "added" | "done" | "reopened" | "removed", titles: readonly string[], redact = asIs) {
+  const names = titles.slice(0, LISTED).map(redact).join("; ");
+  const more = titles.length > LISTED ? ` and ${titles.length - LISTED} more` : "";
+  return `${titles.length === 1 ? "Subtask" : `${titles.length} subtasks`} ${action}: ${names}${more}`;
+}
 
 const FORMER_NOTE: Record<FormerStatus, { kind: "blocker" | "event"; full: string; short: string }> = {
   blocked: { kind: "blocker", full: "This task was marked as blocked. Blocked is no longer a status: the task is Ongoing, and what blocks it is kept in its history.", short: "Blocked" },

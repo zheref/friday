@@ -1,11 +1,11 @@
 "use client";
 
-import { Pencil, SendHorizontal, Trash2 } from "lucide-react";
+import { OctagonAlert, Pencil, SendHorizontal, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, workspaceEpoch } from "@/lib/client";
 import { Generation } from "@/lib/client-store";
-import { HISTORY_LABEL, type HistoryKind, MAX_HISTORY_BODY, USER_HISTORY_KINDS, type UserHistoryKind } from "@/lib/history";
+import { HISTORY_LABEL, type HistoryKind, MAX_HISTORY_BODY, openBlockers, USER_HISTORY_KINDS, type UserHistoryKind } from "@/lib/history";
 import { isComposing } from "@/lib/keys";
 import type { Task, TaskHistoryEntry } from "@/lib/storage/types";
 
@@ -54,8 +54,12 @@ const submitKey = (e: React.KeyboardEvent, submit: () => void) => {
   submit();
 };
 
-/** The task's history: a composer, then every entry newest first. */
-export function TaskHistory({ task }: { task: Task }) {
+export interface HistoryCounts {
+  entries: number;
+  blockers: number;
+}
+
+export function TaskHistory({ task, onCounts }: { task: Task; onCounts?: (c: HistoryCounts) => void }) {
   const toast = useToast();
   const [entries, setEntries] = useState<TaskHistoryEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -81,6 +85,10 @@ export function TaskHistory({ task }: { task: Task }) {
   useEffect(() => void load(), [load, task.updatedAt]);
   useEffect(() => workspaceEpoch.subscribe(() => void load()), [load]);
   useEffect(() => () => void loads.next(), [loads]);
+
+  const blockers = openBlockers(entries ?? [], task.status);
+  const counts = { entries: entries?.length ?? 0, blockers: blockers.length };
+  useEffect(() => onCounts?.(counts), [onCounts, counts.entries, counts.blockers]);
 
   async function post() {
     const text = body.trim();
@@ -113,6 +121,21 @@ export function TaskHistory({ task }: { task: Task }) {
   return (
     <section aria-label="History" className="space-y-3">
       <span className="label">History</span>
+      {blockers.length > 0 && (
+        <div role="note" aria-label="Open blockers" className="min-w-0 space-y-1 rounded-lg border border-danger/40 bg-danger/5 px-3 py-2">
+          <p className="flex items-center gap-1.5 text-xs font-medium text-danger">
+            <Glyph icon={OctagonAlert} /> {blockers.length === 1 ? "1 open blocker" : `${blockers.length} open blockers`}
+          </p>
+          <ul className="space-y-1">
+            {blockers.slice(0, 3).map((h) => (
+              <li key={h.id} className="line-clamp-2 min-w-0 text-[13px] text-ink-2 [overflow-wrap:anywhere]">
+                {h.body}
+              </li>
+            ))}
+          </ul>
+          <p className="text-[11px] text-muted">Resolved? Change the entry’s kind below, or delete it.</p>
+        </div>
+      )}
       <div className="space-y-2 rounded-lg border border-line bg-surface-2/50 p-2.5">
         <KindPicker value={kind} onChange={setKind} />
         <textarea

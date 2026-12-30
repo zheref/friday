@@ -258,7 +258,7 @@ describe("P2 · restore counts include tickets and history", () => {
     const full = previewBackup(JSON.stringify(snap));
     assert.ok(full.ok);
     assert.equal(describeCounts(full.counts), "1 project, 1 task, 1 ticket, 2 history entries");
-    assert.deepEqual((await call("GET", "backup/limits", { query: "?counts" })).data.counts, { tickets: 1, history: 2, sessions: 0, prs: 0, recurringItems: 0, recurringOccurrences: 0 }, "the same numbers, deleted entries included");
+    assert.deepEqual((await call("GET", "backup/limits", { query: "?counts" })).data.counts, { tickets: 1, history: 2, sessions: 0, prs: 0, recurringItems: 0, recurringOccurrences: 0, subtasks: 0 }, "the same numbers, deleted entries included");
 
     delete snap.tickets;
     delete snap.history;

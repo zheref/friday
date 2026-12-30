@@ -1,0 +1,109 @@
+// Subtasks: a task's checklist, and the progress every view shows for a task. Pure and client-safe.
+import type { Subtask, Task } from "./storage/types";
+import { isFinished } from "./task-status.mjs";
+
+export const MAX_SUBTASK_TITLE = 300;
+/** Per task: a checklist, not a second project. */
+export const MAX_SUBTASKS = 200;
+
+export interface Progress {
+  done: number;
+  total: number;
+  percent: number;
+  /** "3/5", or "0%" / "100%" for a task without subtasks. */
+  label: string;
+}
+
+/**
+ * How far along a task is: its subtasks, or, without any, whether it is completed. Finishing every
+ * subtask doesn't complete the task, and completing the task doesn't tick its subtasks.
+ */
+export function taskProgress(task: { status: Task["status"]; subtasks: readonly Pick<Subtask, "done">[] }): Progress {
+  const total = task.subtasks.length;
+  if (!total) {
+    const percent = isFinished(task.status) ? 100 : 0;
+    return { done: 0, total, percent, label: `${percent}%` };
+  }
+  const done = task.subtasks.filter((s) => s.done).length;
+  return { done, total, percent: Math.round((done / total) * 100), label: `${done}/${total}` };
+}
+
+/** `list` with `id` moved to index `to` (clamped); the same list when that changes nothing. */
+export function moveSubtask<T extends { id: string }>(list: readonly T[], id: string, to: number): T[] {
+  const from = list.findIndex((s) => s.id === id);
+  const at = Math.max(0, Math.min(to, list.length - 1));
+  const next = [...list];
+  if (from !== -1 && from !== at) next.splice(at, 0, ...next.splice(from, 1));
+  return next;
+}
+
+export interface SubtaskEditsIO {
+  /** The checklist of the newest server copy of the task. */
+  server: () => readonly Subtask[];
+  changed: () => void;
+  /** Reload the task: a change was stored, or one failed and what the server holds is unknown. */
+  refresh: () => void;
+  failed: (e: Error) => void;
+}
+
+/**
+ * The checklist as the panel shows it: each change at once, sent one at a time in the order made.
+ * What is shown stays until a newer server copy of the task arrives with every change in it.
+ */
+export class SubtaskEdits {
+  private overlay: readonly Subtask[] | null = null;
+  private pending = 0;
+  private round = 0;
+  private tail: Promise<unknown> = Promise.resolve();
+  private readonly io: SubtaskEditsIO;
+  constructor(io: SubtaskEditsIO) {
+    this.io = io;
+  }
+
+  get shown(): readonly Subtask[] {
+    return this.overlay ?? this.io.server();
+  }
+
+  /** `now` shows the change before it is sent; `then` adds what only the answer tells (a new id). */
+  run<T>(send: () => Promise<T>, on: { now?: (list: readonly Subtask[]) => Subtask[]; then?: (list: readonly Subtask[], answer: T) => Subtask[] }): Promise<boolean> {
+    const round = this.round;
+    if (on.now) this.overlay = on.now(this.shown);
+    this.pending++;
+    this.io.changed();
+    const job = this.tail.then(async () => {
+      if (round !== this.round) return false; // reset, or an earlier change failed: not sent
+      try {
+        const answer = await send();
+        if (round !== this.round) return false;
+        if (on.then) this.overlay = on.then(this.shown, answer);
+        return true;
+      } catch (e) {
+        if (round !== this.round) return false;
+        this.round++; // changes queued behind it were made on a list that never was
+        this.overlay = null;
+        this.io.failed(e as Error);
+        return false;
+      } finally {
+        this.pending--;
+        this.io.changed();
+        if (!this.pending) this.io.refresh();
+      }
+    });
+    this.tail = job;
+    return job;
+  }
+
+  /** A newer server copy of the task arrived. */
+  arrived() {
+    if (this.pending || !this.overlay) return;
+    this.overlay = null;
+    this.io.changed();
+  }
+
+  /** The workspace was replaced: nothing shown or queued belongs to it. */
+  reset() {
+    this.round++;
+    this.overlay = null;
+    this.io.changed();
+  }
+}

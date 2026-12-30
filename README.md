@@ -143,12 +143,13 @@ src/lib/task-status.mjs     the six task statuses (labels, glyphs, colours, olde
 
 ## Views
 
-- **Projects**: tasks (List or Board), notes, decisions, links and files. On the Board, drag cards between Backlog / Pending / Ongoing / Reviewing / Testing / Completed, or focus a card and use `⇧←/→` or `1–6`. Moves apply at once and roll back with a notice if the save fails.
+- **Projects**: tasks (List or Board), notes, decisions, links and files. On the Board, drag cards between Backlog / Pending / Ongoing / Reviewing / Testing / Completed, or focus a card and use `⇧←/→` or `1–6`. Moves apply at once and roll back with a notice if the save fails. Each project remembers its layout on every device. When the columns don't fit, scroll sideways with a trackpad, `⇧`+wheel, or the scrollbar and arrows at the bottom of the window.
 - **Deadlines**: every project's open work, grouped as Overdue / Today / Upcoming (7 days) / Later / No deadline. Tick to finish, and edit dates inline.
 - **Assignments**: You / AI agents / People / Unassigned, with open vs completed counts and an inline reassign picker.
 - **Agent skill** (sidebar): set up an AI on another machine step by step, then copy or download its `SKILL.md`. One tab for a corporate AI, one for Alfred on the home network.
-- **Tasks** open read-only: click the title or body (or its pencil) to edit, `Esc` to cancel. They also hold a category, effort, estimate, agent, and links to tickets, pull requests and AI sessions.
-- **Recurring** (project board) and **Today / This Week** (sidebar, `g r`): daily, weekly and monthly items to mark done or skipped, separate from tasks.
+- **Tasks** open read-only: click the title or body (or its pencil) to edit, `Esc` to cancel. The panel has three tabs: Overview (description, subtasks, priority, deadline, assignees), Activity (history and blockers) and Details (planning fields, tickets, pull requests, AI sessions, files). Switching tabs keeps what you were typing.
+- **Subtasks**: a checklist on any task. Every card and row shows its progress; finishing them all doesn't complete the task.
+- **Recurring** (project board) and **Today / This Week** (sidebar, `g r`): daily, weekly and monthly items to mark done with one click, or skip, separate from tasks. Click a card for its notes, schedule and past occurrences.
 - **Search**: tasks, notes, decisions, links and projects, ranked together.
 
 Filters (text, status, priority, assignee type, deadline bucket) live in the URL (`?q=&status=&priority=&who=&due=&done=1`), so a filtered view can be bookmarked or shared. Task bodies, notes, decisions and project overviews use a Write / Split / Preview Markdown editor.

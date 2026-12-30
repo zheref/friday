@@ -15,7 +15,7 @@ import { expandHome } from "./access-config.mjs";
 import { BACKUP_FORMAT } from "./backup";
 import { HISTORY_KINDS } from "./history";
 import { HttpError } from "./http-error";
-import { ASSIGNEE_KINDS, DECISION_STATUSES, LINK_KINDS, PROJECT_STATUSES, TASK_PRIORITIES } from "./storage/types";
+import { ASSIGNEE_KINDS, DECISION_STATUSES, LINK_KINDS, PROJECT_STATUSES, TASK_PRIORITIES, VIEW_MODES } from "./storage/types";
 import { parseTaskStatus } from "./task-status.mjs";
 import { isTimeZone } from "./dates";
 import { isExternalUrl } from "./external-url";
@@ -117,6 +117,7 @@ const SCHEMA_WORDS = new Map<string, ReadonlySet<string>>([
   ["provider", new Set([...TICKET_PROVIDERS, ...PR_PROVIDERS])],
   ["effort", new Set(EFFORTS)],
   ["cadence", new Set(CADENCES)],
+  ["viewMode", new Set(VIEW_MODES)],
 ]);
 const isSchemaWord = (k: string, x: string) => !!SCHEMA_WORDS.get(k)?.has(x) || (k === "status" && parseTaskStatus(x) !== null) || (k === "timezone" && isTimeZone(x));
 /** The backup's envelope, which no record has: `format`, and `app` as this app writes it. */
@@ -137,6 +138,7 @@ function matches(value: unknown, hit: (text: string) => boolean): boolean {
       for (const [k, x] of Object.entries(v)) {
         if (keys && hit(k)) return true;
         if (!keys && typeof x === "string" && ((MACHINE_FIELD.test(k) && MACHINE_VALUE.test(x)) || isSchemaWord(k, x))) continue;
+        if (!keys && k === "ids" && Array.isArray(x) && x.every((id) => typeof id === "string" && MACHINE_VALUE.test(id))) continue;
         if (v === value && isEnvelope(k, x)) continue;
         stack.push({ v: x, keys: keys || k === "metadata" });
       }

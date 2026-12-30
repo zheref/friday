@@ -2,6 +2,7 @@
 // Pure functions — no storage access — so they are trivially testable. Deterministic: the same
 // records always give byte-identical Markdown (explicit orderings with id tie-breaks, no clock).
 
+import { taskProgress } from "./subtasks";
 import { HISTORY_LABEL } from "./history";
 import { urlHost } from "./external-url";
 import { PR_PROVIDER_LABEL } from "./prs";
@@ -92,6 +93,13 @@ function planningLines(t: Task): string[] {
   ];
 }
 
+/** "- **Progress:** 3/5 subtasks (60%)", or just the percentage. */
+function progressLine(t: Task): string {
+  const { total, percent, label } = taskProgress(t);
+  return `- **Progress:** ${total ? `${label} subtask${total === 1 ? "" : "s"} (${percent}%)` : label}`;
+}
+const checklist = (t: Task) => t.subtasks.map((s) => `- [${s.done ? "x" : " "}] ${oneLine(s.title)}`);
+
 /** Schedules only: what is due depends on the clock, and exports don't. */
 function recurringBlock(items: RecurringItem[]): string[] {
   if (!items.length) return [];
@@ -152,10 +160,12 @@ function taskBlock(t: Task, level: number, attachments: Attachment[] = []) {
     `- **Status:** ${TASK_STATUS_LABEL[t.status]} · **Priority:** ${t.priority}`,
     `- **Deadline:** ${day(t.deadline)}`,
     `- **Assignees:** ${assigneeText(t)}`,
+    progressLine(t),
     ...planningLines(t),
     `- **Updated:** ${day(t.updatedAt)}`,
   ];
   if (t.body.trim()) lines.push("", demote(t.body, level));
+  if (t.subtasks.length) lines.push("", "**Subtasks**", "", ...checklist(t));
   if (attachments.length) lines.push("", `**Attachments**`, "", ...sortAttachments(attachments).map(attachmentLine));
   return lines.join("\n");
 }
@@ -171,6 +181,7 @@ export function taskToMarkdown(task: Task, project: Project | null, attachments:
     `- **Priority:** ${task.priority}`,
     `- **Deadline:** ${day(task.deadline)}`,
     `- **Assignees:** ${assigneeText(task)}`,
+    progressLine(task),
     ...planningLines(task),
     `- **Created:** ${day(task.createdAt)} · **Updated:** ${day(task.updatedAt)}`,
     ...catchUp(history),
@@ -179,6 +190,7 @@ export function taskToMarkdown(task: Task, project: Project | null, attachments:
     "",
     demote(task.body, 2) || "_No description._",
   ];
+  if (task.subtasks.length) head.push("", "## Subtasks", "", ...checklist(task));
   if (attachments.length) head.push("", "## Attachments", "", ...sortAttachments(attachments).map(attachmentLine));
   return head.join("\n") + "\n";
 }

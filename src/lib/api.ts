@@ -21,6 +21,8 @@ import {
   TASK_STATUSES,
   type TaskUpdate,
   UnsupportedStorageAdapterError,
+  VIEW_MODES,
+  type SubtaskCreate,
   getStorage,
 } from "./storage";
 import { forWorkspace, STALE_WRITE_MESSAGE } from "./storage/write-context";
@@ -28,6 +30,7 @@ import { type FormerStatus, parseTaskStatus, type TaskStatus } from "./task-stat
 import { isExternalUrl, MAX_URL } from "./external-url";
 import { CADENCES, isMonthDay, isTimeOfDay, isTimeZone, isWeekdays, isYmd, MAX_RECURRING_NOTES, OCCURRENCE_STATUSES } from "./recurring";
 import { EFFORTS, ESTIMATE_HINT, isEstimate, MAX_AGENT, MAX_CATEGORY, MAX_ESTIMATE, parseEstimate } from "./task-fields";
+import { MAX_SUBTASK_TITLE, MAX_SUBTASKS } from "./subtasks";
 import { TICKET_PROVIDERS } from "./tickets";
 
 export { HttpError };
@@ -461,6 +464,41 @@ export function externalUrl(b: Body, key = "url"): string {
   return url;
 }
 
+/** A subtask's title: one line, checked as stored. Undefined when absent. */
+export function subtaskTitle(b: Body, key = "title"): string | undefined {
+  if (b[key] === undefined) return undefined;
+  const v = label(b, key, MAX_SUBTASK_TITLE);
+  if (!v) throw new HttpError(400, `"${key}" must not be empty`);
+  return v;
+}
+
+export function boolean(b: Body, key: string): boolean | undefined {
+  const v = b[key];
+  if (v !== undefined && typeof v !== "boolean") throw new HttpError(400, `"${key}" must be true or false`);
+  return v;
+}
+
+/** What to add: one `title` (`many` false), or a list as `titles` or `items`. Exactly one of the three. */
+export function newSubtasks(b: Body): { many: boolean; items: SubtaskCreate[] } {
+  const given = ["title", "titles", "items"].filter((k) => b[k] !== undefined);
+  if (given.length !== 1) throw new HttpError(400, 'Send one of "title", "titles" or "items"');
+  if (given[0] === "title") return { many: false, items: [{ title: subtaskTitle(b)!, done: boolean(b, "done") }] };
+  if (b.done !== undefined) throw new HttpError(400, '"done" goes with "title", or inside each of "items"');
+  const key = given[0];
+  const list = b[key];
+  if (!Array.isArray(list) || !list.length || list.length > MAX_SUBTASKS) throw new HttpError(400, `"${key}" must be an array of 1 to ${MAX_SUBTASKS} subtasks`);
+  const items = list.map((x, i) => {
+    const row: unknown = key === "titles" ? { title: x } : x;
+    if (!row || typeof row !== "object" || Array.isArray(row)) throw new HttpError(400, `"items[${i}]" must be an object like { "title": "…" }`);
+    const extra = Object.keys(row).filter((k) => k !== "title" && k !== "done");
+    if (extra.length) throw new HttpError(400, `Unknown field(s) in "items[${i}]": ${extra.join(", ")}. Allowed: title, done`);
+    const title = subtaskTitle(row as Body);
+    if (title === undefined) throw new HttpError(400, `"${key}[${i}]" needs a title`);
+    return { title, done: boolean(row as Body, "done") };
+  });
+  return { many: true, items };
+}
+
 export const RECURRING_FIELDS = ["title", "notes", "cadence", "weekdays", "monthDay", "timeOfDay", "timezone", "active"] as const;
 export function recurringFields(b: Body): Omit<RecurringUpdate, "title"> {
   const check = <T>(key: string, valid: (v: unknown) => v is T, rule: string): T | undefined => {
@@ -489,7 +527,7 @@ export function csvParam<T extends string>(url: URL, key: string, allowed: reado
   return parts as T[];
 }
 
-export const ENUMS = { PROJECT_STATUSES, TASK_STATUSES, TASK_PRIORITIES, DECISION_STATUSES, LINK_KINDS, HISTORY_KINDS, USER_HISTORY_KINDS, TICKET_PROVIDERS, CADENCES, OCCURRENCE_STATUSES, EFFORTS };
+export const ENUMS = { PROJECT_STATUSES, TASK_STATUSES, TASK_PRIORITIES, DECISION_STATUSES, LINK_KINDS, HISTORY_KINDS, USER_HISTORY_KINDS, TICKET_PROVIDERS, CADENCES, OCCURRENCE_STATUSES, EFFORTS, VIEW_MODES };
 export { isYmd };
 
 export function markdownResponse(md: string, filename: string, download: boolean) {

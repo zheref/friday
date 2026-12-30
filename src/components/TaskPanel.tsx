@@ -1,7 +1,7 @@
 "use client";
 
 import { Copy, Download, Paperclip, Trash2, X } from "lucide-react";
-import { useEffect, useId, useReducer, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useReducer, useRef, useState } from "react";
 
 import { api, copyText } from "@/lib/client";
 import {
@@ -19,15 +19,20 @@ import type { TaskPatch } from "@/lib/board";
 import { deadlineDay } from "@/lib/dates";
 import { draftReducer, openDraft, SaveGate, submittedRevs } from "@/lib/draft";
 import { afterSave, INLINE_FIELDS, InlineEdit, panelKeys, type PanelState, type InlineField, VIEWING } from "@/lib/inline-edit";
-import { taskChanges, type TaskEdit } from "@/lib/workspace-state";
+import { tabForKey } from "@/lib/tabs";
+import { settledFields, taskChanges, type TaskEdit } from "@/lib/workspace-state";
 
 import { AttachmentList, DropOverlay, UploadQueue, uploadHint, useFileDrop, usePasteFiles, useUploader } from "./Attachments";
 import { Glyph, TaskStatusIcon } from "./icons";
 import { BodyField, TitleField } from "./InlineFields";
-import { TaskHistory } from "./TaskHistory";
+import { SubtaskSection, useSubtasks } from "./Subtasks";
+import { type HistoryCounts, TaskHistory } from "./TaskHistory";
 import { PrEditor, SessionEditor } from "./TaskLinks";
 import { TicketEditor } from "./Tickets";
-import { TASK_STATUS_LABEL, useToast } from "./ui";
+import { TASK_STATUS_LABEL, TaskProgress, useToast } from "./ui";
+
+const PANEL_TABS = ["overview", "activity", "details"] as const;
+type PanelTab = (typeof PANEL_TABS)[number];
 
 type Props = {
   /**
@@ -81,6 +86,29 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
   const drop = useFileDrop(uploader.add);
   usePasteFiles(uploader.add, { priority: 1 }); // over the Files tab behind the panel
 
+  const subtasks = useSubtasks(task, onChanged);
+  const [tab, setTab] = useState<PanelTab>("overview");
+  const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
+  const [counts, setCounts] = useState<HistoryCounts>({ entries: 0, blockers: 0 });
+  const linked = task.tickets.length + task.prs.length + task.sessions.length + (files?.length ?? 0);
+  const ticked = subtasks.list.filter((s) => s.done).length;
+  const badges: Record<PanelTab, { text: string; title: string; alert?: boolean } | null> = {
+    overview: subtasks.list.length ? { text: `${ticked}/${subtasks.list.length}`, title: "Subtasks done" } : null,
+    activity: counts.blockers
+      ? { text: String(counts.blockers), title: counts.blockers === 1 ? "1 open blocker" : `${counts.blockers} open blockers`, alert: true }
+      : counts.entries
+        ? { text: String(counts.entries), title: "History entries" }
+        : null,
+    details: linked ? { text: String(linked), title: "Tickets, pull requests, sessions and files" } : null,
+  };
+  const panelProps = (t: PanelTab) => ({
+    id: `${listId}-${t}-panel`,
+    role: "tabpanel",
+    "aria-labelledby": `${listId}-${t}`,
+    hidden: tab !== t,
+    className: "min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5",
+  });
+
   // A newer server copy (a confirmed save, a refresh, an agent's CLI edit) updates every field
   // the user hasn't touched; edited fields keep the user's value until they are saved — a save
   // that fails leaves them in the draft, Save enabled, ready to retry.
@@ -118,8 +146,9 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
     const wanted = (k: string) => only === null || only.includes(k);
     const send = Object.fromEntries(Object.entries(edits).filter(([k]) => wanted(k))) as TaskEdit;
     if (wanted("title") && !draft.title.trim()) return toast("Title can’t be empty", "error"), false;
-    if (wanted("estimateMinutes") && badEstimate) return toast(`Estimate: write a duration ${ESTIMATE_HINT}`, "error"), false;
+    if (wanted("estimateMinutes") && badEstimate) return setTab("details"), toast(`Estimate: write a duration ${ESTIMATE_HINT}`, "error"), false;
     if (gate.busy) return false;
+    dispatch({ t: "revert", fields: settledFields(d, send, wanted) });
     if (!Object.keys(send).length) return true;
     gate.tryStart();
     setSaving(true);
@@ -235,24 +264,28 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
       }}
     >
       <DropOverlay show={drop.dragging} label="Drop to attach to this task" />
-      <header className="flex items-center gap-2 border-b border-line px-5 py-3">
-        <span className="font-mono text-[11px] text-muted">{task.id}</span>
-        <div className="ml-auto flex items-center gap-1.5">
-          <button className="btn" onClick={copy} title="Copy task as Markdown">
-            <Glyph icon={Copy} /> Copy task
-          </button>
-          <a className="btn" href={`/api/v1/tasks/${task.id}/export?download`} download title="Download the task as .md">
-            <Glyph icon={Download} /> .md
-          </a>
-          <button className="btn-ghost" onClick={onClose} aria-label="Close (Esc)">
-            <Glyph icon={X} md />
-          </button>
+      <header className="shrink-0 space-y-3 border-b border-line px-5 py-3">
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 truncate font-mono text-[11px] text-muted">{task.id}</span>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            <button className="btn" onClick={copy} title="Copy task as Markdown">
+              <Glyph icon={Copy} /> Copy task
+            </button>
+            <a className="btn" href={`/api/v1/tasks/${task.id}/export?download`} download title="Download the task as .md">
+              <Glyph icon={Download} /> .md
+            </a>
+            <button className="btn-ghost text-danger/80 hover:text-danger" onClick={remove} aria-label="Delete task" title="Delete task">
+              <Glyph icon={Trash2} md />
+            </button>
+            <button className="btn-ghost" onClick={onClose} aria-label="Close (Esc)">
+              <Glyph icon={X} md />
+            </button>
+          </div>
         </div>
-      </header>
-
-      <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-        <TitleField {...inlineProps("title")} editRef={titleEdit} />
-
+        {/* A very long title scrolls here, so the tabs below it always fit. */}
+        <div className="max-h-32 overflow-y-auto">
+          <TitleField {...inlineProps("title")} editRef={titleEdit} />
+        </div>
         <div className="flex flex-wrap gap-1.5">
           {TASK_STATUS_INFO.map(({ id: s, description }) => (
             <button
@@ -268,75 +301,73 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
             </button>
           ))}
         </div>
+        <TaskProgress task={{ status: shownStatus, subtasks: subtasks.list }} />
+      </header>
 
-        <div className="grid grid-cols-2 gap-3">
-          <label className="space-y-1.5">
-            <span className="label">Priority</span>
-            <select
-              className="field"
-              value={draft.priority}
-              onChange={(e) => edit({ priority: e.target.value as Task["priority"] })}
-            >
-              {TASK_PRIORITIES.map((p) => (
-                <option key={p}>{p}</option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1.5">
-            <span className="label">Deadline</span>
-            <input
-              type="date"
-              className="field"
-              // The day the deadline falls on HERE (a datetime deadline can be another UTC day).
-              value={deadlineDay(draft.deadline) ?? ""}
-              onChange={(e) => edit({ deadline: e.target.value || null })}
-            />
-          </label>
-          <label className="space-y-1.5">
-            <span className="label">Category</span>
-            <input className="field" list={`${listId}-categories`} maxLength={MAX_CATEGORY} placeholder="None" value={draft.category ?? ""} onChange={(e) => edit({ category: e.target.value || null })} />
-            <datalist id={`${listId}-categories`}>
-              {categories.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
-          </label>
-          <label className="space-y-1.5">
-            <span className="label">Agent</span>
-            <input className="field" list={`${listId}-agents`} maxLength={MAX_AGENT} placeholder="None" value={draft.agent ?? ""} onChange={(e) => edit({ agent: e.target.value || null })} />
-            <datalist id={`${listId}-agents`}>
-              {agents.map((a) => (
-                <option key={a} value={a} />
-              ))}
-            </datalist>
-          </label>
-          <label className="space-y-1.5">
-            <span className="label">Effort</span>
-            <select className="field" value={draft.effort ?? ""} onChange={(e) => edit({ effort: (e.target.value || null) as Effort | null })}>
-              <option value="">Not set</option>
-              {EFFORTS.map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1.5">
-            <span className="label">Estimate</span>
-            <input
-              className={`field ${badEstimate ? "border-danger/60" : ""}`}
-              placeholder="2h 30m"
-              title={`A duration ${ESTIMATE_HINT}`}
-              aria-invalid={badEstimate}
-              value={estimateText ?? formatEstimate(draft.estimateMinutes)}
-              onChange={(e) => {
-                setEstimateText(e.target.value);
-                const minutes = parseEstimate(e.target.value);
-                if (minutes !== undefined) edit({ estimateMinutes: minutes });
-              }}
-              onBlur={() => !badEstimate && setEstimateText(null)}
-            />
-          </label>
+      <div role="tablist" aria-label="Task sections" className="flex shrink-0 gap-1 border-b border-line px-4 pt-1.5">
+        {PANEL_TABS.map((t) => (
+          <button
+            key={t}
+            ref={(el) => void (tabRefs.current[t] = el)}
+            id={`${listId}-${t}`}
+            role="tab"
+            aria-selected={tab === t}
+            aria-controls={`${listId}-${t}-panel`}
+            tabIndex={tab === t ? 0 : -1}
+            onClick={() => setTab(t)}
+            onKeyDown={(e) => {
+              const to = e.metaKey || e.ctrlKey || e.altKey ? null : tabForKey(PANEL_TABS, t, e.key);
+              if (!to) return;
+              e.preventDefault();
+              setTab(to);
+              tabRefs.current[to]?.focus();
+            }}
+            className={`relative inline-flex items-center gap-1.5 px-3 pb-2 pt-1 text-[13px] capitalize transition-colors ${tab === t ? "text-ink" : "text-muted hover:text-ink-2"}`}
+          >
+            {t}
+            {badges[t] && (
+              <span data-tab-badge={t} title={badges[t].title} className={`rounded-full border px-1.5 font-mono text-[10px] normal-case ${badges[t].alert ? "border-danger/50 bg-danger/10 text-danger" : "border-line text-muted"}`}>
+                {badges[t].text}
+              </span>
+            )}
+            {tab === t && <span className="absolute inset-x-2 -bottom-px h-px bg-cyan" />}
+          </button>
+        ))}
+      </div>
+      {uploader.items.length > 0 && (
+        <div className="shrink-0 border-b border-line px-5 py-2">
+          <UploadQueue items={uploader.items} onDismiss={uploader.dismiss} />
         </div>
+      )}
 
+      {/* Every tab stays mounted: what is typed in one (an open editor, a comment, a link) is still there after visiting another. */}
+      <div {...panelProps("overview")}>
+        <BodyField {...inlineProps("body")} editRef={bodyEdit} />
+        <SubtaskSection subtasks={subtasks} />
+        <div className="grid grid-cols-2 gap-3">
+        <label className="space-y-1.5">
+          <span className="label">Priority</span>
+          <select
+            className="field"
+            value={draft.priority}
+            onChange={(e) => edit({ priority: e.target.value as Task["priority"] })}
+          >
+            {TASK_PRIORITIES.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1.5">
+          <span className="label">Deadline</span>
+          <input
+            type="date"
+            className="field"
+            // The day the deadline falls on HERE (a datetime deadline can be another UTC day).
+            value={deadlineDay(draft.deadline) ?? ""}
+            onChange={(e) => edit({ deadline: e.target.value || null })}
+          />
+        </label>
+        </div>
         <div className="space-y-1.5">
           <span className="label">Assignees</span>
           <div className="flex flex-wrap gap-1.5">
@@ -373,8 +404,58 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
             </button>
           </div>
         </div>
+      </div>
 
-        <BodyField {...inlineProps("body")} editRef={bodyEdit} />
+      <div {...panelProps("activity")}>
+        <TaskHistory task={task} onCounts={setCounts} />
+      </div>
+
+      <div {...panelProps("details")}>
+        <div className="grid grid-cols-2 gap-3">
+        <label className="space-y-1.5">
+          <span className="label">Category</span>
+          <input className="field" list={`${listId}-categories`} maxLength={MAX_CATEGORY} placeholder="None" value={draft.category ?? ""} onChange={(e) => edit({ category: e.target.value || null })} />
+          <datalist id={`${listId}-categories`}>
+            {categories.map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
+        </label>
+        <label className="space-y-1.5">
+          <span className="label">Effort</span>
+          <select className="field" value={draft.effort ?? ""} onChange={(e) => edit({ effort: (e.target.value || null) as Effort | null })}>
+            <option value="">Not set</option>
+            {EFFORTS.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1.5">
+          <span className="label">Estimate</span>
+          <input
+            className={`field ${badEstimate ? "border-danger/60" : ""}`}
+            placeholder="2h 30m"
+            title={`A duration ${ESTIMATE_HINT}`}
+            aria-invalid={badEstimate}
+            value={estimateText ?? formatEstimate(draft.estimateMinutes)}
+            onChange={(e) => {
+              setEstimateText(e.target.value);
+              const minutes = parseEstimate(e.target.value);
+              if (minutes !== undefined) edit({ estimateMinutes: minutes });
+            }}
+            onBlur={() => !badEstimate && setEstimateText(null)}
+          />
+        </label>
+        <label className="space-y-1.5">
+          <span className="label">Agent</span>
+          <input className="field" list={`${listId}-agents`} maxLength={MAX_AGENT} placeholder="None" value={draft.agent ?? ""} onChange={(e) => edit({ agent: e.target.value || null })} />
+          <datalist id={`${listId}-agents`}>
+            {agents.map((a) => (
+              <option key={a} value={a} />
+            ))}
+          </datalist>
+        </label>
+        </div>
 
         <TicketEditor task={task} onChanged={onChanged} />
         <PrEditor task={task} onChanged={onChanged} />
@@ -394,7 +475,6 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
               onChange={(e) => (uploader.add(Array.from(e.target.files ?? [])), (e.target.value = ""))}
             />
           </div>
-          <UploadQueue items={uploader.items} onDismiss={uploader.dismiss} />
           {files === null ? (
             <p className="text-xs text-muted">Loading attachments…</p>
           ) : (
@@ -406,15 +486,27 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
           )}
           <p className="text-[11px] text-muted">{uploadHint(uploader.limits)}</p>
         </div>
-
-        <TaskHistory task={task} />
+        <dl aria-label="Metadata" className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-t border-line pt-4 text-[11px]">
+          {(
+            [
+              ["Task", task.id],
+              ["Project", task.projectId],
+              ["Created", new Date(task.createdAt).toLocaleString()],
+              ["Updated", new Date(task.updatedAt).toLocaleString()],
+            ] as const
+          ).map(([k, v]) => (
+            <Fragment key={k}>
+              <dt className="text-muted">{k}</dt>
+              <dd className="min-w-0 truncate font-mono text-ink-2" suppressHydrationWarning>
+                {v}
+              </dd>
+            </Fragment>
+          ))}
+        </dl>
       </div>
 
       <footer className="flex items-center gap-2 border-t border-line px-5 py-3">
-        <button className="btn-ghost text-danger/80 hover:text-danger" onClick={remove}>
-          <Glyph icon={Trash2} /> Delete
-        </button>
-        <span className="ml-auto text-[11px] text-muted">
+        <span className="mr-auto text-[11px] text-muted">
           <span className="kbd">⌘S</span> save · <span className="kbd">Esc</span> close
         </span>
         <button className="btn-accent" disabled={!(dirty || badEstimate) || saving} onClick={() => void saveAll()}>

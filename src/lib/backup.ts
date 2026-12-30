@@ -39,6 +39,7 @@ import {
   PROJECT_STATUSES,
   type RecurringItem,
   type RecurringOccurrence,
+  type Subtask,
   TASK_PRIORITIES,
   TASK_STATUSES,
   type Task,
@@ -46,7 +47,9 @@ import {
   type TaskPr,
   type TaskSession,
   type TaskTicket,
+  VIEW_MODES,
 } from "./storage/types";
+import { MAX_SUBTASK_TITLE } from "./subtasks";
 import { EFFORTS, isEstimate, MAX_AGENT, MAX_CATEGORY } from "./task-fields";
 import { parseTaskStatus } from "./task-status.mjs";
 import { isTicketKey, isTicketUrl, MAX_TICKET_TITLE, TICKET_PROVIDERS } from "./tickets";
@@ -55,7 +58,7 @@ export const BACKUP_FORMAT = "friday-backup";
 export const BACKUP_VERSION = 1;
 
 /** Collections added after the first backups: absent means empty. */
-export const OPTIONAL_COLLECTIONS = ["tickets", "history", "sessions", "prs", "recurringItems", "recurringOccurrences"] as const;
+export const OPTIONAL_COLLECTIONS = ["tickets", "history", "sessions", "prs", "recurringItems", "recurringOccurrences", "subtasks"] as const;
 export type OptionalCollection = (typeof OPTIONAL_COLLECTIONS)[number];
 /** Task fields added after the first backups: absent means not set. */
 type LaterTaskFields = "category" | "effort" | "estimateMinutes" | "agent";
@@ -65,10 +68,10 @@ export interface WorkspaceSnapshot {
   version: typeof BACKUP_VERSION;
   exportedAt: string;
   app: { name: "friday"; version: string; schemaVersion: number };
-  /** `codename` is absent in backups from before codenames: one is derived on restore. */
-  projects: (Omit<Project, "codename"> & Partial<Pick<Project, "codename">>)[];
-  /** Without their tickets, sessions and pull requests, which are collections of their own. */
-  tasks: (Omit<Task, "tickets" | "sessions" | "prs" | LaterTaskFields> & Partial<Pick<Task, LaterTaskFields>>)[];
+  /** `codename` is absent in backups from before codenames: one is derived on restore. `viewMode` came later still. */
+  projects: (Omit<Project, "codename" | "viewMode"> & Partial<Pick<Project, "codename" | "viewMode">>)[];
+  /** Without their tickets, sessions, pull requests and subtasks, which are collections of their own. */
+  tasks: (Omit<Task, "tickets" | "sessions" | "prs" | "subtasks" | LaterTaskFields> & Partial<Pick<Task, LaterTaskFields>>)[];
   notes: Note[];
   decisions: Decision[];
   links: ProjectLink[];
@@ -81,6 +84,7 @@ export interface WorkspaceSnapshot {
   prs?: TaskPr[];
   recurringItems?: (Omit<RecurringItem, "scheduledSince"> & Partial<Pick<RecurringItem, "scheduledSince">>)[];
   recurringOccurrences?: RecurringOccurrence[];
+  subtasks?: Subtask[];
 }
 
 export interface ImportReport {
@@ -143,7 +147,7 @@ const externalUrl: Check = (v) => (isExternalUrl(v) ? null : "must be an http(s)
 const SCHEMAS: Record<string, Record<string, Check>> = {
   projects: {
     id: id("prj"), codename: optional((v) => (isCodename(v) ? null : `must be ${CODENAME_RULE}`)), name: text(200, true), description: text(), status: oneOf(PROJECT_STATUSES), metadata: metadataCheck,
-    createdAt: iso, updatedAt: iso,
+    viewMode: optional(oneOf(VIEW_MODES)), createdAt: iso, updatedAt: iso,
   },
   tasks: {
     id: id("tsk"), projectId: id("prj"), title: text(300, true), body: text(),
@@ -188,6 +192,10 @@ const SCHEMAS: Record<string, Record<string, Check>> = {
   recurringOccurrences: {
     id: id("occ"), recurringItemId: id("rec"), periodKey: (v) => (isYmd(v) ? null : "must be a date (YYYY-MM-DD)"), status: oneOf(OCCURRENCE_STATUSES),
     note: nullable(text(MAX_OCCURRENCE_NOTE, true)), actedAt: iso,
+  },
+  subtasks: {
+    id: id("sub"), taskId: id("tsk"), title: text(MAX_SUBTASK_TITLE, true), done: (v) => (typeof v === "boolean" ? null : "must be true or false"),
+    position: nonNegInt, createdAt: iso, updatedAt: iso,
   },
 };
 
@@ -285,6 +293,9 @@ export function validateBackup(input: unknown, { anyTimezone = false } = {}): Wo
   });
   snap.history?.forEach((h, i) => {
     if (!taskProject.has(h.taskId)) add(`history[${i}] references unknown task ${h.taskId}`);
+  });
+  snap.subtasks?.forEach((s, i) => {
+    if (!taskProject.has(s.taskId)) add(`subtasks[${i}] references unknown task ${s.taskId}`);
   });
   for (const collection of ["sessions", "prs"] as const) {
     const urls = new Set<string>();

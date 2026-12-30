@@ -62,10 +62,11 @@ import { activeFilterCount, filterTasks, filterWithFinished, filtersFromParams, 
 import { distinctValues } from "@/lib/task-fields";
 import { buildSearchDocs, type SearchDoc, SEARCH_TYPES, type SearchType } from "@/lib/search";
 import type { Decision, Note, ProjectLink } from "@/lib/storage/types";
-import { PROJECT_STATUSES, type Project, type ProjectContext, type Task } from "@/lib/storage/types";
+import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type ViewMode } from "@/lib/storage/types";
 import { TASK_STATUS_INFO, toggledStatus } from "@/lib/task-status.mjs";
 import { draftReducer, openDraft } from "@/lib/draft";
 import { isComposing, isInteractive } from "@/lib/keys";
+import { viewModeParam, ViewModes } from "@/lib/view-mode";
 import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
 
 import { BackupDialog } from "./BackupDialog";
@@ -77,12 +78,13 @@ import { FilterBar } from "./FilterBar";
 import { Glyph, ProjectStatusIcon, TaskStatusIcon } from "./icons";
 import { MarkdownEditor, MarkdownView } from "./Markdown";
 import { RecurringDueView, RecurringLane } from "./Recurring";
+import { RecurringPanel } from "./RecurringPanel";
 import { SearchView } from "./SearchView";
 import { DecisionsSection, FilesSection, LinksSection, NotesSection } from "./Sections";
 import { SkillDialog } from "./SkillDialog";
 import { TaskPanel } from "./TaskPanel";
 import { TicketChips } from "./Tickets";
-import { Assignees, deadlineInfo, Empty, PriorityBadge, StatusWord, TASK_STATUS_LABEL, ToastProvider, useToast, useToday } from "./ui";
+import { Assignees, deadlineInfo, Empty, PriorityBadge, StatusWord, TASK_STATUS_LABEL, TaskProgress, ToastProvider, useToast, useToday } from "./ui";
 import { AssignmentsView, DeadlinesView } from "./Views";
 
 const TABS = ["tasks", "notes", "decisions", "links", "files"] as const;
@@ -117,7 +119,16 @@ function WorkspaceInner() {
   const viewParam = params.get("view");
   const view: View = (VIEWS as readonly string[]).includes(viewParam ?? "") ? (viewParam as View) : "project";
   const openTaskId = params.get("task");
-  const board = params.get("mode") === "board";
+  // Each project remembers its layout (lib/view-mode.ts); an explicit ?mode= wins over that.
+  const [, modesChanged] = useReducer((n: number) => n + 1, 0);
+  const viewModes = useRef<ViewModes | null>(null);
+  viewModes.current ??= new ViewModes({
+    storage: () => (typeof window === "undefined" ? null : window.localStorage),
+    save: (id, viewMode) => api.updateProject(id, { viewMode }),
+    changed: modesChanged,
+  });
+  const modes = viewModes.current;
+  const board = (viewModeParam(params.get("mode")) ?? (selectedId ? modes.mode(selectedId) : "list")) === "board";
   const searchQ = params.get("s") ?? "";
   const searchTypes = useMemo(() => csvTypes(params.get("types")), [params]);
   // Keyed on the filter VALUES only: adding ?task= (opening a task) must not look like a filter
@@ -133,11 +144,21 @@ function WorkspaceInner() {
     (patch: Record<string, string | null>) => {
       navGen.url(patch);
       const next = new URLSearchParams(window.location.search);
+      // An explicit ?mode= was for the project it came with: another one opens in its own layout.
+      if (next.get("p") && patch.p !== undefined && patch.p !== next.get("p")) next.delete("mode");
       for (const [k, v] of Object.entries(patch)) (v === null || v === "" ? next.delete(k) : next.set(k, v));
       const qs = next.toString();
       router.replace(qs ? `/?${qs}` : "/", { scroll: false });
     },
     [router, navGen],
+  );
+  /** The user switched layouts: shown at once and saved to the project, so no ?mode= is needed. */
+  const switchMode = useCallback(
+    (m: ViewMode) => {
+      if (selectedId) void modes.choose(selectedId, m);
+      nav({ view: null, mode: null });
+    },
+    [nav, modes, selectedId],
   );
   const setFilters = useCallback(
     (f: TaskFilters) => {
@@ -226,9 +247,11 @@ function WorkspaceInner() {
   const loadProjects = useCallback(async (): Promise<boolean> => {
     const load = projectLoads.next();
     setProjectsStatus("loading");
+    const at = modes.start();
     try {
       const list = await api.projects();
       if (!projectLoads.isCurrent(load)) return false;
+      modes.seen(list, at);
       setProjects(list);
       setOffline(false);
       setProjectsStatus("ok");
@@ -240,7 +263,7 @@ function WorkspaceInner() {
       setProjectsStatus("failed");
       return false;
     }
-  }, [projectLoads]);
+  }, [projectLoads, modes]);
 
   /**
    * Load the context of the CURRENTLY selected project (read at call time, so a callback from
@@ -251,9 +274,11 @@ function WorkspaceInner() {
     const ticket = ctxLoads.start();
     if (!ticket.projectId) return (setCtx(null), setCtxLoading(false), true);
     setCtxLoading(true);
+    const at = modes.start();
     try {
       const next = await api.project(ticket.projectId);
       if (!ctxLoads.accept(ticket)) return false;
+      modes.seen([next.project], at);
       setCtxLoading(false);
       store.ingest(next.tasks);
       setCtx(next);
@@ -273,7 +298,7 @@ function WorkspaceInner() {
       setCtxFailed(ticket.projectId);
       return false;
     }
-  }, [nav, ctxLoads, store]);
+  }, [nav, ctxLoads, store, modes]);
 
   // The cross-project index (Deadlines, Assignments, Search, palette) loads only when needed.
   // Each part is published the moment IT settles: a slow or failed /links never holds back the
@@ -371,8 +396,9 @@ function WorkspaceInner() {
         setIndex(EMPTY_INDEX_STATE); // old rounds' answers no longer match: ignored
         setStaleData(true);
         void reloadReplaced();
+        modes.reset();
       }),
-    [store, reloadReplaced],
+    [store, modes, reloadReplaced],
   );
   useEffect(() => {
     loadProjects();
@@ -522,11 +548,10 @@ function WorkspaceInner() {
       newProjectRef.current?.focus();
       return;
     }
-    if (view !== "project") nav({ view: null, mode: null });
-    else if (board) nav({ mode: null });
+    if (view !== "project") nav({ view: null }); // the box is above both layouts
     setTab("tasks");
     setTimeout(() => newTaskRef.current?.focus(), 60);
-  }, [selectedId, view, board, nav, toast]);
+  }, [selectedId, view, nav, toast]);
 
   const goView = useCallback((v: View) => nav({ view: v === "project" ? null : v, task: null }), [nav]);
   const toggleFilters = useCallback(() => {
@@ -594,7 +619,7 @@ function WorkspaceInner() {
         label: board && view === "project" ? "Switch tasks to List" : "Switch tasks to Board",
         keywords: "switch view kanban columns list",
         hint: "b",
-        run: () => (setTab("tasks"), nav({ view: null, mode: board && view === "project" ? null : "board" })),
+        run: () => (setTab("tasks"), switchMode(board && view === "project" ? "list" : "board")),
       },
       { id: "copy-bundle", label: "Copy project bundle", keywords: "context markdown export clipboard", hint: "c", run: copyProject },
       {
@@ -616,8 +641,24 @@ function WorkspaceInner() {
       },
       { id: "help", label: "Keyboard shortcuts", keywords: "help keys", hint: "?", run: () => setHelp(true) },
     ],
-    [focusNewTask, goView, board, view, nav, copyProject, exportBackup, filtersOpen, toggleFilters, filters, setFilters],
+    [focusNewTask, goView, board, view, switchMode, copyProject, exportBackup, filtersOpen, toggleFilters, filters, setFilters],
   );
+
+  // ---- the recurring item's pane ----------------------------------------------------
+  /** The open item, and what opened it (focus goes back there). One pane at a time. */
+  const [recurring, setRecurring] = useState<{ id: string; opener: HTMLElement | null } | null>(null);
+  const openRecurring = useCallback(
+    (id: string, opener: HTMLElement | null) => {
+      setRecurring({ id, opener });
+      nav({ task: null });
+    },
+    [nav],
+  );
+  const closeRecurring = useCallback(() => setRecurring(null), []);
+  useEffect(() => closeRecurring(), [selectedId, view, closeRecurring]);
+  useEffect(() => {
+    if (openTaskId) closeRecurring();
+  }, [openTaskId, closeRecurring]);
 
   // ---- keyboard -------------------------------------------------------------------
   const chord = useRef(0);
@@ -633,10 +674,11 @@ function WorkspaceInner() {
       if (e.key === "Escape") {
         setHelp(false);
         if (openTaskId) closeTask();
+        setRecurring(null);
         (document.activeElement as HTMLElement | null)?.blur?.();
         return;
       }
-      if (isTyping(e.target) || openTaskId) return;
+      if (isTyping(e.target) || openTaskId || recurring) return;
       // "g" then a letter: go to a view.
       if (Date.now() - chord.current < 900) {
         chord.current = 0;
@@ -667,7 +709,7 @@ function WorkspaceInner() {
           toggleFilters();
           break;
         case "b":
-          if (view === "project") (setTab("tasks"), nav({ mode: board ? null : "board" }));
+          if (view === "project") (setTab("tasks"), switchMode(board ? "list" : "board"));
           break;
         case "p":
           e.preventDefault();
@@ -710,7 +752,7 @@ function WorkspaceInner() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle, backup, skill, help]);
+  }, [projects, selectedId, select, copyProject, tab, visibleTasks, cursor, cursorId, openTaskId, palette, view, board, nav, goView, toggleFilters, focusNewTask, openTask, closeTask, patchTask, ctx, bundle, backup, skill, help, switchMode, recurring]);
 
   // ---- actions --------------------------------------------------------------------
   async function createProject(name: string, codename?: string): Promise<boolean> {
@@ -964,7 +1006,7 @@ function WorkspaceInner() {
                     onPick={pick}
                   />
                 ) : view === "recurring" ? (
-                  <RecurringDueView projects={projects ?? []} rev={indexRev} onOpenProject={select} />
+                  <RecurringDueView projects={projects ?? []} rev={indexRev} onOpenProject={select} onOpen={openRecurring} />
                 ) : !indexTasks ? (
                   index.status.tasks === "failed" ? (
                     <IndexError offline={offline} onRetry={retryIndex} />
@@ -1135,7 +1177,7 @@ function WorkspaceInner() {
                             key={m}
                             role="tab"
                             aria-selected={(m === "board") === board}
-                            onClick={() => nav({ mode: m === "board" ? "board" : null })}
+                            onClick={() => switchMode(m)}
                             className={`inline-flex items-center gap-1.5 rounded px-2.5 capitalize transition-colors ${(m === "board") === board ? "bg-surface-3 text-ink" : "text-muted hover:text-ink-2"}`}
                             title={`${m} (b)`}
                           >
@@ -1155,7 +1197,7 @@ function WorkspaceInner() {
                           <div className="min-w-0 flex-1">
                             {projectTasks.length ? <Board tasks={visibleTasks} onMove={moveTask} onOpen={openTask} /> : <Empty icon={ListChecks}>No tasks yet. Add one above.</Empty>}
                           </div>
-                          <RecurringLane key={ctx.project.id} projectId={ctx.project.id} items={ctx.recurring} onChanged={refresh} />
+                          <RecurringLane key={ctx.project.id} projectId={ctx.project.id} items={ctx.recurring} onChanged={refresh} onOpen={openRecurring} />
                         </div>
                       </>
                     ) : (
@@ -1194,6 +1236,7 @@ function WorkspaceInner() {
         )}
       </main>
 
+      {recurring && !openTaskObj && <RecurringPanel key={recurring.id} id={recurring.id} opener={recurring.opener} projects={projects ?? []} onClose={closeRecurring} onChanged={refresh} />}
       {openTaskObj && (
         <TaskPanel
           shownStatus={store.view(openTaskObj).status}
@@ -1355,6 +1398,7 @@ function TaskRow({ task, active, focusKey, onOpen, onToggle }: { task: Task; act
       <button ref={openRef} onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left">
         <span title={task.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] flex-1 text-sm ${finished ? "text-muted line-through" : ""}`}>{task.title}</span>
         <StatusWord status={task.status} />
+        <TaskProgress task={task} className="w-20 shrink-0" />
         <span className="flex min-w-0 max-w-[45%] shrink-0 items-center gap-3 overflow-hidden">
           <TicketChips tickets={task.tickets} max={2} />
           <Assignees assignees={task.assignees} />

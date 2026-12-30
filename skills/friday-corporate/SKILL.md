@@ -22,7 +22,7 @@ need: every call is plain `curl` (`jq` is optional, for reading answers).
      emails, usernames, employee ids). Say "the reviewer" or "the platform team";
    - internal hostnames, IP addresses, repository, bucket or database names;
    - proprietary code, logs, configuration, data, documents, or credentials of any kind.
-4. **Free text is every other field:** task titles and bodies, notes, decisions, history entries,
+4. **Free text is every other field:** task titles and bodies, subtask titles, notes, decisions, history entries,
    recurring titles and notes, project names, codenames, descriptions and metadata, category, agent
    name, session labels, ticket and pull request titles, search words and file names.
 5. **Not sure of the codename? Stop and ask the user.** Never guess one, and never use the real name
@@ -68,7 +68,8 @@ curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/skill?vari
 1. Find the project by codename, then read the task's Markdown export. It starts with its tickets and
    a **Catch up** section: latest blockers, then the latest entries.
 2. Set the task to `ongoing`, with yourself as its `agent`, and link this session if it has a URL.
-3. Log progress as history entries: `update` for progress, `blocker` when stuck, `scope` when the ask
+3. Break the work into subtasks when it has clear steps, and tick each as you finish it.
+   Log progress as history entries: `update` for progress, `blocker` when stuck, `scope` when the ask
    changes, `decision` for a choice made, `comment` or `note` for the rest.
 4. Link the ticket and the pull request as soon as they exist.
 5. Move it on as the work does: `reviewing`, then `testing`. Set `completed` only when its acceptance
@@ -97,13 +98,16 @@ curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: appl
 { "name": "Atlas", "codename": "atlas", "description": "Neutral one-line summary." }
 JSON
 
-# Update (name, codename, description, status, metadata)
+# Update (name, codename, description, status, metadata, viewMode)
 curl -sS -X PATCH -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
   "$FRIDAY_URL/api/v1/projects/atlas" -d '{ "status": "paused" }'
 
 # Delete, with everything in it: only when the user explicitly asks
 curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/projects/atlas"
 ```
+
+`viewMode` (`list` or `board`) is the task layout the user last chose for the project. It is theirs:
+change it only when they ask, with `{ "viewMode": "board" }`.
 
 Project status: `active` `paused` `completed` `archived`. Codenames are lowercase letters, digits and
 hyphens (at most 63).
@@ -162,6 +166,39 @@ Planning fields, all optional: `category` (free text, at most 64 characters: reu
 already has), `effort` (`XS` `S` `M` `L` `XL`), `estimate` (a duration such as `45m`, `2h 30m` or `1d`, a day being 8 hours; answers
 give it as `estimateMinutes`, which you can also send) and `agent` (which AI is on it, at most 100 characters).
 
+## Subtasks
+
+A task's checklist, in order. Tasks carry theirs in `subtasks` (each has `id`, `title`, `done` and
+`position`, 0 for the first), and the Markdown export shows it with the progress. Titles are one line
+of free text, at most 300 characters. Ticking every subtask doesn't complete the task: its status is
+yours to set.
+
+```bash
+curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/subtasks"
+
+# Add one, at the end
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID/subtasks" -d '{ "title": "Write the retry test" }'
+
+# …or several at once, in order. Also: { "items": [{ "title": "…", "done": true }] }
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID/subtasks" -d '{ "titles": ["Reproduce it", "Fix it", "Update the notes"] }'
+
+# Tick one, and untick it (no body)
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/subtasks/SUBTASK_ID/done"
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/subtasks/SUBTASK_ID/undone"
+
+# Any of title, done, position
+curl -sS -X PATCH -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID/subtasks/SUBTASK_ID" -d '{ "title": "Write the retry tests", "position": 0 }'
+
+# Reorder: every subtask id of the task, each once, in the new order
+curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: application/json" \
+  "$FRIDAY_URL/api/v1/tasks/TASK_ID/subtasks/reorder" -d '{ "ids": ["SUBTASK_ID", "OTHER_SUBTASK_ID"] }'
+
+curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/tasks/TASK_ID/subtasks/SUBTASK_ID"
+```
+
 ## Tickets, pull requests and AI sessions on a task
 
 Friday stores links only and never contacts the sites behind them. Send the real key or URL (http or
@@ -215,8 +252,8 @@ curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/
 ```
 
 Kinds: `comment` (default) `update` `blocker` `scope` `decision` `note`. Friday itself records `event`
-entries when the status, priority, deadline, assignees, project, tickets, pull requests or sessions
-change; they are read-only.
+entries when the status, priority, deadline, assignees, project, subtasks, tickets, pull requests
+or sessions change; they are read-only.
 
 ## Recurring items
 
@@ -237,7 +274,7 @@ curl -sS -X POST -H "Authorization: Bearer $FRIDAY_TOKEN" -H "Content-Type: appl
 # Undo: the period is open again. The last part is its periodKey, for example 2027-01-15.
 curl -sS -X DELETE -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/RECURRING_ID/occurrences/2027-01-15"
 
-# A project's items, and one item with its history
+# A project's items, and one item with its history and timeline (missed, due and next periods too)
 curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/projects/atlas/recurring"
 curl -sS -H "Authorization: Bearer $FRIDAY_TOKEN" "$FRIDAY_URL/api/v1/recurring/RECURRING_ID"
 

@@ -54,6 +54,22 @@ body {
   scrollbar-color: var(--color-line-strong) transparent;
 }
 
+/* Tailwind 4 leaves controls with the arrow cursor. Everything that can be pressed gets the hand,
+   here once; a card that can be dragged keeps its own (cursor-grab, a utility, wins over this). */
+@layer base {
+  :is(button, select, summary, [role="button"], [role="tab"], input:is([type="checkbox"], [type="radio"])):not(:disabled, [aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}
+
+/* The board draws its own sideways scrollbar (BoardScroll.tsx). */
+[data-board] {
+  scrollbar-width: none;
+}
+[data-board]::-webkit-scrollbar {
+  display: none;
+}
+
 @layer components {
   .field {
     @apply w-full rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink placeholder:text-muted

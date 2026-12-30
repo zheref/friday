@@ -35,6 +35,7 @@ friday tasks list --assignee agent:<you>     # what's assigned to you, across pr
 friday tasks export <taskId>                 # one task as Markdown (tickets, a "Catch up" of recent history, body, attachments)
 friday search "flaky deploy" --types task,note   # one ranked list across the workspace
 friday bundle --projects prj_a,prj_b         # several projects as ONE Markdown doc (all when omitted)
+friday projects update <projectId> --view board   # the layout the user sees (list|board); only when asked
 ```
 
 Prefer `projects export` before starting non-trivial work — it is designed to be
@@ -73,6 +74,20 @@ friday tickets list <taskId>                        # friday tickets remove <tas
 friday prs add <taskId> https://github.com/acme/api/pull/42 --title "…"      # prs list | remove
 friday sessions add <taskId> <url> --label "…"      # the AI session that worked on it; sessions list | remove
 ```
+
+### Subtasks
+
+```bash
+friday subtasks add <taskId> "Write the test" "Fix it"     # one or more, added in order (--done: already done)
+friday subtasks list <taskId>
+friday subtasks done <taskId> <subtaskId>                 # undone reopens it
+friday subtasks update <taskId> <subtaskId> --title "…" --position 0
+friday subtasks reorder <taskId> <subtaskId> <subtaskId>   # every one of them, in the new order
+friday subtasks remove <taskId> <subtaskId>
+```
+
+Break work with clear steps into subtasks and tick them as you go: every view shows the progress.
+Ticking all of them doesn't complete the task; `tasks done` does.
 
 - Bodies are Markdown. Keep acceptance criteria as `- [ ]` checklists and tick them as you go.
 
@@ -147,8 +162,9 @@ On a gated server send `Authorization: Bearer $FRIDAY_ACCESS_TOKEN`.
 | auth | `POST /auth/login {token}` (sets session cookie) · `POST /auth/logout` · `GET /auth/session` |
 | seed | `POST /seed` (`?force=1`) |
 | backup | `GET /backup` · `POST /backup` (`?mode=replace`) · `GET /backup/limits` |
-| projects | `GET/POST /projects` · `GET/PATCH/DELETE /projects/:id` (`?include=context`) · `GET /projects/:id/export` (Markdown; `?format=json`) |
+| projects | `GET/POST /projects` · `GET/PATCH/DELETE /projects/:id` (`?include=context`; `viewMode` is `list` or `board`) · `GET /projects/:id/export` (Markdown; `?format=json`) |
 | tasks | `GET /tasks?projectId=&status=a,b&priority=&assignee=agent:claude|none&due=&today=&tz=&q=` · `POST /tasks` (or `POST /projects/:id/tasks`) · `GET/PATCH/DELETE /tasks/:id` · `GET /tasks/:id/export` |
+| task subtasks | `GET/POST /tasks/:id/subtasks` (`{title,done?}`, `{titles:[]}` or `{items:[{title,done?}]}`) · `PATCH/DELETE /tasks/:id/subtasks/:subtaskId` (`{title?,done?,position?}`) · `POST …/:subtaskId/done` and `…/undone` · `POST /tasks/:id/subtasks/reorder` (`{ids}`) |
 | task tickets | `GET/POST /tasks/:id/tickets` (`{input}` or `{provider,key,url?}`) · `DELETE /tasks/:id/tickets/:ticketId` |
 | task pull requests | `GET/POST /tasks/:id/prs` (`{url,key?,title?}`) · `DELETE /tasks/:id/prs/:prId` |
 | task sessions | `GET/POST /tasks/:id/sessions` (`{url,label?}`) · `DELETE /tasks/:id/sessions/:sessionId` |

@@ -12,6 +12,7 @@ const project: Project = {
   description: "# Goals\nShip it.",
   status: "active",
   metadata: { repo: "~/Code/atlas", stage: 2 },
+  viewMode: "list",
   createdAt: "2026-12-01T10:00:00.000Z",
   updatedAt: "2026-12-20T10:00:00.000Z",
 };
@@ -25,7 +26,7 @@ const task: Task = {
   priority: "high",
   deadline: "2027-01-15",
   assignees: [{ kind: "self", name: "me" }, { kind: "agent", name: "claude" }],
-  tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [],
+  tickets: [], category: null, effort: null, estimateMinutes: null, agent: null, sessions: [], prs: [], subtasks: [],
   createdAt: "2026-12-02T10:00:00.000Z",
   updatedAt: "2026-12-21T10:00:00.000Z",
 };

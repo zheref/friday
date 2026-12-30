@@ -151,7 +151,7 @@ Unauthenticated liveness probe. Returns 200, or 503 when storage is down. It nev
 paths, counts or the token.
 
 ```json
-{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 8 }, "authRequired": false }
+{ "ok": true, "version": "0.1.0", "storage": { "ok": true, "backend": "sqlite", "schemaVersion": 9 }, "authRequired": false }
 ```
 
 CLI: `friday health`
@@ -208,7 +208,11 @@ CLI: `friday seed [--force]`
 
 ## Projects
 
-`Project = { id, codename, name, description (Markdown), status, metadata, createdAt, updatedAt }`
+`Project = { id, codename, name, description (Markdown), status, metadata, viewMode, createdAt, updatedAt }`
+
+`viewMode` is `list` (default) or `board`: the task layout last chosen for the project, on any device.
+A change to it alone leaves `updatedAt` as it was. In the app's URL, `?mode=list` or `?mode=board` wins
+over it.
 
 ### GET /api/v1/projects
 
@@ -218,11 +222,11 @@ CLI: `friday projects list [--status active,paused]`
 
 ### POST /api/v1/projects
 
-Body `{ name (required, ≤200), codename?, description?, status?, metadata? }`. Returns 201
+Body `{ name (required, ≤200), codename?, description?, status?, metadata?, viewMode? }`. Returns 201
 `{ data: Project }`. Without a `codename`, a unique one is derived from the name (`-2`, `-3`, … when
 taken). A malformed codename gets 400 and one already in use 409.
 
-CLI: `friday projects create --name <s> [--codename] [--description] [--status] [--meta k=v]`
+CLI: `friday projects create --name <s> [--codename] [--description] [--status] [--view list|board] [--meta k=v]`
 
 ### GET /api/v1/projects/{id}
 
@@ -233,10 +237,10 @@ CLI: `friday projects get <id> [--context]`
 
 ### PATCH /api/v1/projects/{id}
 
-Body: any of `name`, `codename`, `description`, `status`, `metadata`. Unknown fields get 400, a
+Body: any of `name`, `codename`, `description`, `status`, `metadata`, `viewMode`. Unknown fields get 400, a
 codename in use 409. Returns `{ data: Project }`. Renaming a project keeps its codename.
 
-CLI: `friday projects update <id> [--name] [--codename] [--description] [--status] [--meta k=v]`
+CLI: `friday projects update <id> [--name] [--codename] [--description] [--status] [--view list|board] [--meta k=v]`
 
 ### DELETE /api/v1/projects/{id}
 
@@ -256,7 +260,7 @@ CLI: `friday projects export <id> [--out file] [--json]` (`--json --out` writes 
 
 ## Tasks
 
-`Task = { id, projectId, title, body, status, priority, deadline, assignees: { kind, name }[], category, effort, estimateMinutes, agent, tickets: TaskTicket[], sessions: TaskSession[], prs: TaskPr[], createdAt, updatedAt }`
+`Task = { id, projectId, title, body, status, priority, deadline, assignees: { kind, name }[], category, effort, estimateMinutes, agent, tickets: TaskTicket[], sessions: TaskSession[], prs: TaskPr[], subtasks: Subtask[], createdAt, updatedAt }`
 
 `category`, `effort`, `estimateMinutes` and `agent` (which AI works on it) are `null` when not set. In a
 body, `estimateMinutes` is a whole number of minutes; `estimate` takes a duration instead, like `90m`,
@@ -350,7 +354,7 @@ CLI: `friday tasks delete <id>`
 ### GET /api/v1/tasks/{id}/export
 
 Returns one task as `text/markdown`. Accepts `?download` and `?format=json` (`{ markdown, … }`).
-Category, effort, estimate, agent, and linked tickets, pull requests and sessions are near the top. A task with history has a `## Catch up`
+Progress, category, effort, estimate, agent, and linked tickets, pull requests and sessions are near the top. A task with history has a `## Catch up`
 section: its latest blockers first, then its 10 latest entries.
 
 CLI: `friday tasks export <id> [--out file] [--json]`
@@ -417,6 +421,65 @@ CLI: `friday prs add <taskId> <url> [--key <repo#42>] [--title <s>]`
 The second id is the `pr_…` one. Returns `{ data: { id, deleted: true } }`.
 
 CLI: `friday prs remove <taskId> <prId>`
+
+## Subtasks
+
+`Subtask = { id, taskId, title, done, position, createdAt, updatedAt }`: a task's checklist, in order;
+`position` is the index, from 0. Tasks carry theirs in `subtasks`, in every answer that holds tasks. A
+task has at most 200. Titles are one line, at most 300 characters.
+
+**Progress** is `done / total`, as a rounded percentage. A task without subtasks is at 100% when it is
+`completed`, else 0%. The two never change each other: ticking every subtask doesn't complete the task,
+and completing it ticks nothing. Adding, ticking, unticking and removing record an `event` in the
+task's history; renaming and moving don't.
+
+### GET /api/v1/tasks/{id}/subtasks
+
+Returns `{ data: Subtask[] }`, in order.
+
+CLI: `friday subtasks list <taskId>`
+
+### POST /api/v1/tasks/{id}/subtasks
+
+Adds at the end. Body, one of:
+
+- `{ title, done? }`: returns 201 `{ data: Subtask }`.
+- `{ titles: string[] }` or `{ items: { title, done? }[] }`: returns 201 `{ data: Subtask[] }`, the ones
+  added. All of them or, if any is refused, none.
+
+CLI: `friday subtasks add <taskId> "title" ["title" …] [--done]`
+
+### PATCH /api/v1/tasks/{id}/subtasks/{id}
+
+Body: any of `title`, `done`, `position`. The others close up around the new position; one past the
+end means last. Returns `{ data: Subtask }`.
+
+CLI: `friday subtasks update <taskId> <subtaskId> [--title] [--done true|false] [--position <n>]`
+
+### POST /api/v1/tasks/{id}/subtasks/{id}/done
+
+No body. Returns `{ data: Subtask }`; one that is done already stays as it was.
+
+CLI: `friday subtasks done <taskId> <subtaskId>`
+
+### POST /api/v1/tasks/{id}/subtasks/{id}/undone
+
+The reverse of `done`.
+
+CLI: `friday subtasks undone <taskId> <subtaskId>`
+
+### POST /api/v1/tasks/{id}/subtasks/reorder
+
+Body `{ ids: string[] }`: every subtask of the task, each once, in the new order; anything else gets
+400. Returns `{ data: Subtask[] }`.
+
+CLI: `friday subtasks reorder <taskId> <subtaskId> <subtaskId> …`
+
+### DELETE /api/v1/tasks/{id}/subtasks/{id}
+
+Returns `{ data: { id, deleted: true } }`.
+
+CLI: `friday subtasks remove <taskId> <subtaskId>`
 
 ## Task sessions
 
@@ -516,7 +579,9 @@ CLI: `friday recurring create --project <id> --title <s> --cadence daily|weekly|
 
 ### GET /api/v1/recurring/{id}
 
-Returns `{ data: RecurringItem & { history: RecurringOccurrence[] } }`, newest period first.
+Returns `{ data: RecurringItem & { history: RecurringOccurrence[], timeline } }`, both newest period first.
+`timeline` is `{ periodKey, today, state, occurrence }[]`: every recorded period, the next one, today's,
+and up to 7 missed ones (`overdue`).
 
 CLI: `friday recurring get <id>`
 
@@ -750,8 +815,8 @@ CLI: `friday search <words…> [--types] [--project] [--limit]`
 
 The backup format is `{ format: "friday-backup", version: 1, exportedAt, app: { name, version,
 schemaVersion }, projects, tasks, notes, decisions, links, attachments, tickets, history,
-sessions, prs, recurringItems, recurringOccurrences }`. Backups made before some of these existed still
-restore: every collection from `tickets` on may be absent, a project without a `codename` gets one derived from its name, and
+sessions, prs, recurringItems, recurringOccurrences, subtasks }`. Backups made before some of these existed still
+restore: every collection from `tickets` on may be absent, a project without a `codename` gets one derived from its name, one without a `viewMode` opens as a list, and
 [older task statuses](#task-statuses) are translated.
 
 A backup holds up to 100,000 rows per collection, and up to 200,000 in `history`: translating older
@@ -815,7 +880,7 @@ CLI: `friday backup import <file.json> [--replace]`
 
 Returns what a restore accepts: `{ data: { maxBytes, format: "friday-backup", version: 1 } }`.
 The restore dialog checks a chosen file against these values before uploading it. With `?counts` the
-answer also has `counts: { tickets, history, sessions, prs, recurringItems, recurringOccurrences }`: every
+answer also has `counts: { tickets, history, sessions, prs, recurringItems, recurringOccurrences, subtasks }`: every
 one stored, deleted history entries included.
 
 CLI: `friday backup limits`

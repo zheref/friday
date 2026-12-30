@@ -18,6 +18,10 @@ export const ASSIGNEE_KINDS = ["self", "agent", "person"] as const;
 export const DECISION_STATUSES = ["proposed", "accepted", "superseded", "rejected"] as const;
 export const LINK_KINDS = ["relates_to", "depends_on", "blocks", "duplicates", "parent_of"] as const;
 
+/** How a project's tasks are laid out. */
+export const VIEW_MODES = ["list", "board"] as const;
+export type ViewMode = (typeof VIEW_MODES)[number];
+
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export type AssigneeKind = (typeof ASSIGNEE_KINDS)[number];
@@ -34,6 +38,8 @@ export interface Project {
   description: string; // Markdown
   status: ProjectStatus;
   metadata: Metadata;
+  /** The task layout last chosen for it. A display preference: changing it alone leaves `updatedAt`. */
+  viewMode: ViewMode;
   createdAt: string;
   updatedAt: string;
 }
@@ -74,6 +80,17 @@ export interface TaskPr {
   createdAt: string;
 }
 
+/** One item of a task's checklist. `position` is its index, from 0. */
+export interface Subtask {
+  id: string;
+  taskId: string;
+  title: string;
+  done: boolean;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TaskHistoryEntry {
   id: string;
   taskId: string;
@@ -103,6 +120,8 @@ export interface Task {
   tickets: TaskTicket[];
   sessions: TaskSession[];
   prs: TaskPr[];
+  /** Its checklist, in order. Independent of `status`: neither changes the other. */
+  subtasks: Subtask[];
   createdAt: string;
   updatedAt: string;
 }
@@ -152,8 +171,8 @@ export interface Attachment {
 // ---- inputs ---------------------------------------------------------------
 
 /** Without a `codename`, a unique one is derived from the name. */
-export type ProjectCreate = Pick<Project, "name"> & Partial<Pick<Project, "codename" | "description" | "status" | "metadata">>;
-export type ProjectUpdate = Partial<Pick<Project, "name" | "codename" | "description" | "status" | "metadata">>;
+export type ProjectCreate = Pick<Project, "name"> & Partial<Pick<Project, "codename" | "description" | "status" | "metadata" | "viewMode">>;
+export type ProjectUpdate = Partial<Pick<Project, "name" | "codename" | "description" | "status" | "metadata" | "viewMode">>;
 
 /** Set when the caller asked for an older status: storage keeps what it said in the history. */
 interface AsFormer {
@@ -186,6 +205,9 @@ export type TicketCreate = Pick<TaskTicket, "provider" | "key"> & Partial<Pick<T
 
 export type SessionCreate = Pick<TaskSession, "url"> & Partial<Pick<TaskSession, "label">>;
 export type PrCreate = Pick<TaskPr, "provider" | "key" | "url"> & Partial<Pick<TaskPr, "title">>;
+
+export type SubtaskCreate = Pick<Subtask, "title"> & Partial<Pick<Subtask, "done">>;
+export type SubtaskUpdate = Partial<Pick<Subtask, "title" | "done" | "position">>;
 
 type RecurringFields = Schedule & Pick<RecurringItem, "notes" | "timeOfDay" | "timezone" | "active">;
 export type RecurringCreate = Pick<RecurringItem, "projectId" | "title" | "cadence"> & Partial<RecurringFields>;
@@ -275,6 +297,16 @@ export interface StorageAdapter {
   listPrs(taskId: string): Promise<TaskPr[] | null>;
   addPr(taskId: string, input: PrCreate): Promise<TaskPr | null>;
   removePr(taskId: string, prId: string): Promise<boolean>;
+
+  // Subtasks: adding, ticking, unticking and removing one records an `event` entry too.
+  listSubtasks(taskId: string): Promise<Subtask[] | null>;
+  /** Added at the end, in order: all of them or none. */
+  addSubtasks(taskId: string, items: SubtaskCreate[]): Promise<Subtask[] | null>;
+  /** `position` moves it there (clamped to the list); the others close up. */
+  updateSubtask(taskId: string, subtaskId: string, input: SubtaskUpdate): Promise<Subtask | null>;
+  removeSubtask(taskId: string, subtaskId: string): Promise<boolean>;
+  /** Refuses (invalid) ids that aren't exactly the task's subtasks, each once. */
+  reorderSubtasks(taskId: string, ids: string[]): Promise<Subtask[] | null>;
 
   // Recurring items are their own records, never tasks.
   listRecurring(filter?: { projectId?: string }): Promise<RecurringItem[]>;

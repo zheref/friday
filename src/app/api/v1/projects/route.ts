@@ -10,13 +10,14 @@ export const GET = handle(async (req) => {
 });
 
 export const POST = handle(async (req) => {
-  const b = await readJson(req, { allowed: ["name", "codename", "description", "status", "metadata"] });
+  const b = await readJson(req, { allowed: ["name", "codename", "description", "status", "metadata", "viewMode"] });
   const project = await getStorage().createProject({
     name: str(b, "name", { required: true, max: 200 }),
     codename: codename(b),
     description: str(b, "description"),
     status: oneOf(b, "status", ENUMS.PROJECT_STATUSES),
     metadata: metadata(b),
+    viewMode: oneOf(b, "viewMode", ENUMS.VIEW_MODES),
   });
   return ok(project, 201);
 });

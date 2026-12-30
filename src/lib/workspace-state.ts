@@ -27,6 +27,13 @@ export function taskChanges(d: Draft<Task>, uncertain: ReadonlySet<string> = new
   return out;
 }
 
+/**
+ * Touched fields that a save of `changes` leaves out because they hold the server's value again.
+ * Closing their editor must let go of them, or they would ignore every later change made elsewhere.
+ */
+export const settledFields = <T extends object>(d: Draft<T>, changes: object, wanted: (k: string) => boolean = () => true): (keyof T)[] =>
+  (Object.keys(d.revs) as (keyof T)[]).filter((k) => wanted(k as string) && !(k in changes));
+
 // ---- deep links --------------------------------------------------------------------------------
 
 export interface DeepLink<T extends Note | Decision = Note | Decision> {

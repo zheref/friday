@@ -1,12 +1,13 @@
 "use client";
 
-import { Check, ChevronDown, ChevronRight, Pencil, Plus, Repeat, SkipForward, Trash2, Undo2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Circle, CircleCheck, Pencil, Plus, Repeat, SkipForward, Trash2, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useReducer, useState } from "react";
 
 import { api, workspaceEpoch } from "@/lib/client";
 import { addDays } from "@/lib/dates";
 import { isComposing } from "@/lib/keys";
 import {
+  activeOccurrence,
   CADENCES,
   type Cadence,
   DEFAULT_TIMEZONE,
@@ -17,8 +18,8 @@ import {
   MAX_RECURRING_NOTES,
   WEEKDAY_LABEL,
 } from "@/lib/recurring";
-import { DueList, REPLACED } from "@/lib/recurring-due";
-import { recurringChanges, recurringForm } from "@/lib/recurring-form";
+import { DueList, RecurringSignal, REPLACED } from "@/lib/recurring-due";
+import { formProblem, recurringChanges, recurringForm, type RecurringFormValue } from "@/lib/recurring-form";
 import type { Project, RecurringItem, RecurringOccurrence, RecurringUpdate } from "@/lib/storage/types";
 
 import { Glyph } from "./icons";
@@ -40,23 +41,31 @@ export function periodLabel(periodKey: string, today: string): string {
   return new Date(`${periodKey}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 }
 
-/** What is due, kept current: on mount, when `rev` changes, once a minute (times pass), and after every action. */
-function useDue(projectId: string | undefined, rev: unknown) {
+const signal = new RecurringSignal();
+
+/**
+ * What a recurring screen shows, kept current: on mount, when `rev` or `key` changes, once a minute
+ * (times pass), after every action here, and after one on another recurring screen.
+ */
+export function useRecurring<T>(fetch: () => Promise<T>, key: string | undefined, rev?: unknown) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [acted, setActed] = useState(0);
   const [, changed] = useReducer((n: number) => n + 1, 0);
-  const list = useMemo(() => new DueList({ fetch: () => api.recurringDue("week", projectId), generation: () => workspaceEpoch.generation, changed }), [projectId]);
+  const list = useMemo(() => new DueList<T>({ fetch, generation: () => workspaceEpoch.generation, changed }), [key]);
+  const reload = useCallback(() => void list.load(), [list]);
   useEffect(() => {
     void list.load();
     const timer = setInterval(() => document.visibilityState === "visible" && void list.load(), 60_000);
     const unsubscribe = workspaceEpoch.subscribe(() => void list.replaced());
+    const unhear = signal.subscribe(reload);
     return () => {
       list.stop();
+      unhear();
       clearInterval(timer);
       unsubscribe();
     };
-  }, [list, rev]);
+  }, [list, reload, rev]);
 
   const run = useCallback(
     async (job: () => Promise<unknown>, done: string) => {
@@ -70,19 +79,70 @@ function useDue(projectId: string | undefined, rev: unknown) {
         toast((e as Error).message, "error");
         return false;
       } finally {
+        signal.announce(reload);
         await list.load();
         setActed((n) => n + 1);
         setBusy(false);
       }
     },
-    [list, toast],
+    [list, reload, toast],
   );
-  return { due: list.due, failed: list.failed, busy: busy || !list.ready, acted, generation: list.loadedUnder, load: () => list.load(), run };
+  return { data: list.due, failed: list.failed, busy: busy || !list.ready, acted, generation: list.loadedUnder, load: () => list.load(), run };
 }
-type Run = ReturnType<typeof useDue>["run"];
+type Run = ReturnType<typeof useRecurring>["run"];
+/** Opens an item's pane; `opener` is where focus goes back to. */
+export type OpenRecurring = (id: string, opener: HTMLElement | null) => void;
 
-/** One occurrence: its day, its state, and Done / Skip / Undo. Skip asks for an optional note first. */
-export function OccurrenceRow({ due, busy, run }: { due: DueOccurrence; busy: boolean; run: Run }) {
+/** A card opens its item wherever it is clicked, except on its own controls or while selecting text. */
+function openOnClick(e: React.MouseEvent<HTMLElement>, id: string, onOpen: OpenRecurring) {
+  if ((e.target as Element).closest("button, a, input, textarea, select, label") || window.getSelection()?.toString()) return;
+  onOpen(id, e.currentTarget.querySelector<HTMLElement>("[data-open-recurring]"));
+}
+/** The same conventions as a task's card. */
+const CARD = "min-w-0 space-y-1.5 overflow-hidden rounded-lg border border-line px-3 py-2 transition-colors";
+const CLICKABLE = "cursor-pointer hover:border-line-strong has-[[data-open-recurring]:focus-visible]:border-cyan/60";
+
+/** The item's title; a button, for the keyboard, where it opens the pane. */
+function CardTitle({ item, onOpen, className }: { item: RecurringItem; onOpen?: OpenRecurring; className: string }) {
+  const text = (
+    <span title={item.title} className={`line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] ${className}`}>
+      {item.title}
+    </span>
+  );
+  if (!onOpen) return <p className="min-w-0 flex-1">{text}</p>;
+  return (
+    <button type="button" data-open-recurring className="min-w-0 flex-1 text-left outline-none" onClick={(e) => (e.stopPropagation(), onOpen(item.id, e.currentTarget))}>
+      {text}
+    </button>
+  );
+}
+
+/** One click: done, or open again. Never opens the pane. */
+export function OccurrenceToggle({ due, busy, run }: { due: DueOccurrence; busy: boolean; run: Run }) {
+  const { item, periodKey, occurrence, today, state } = due;
+  const what = `${item.title}, ${periodLabel(periodKey, today)}`;
+  const label = state === "skipped" ? `Reopen ${what} (skipped)` : `Done: ${what}`;
+  return (
+    <button
+      type="button"
+      data-toggle-occurrence={periodKey}
+      aria-pressed={state === "done"}
+      aria-label={label}
+      title={occurrence ? `${STATE_STYLE[state].text} — click to reopen` : "Mark done"}
+      disabled={busy}
+      onClick={(e) => {
+        e.stopPropagation();
+        void (occurrence ? run(() => api.undoOccurrence(item.id, periodKey), "Open again") : run(() => api.markOccurrence(item.id, { periodKey, status: "done" }), "Done"));
+      }}
+      className={`grid size-5 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-50 ${state === "done" ? "text-ok" : "text-muted hover:text-ok"}`}
+    >
+      <Glyph icon={state === "done" ? CircleCheck : state === "skipped" ? SkipForward : Circle} md />
+    </button>
+  );
+}
+
+/** One occurrence: its toggle (unless the card shows it beside the title), day and state, and Skip / Undo. Skip asks for an optional note first. */
+export function OccurrenceRow({ due, busy, run, toggle = true }: { due: DueOccurrence; busy: boolean; run: Run; toggle?: boolean }) {
   const [note, setNote] = useState<string | null>(null);
   const { item, periodKey, state, occurrence, today } = due;
   const label = periodLabel(periodKey, today);
@@ -93,6 +153,7 @@ export function OccurrenceRow({ due, busy, run }: { due: DueOccurrence; busy: bo
   return (
     <div className="min-w-0 space-y-1.5" data-occurrence={periodKey}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden">
+        {toggle && <OccurrenceToggle due={due} busy={busy} run={run} />}
         <span className={`shrink-0 rounded border px-1.5 py-px text-[10px] ${STATE_STYLE[state].tone}`}>{STATE_STYLE[state].text}</span>
         <span className="min-w-0 truncate text-[11px] text-ink-2">
           {label}
@@ -100,18 +161,13 @@ export function OccurrenceRow({ due, busy, run }: { due: DueOccurrence; busy: bo
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {occurrence ? (
-            <button className="btn-ghost px-1.5 py-0.5 text-[11px]" disabled={busy} aria-label={`Undo ${what}`} onClick={() => run(() => api.undoOccurrence(item.id, periodKey), "Open again")}>
+            <button className="btn-ghost px-1.5 py-0.5 text-[11px]" disabled={busy} aria-label={`Undo: ${what}`} onClick={() => run(() => api.undoOccurrence(item.id, periodKey), "Open again")}>
               <Glyph icon={Undo2} /> Undo
             </button>
           ) : (
-            <>
-              <button className="btn px-1.5 py-0.5 text-[11px]" disabled={busy} aria-label={`Done: ${what}`} onClick={() => run(() => api.markOccurrence(item.id, { periodKey, status: "done" }), "Done")}>
-                <Glyph icon={Check} /> Done
-              </button>
-              <button className="btn-ghost px-1.5 py-0.5 text-[11px]" disabled={busy} aria-label={`Skip: ${what}`} aria-expanded={note !== null} onClick={() => setNote((n) => (n === null ? "" : null))}>
-                <Glyph icon={SkipForward} /> Skip
-              </button>
-            </>
+            <button className="btn-ghost px-1.5 py-0.5 text-[11px]" disabled={busy} aria-label={`Skip: ${what}`} aria-expanded={note !== null} onClick={() => setNote((n) => (n === null ? "" : null))}>
+              <Glyph icon={SkipForward} /> Skip
+            </button>
           )}
         </span>
       </div>
@@ -172,49 +228,12 @@ function History({ item, rev }: { item: RecurringItem; rev: number }) {
   );
 }
 
-/** Add or edit an item. An edit sends only what the user changed (lib/recurring-form.ts). */
-export function RecurringForm({ item, onSave, onCancel }: { item: RecurringItem | null; onSave: (input: RecurringUpdate) => Promise<boolean>; onCancel: () => void }) {
-  // What the form opened with: a change made elsewhere meanwhile is not the user's to send back.
-  const [opened] = useState(() => recurringForm(item));
-  const [form, setForm] = useState(opened);
-  const { title, notes, cadence, weekdays, monthDay, timeOfDay, timezone, active } = form;
-  const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+/** Which days, when and where: shared by the form and the pane. */
+export function ScheduleFields({ form, set }: { form: RecurringFormValue; set: (patch: Partial<RecurringFormValue>) => void }) {
+  const { cadence, weekdays, monthDay, timeOfDay, timezone, active } = form;
   const id = useId();
-
-  async function submit() {
-    const day = Number(monthDay);
-    const problem = !title.trim()
-      ? "Give it a title"
-      : cadence === "monthly" && !(Number.isInteger(day) && day >= 1 && day <= 31)
-        ? "The day of the month is 1 to 31"
-        : cadence === "weekly" && !weekdays.length
-          ? "Pick at least one weekday"
-          : !timezone.trim() // the server knows which zones exist; this browser may not
-            ? "The timezone is a name like America/Bogota"
-            : null;
-    setError(problem);
-    if (problem || saving) return;
-    setSaving(true);
-    const ok = await onSave(recurringChanges(item ? opened : null, form));
-    if (!ok) setSaving(false); // saved: the caller closes this form
-  }
-
   return (
-    <form
-      className="min-w-0 space-y-2 rounded-lg border border-cyan/30 bg-surface-2/80 p-2.5"
-      aria-label={item ? `Edit ${item.title}` : "New recurring item"}
-      onSubmit={(e) => (e.preventDefault(), void submit())}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape" || isComposing(e)) return;
-        e.stopPropagation();
-        if (!saving) onCancel();
-      }}
-    >
-      {/* Closed to typing while a save is on its way: the form goes once it lands. */}
-      <fieldset disabled={saving} className="min-w-0 space-y-2">
-      <input autoFocus className="field py-1 text-[13px]" placeholder="What repeats?" aria-label="Title" maxLength={300} value={title} onChange={(e) => set({ title: e.target.value })} />
+    <>
       <select className="field py-1 text-[12px] capitalize" aria-label="Cadence" value={cadence} onChange={(e) => set({ cadence: e.target.value as Cadence })}>
         {CADENCES.map((c) => (
           <option key={c}>{c}</option>
@@ -251,10 +270,48 @@ export function RecurringForm({ item, onSave, onCancel }: { item: RecurringItem 
           ))}
         </datalist>
       </div>
-      <textarea className="field min-h-14 resize-y py-1 text-[12px]" placeholder="Notes (optional)" aria-label="Notes" maxLength={MAX_RECURRING_NOTES} value={notes} onChange={(e) => set({ notes: e.target.value })} />
       <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-2">
         <input type="checkbox" className="accent-cyan-400" checked={active} onChange={(e) => set({ active: e.target.checked })} /> Active
       </label>
+    </>
+  );
+}
+
+/** Add or edit an item. An edit sends only what the user changed (lib/recurring-form.ts). */
+export function RecurringForm({ item, onSave, onCancel }: { item: RecurringItem | null; onSave: (input: RecurringUpdate) => Promise<boolean>; onCancel: () => void }) {
+  // What the form opened with: a change made elsewhere meanwhile is not the user's to send back.
+  const [opened] = useState(() => recurringForm(item));
+  const [form, setForm] = useState(opened);
+  const { title, notes } = form;
+  const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function submit() {
+    const problem = title.trim() ? formProblem(form) : "Give it a title";
+    setError(problem);
+    if (problem || saving) return;
+    setSaving(true);
+    const ok = await onSave(recurringChanges(item ? opened : null, form));
+    if (!ok) setSaving(false); // saved: the caller closes this form
+  }
+
+  return (
+    <form
+      className="min-w-0 space-y-2 rounded-lg border border-cyan/30 bg-surface-2/80 p-2.5"
+      aria-label={item ? `Edit ${item.title}` : "New recurring item"}
+      onSubmit={(e) => (e.preventDefault(), void submit())}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || isComposing(e)) return;
+        e.stopPropagation();
+        if (!saving) onCancel();
+      }}
+    >
+      {/* Closed to typing while a save is on its way: the form goes once it lands. */}
+      <fieldset disabled={saving} className="min-w-0 space-y-2">
+      <input autoFocus className="field py-1 text-[13px]" placeholder="What repeats?" aria-label="Title" maxLength={300} value={title} onChange={(e) => set({ title: e.target.value })} />
+      <ScheduleFields form={form} set={set} />
+      <textarea className="field min-h-14 resize-y py-1 text-[12px]" placeholder="Notes (optional)" aria-label="Notes" maxLength={MAX_RECURRING_NOTES} value={notes} onChange={(e) => set({ notes: e.target.value })} />
       {error && (
         <p role="alert" className="text-[11px] text-danger">
           {error}
@@ -273,11 +330,12 @@ export function RecurringForm({ item, onSave, onCancel }: { item: RecurringItem 
   );
 }
 
-function ItemCard({ item, due, busy, acted, run, onChanged }: { item: RecurringItem; due: DueOccurrence[]; busy: boolean; acted: number; run: Run; onChanged: () => void }) {
+function ItemCard({ item, due, busy, acted, run, onChanged, onOpen }: { item: RecurringItem; due: DueOccurrence[]; busy: boolean; acted: number; run: Run; onChanged: () => void; onOpen?: OpenRecurring }) {
   const [editing, setEditing] = useState(false);
   const [history, setHistory] = useState(false);
   const now = due.filter((d) => d.state !== "upcoming");
   const next = due.find((d) => d.state === "upcoming");
+  const active = activeOccurrence(due);
 
   if (editing) {
     return (
@@ -297,17 +355,18 @@ function ItemCard({ item, due, busy, acted, run, onChanged }: { item: RecurringI
     if (await run(() => api.deleteRecurring(item.id), "Recurring item deleted")) onChanged();
   }
   return (
-    <div className="min-w-0 space-y-1.5 overflow-hidden rounded-lg border border-line bg-surface-2/80 px-3 py-2" data-recurring-id={item.id}>
-      <p title={item.title} className={`line-clamp-2 min-w-0 break-words text-[13px] leading-snug [overflow-wrap:anywhere] ${item.active ? "text-ink" : "text-muted"}`}>
-        {item.title}
-      </p>
+    <div className={`${CARD} bg-surface-2/80 ${onOpen ? CLICKABLE : ""}`} data-recurring-id={item.id} onClick={(e) => onOpen && openOnClick(e, item.id, onOpen)}>
+      <div className="flex min-w-0 items-start gap-1.5">
+        {active && <OccurrenceToggle due={active} busy={busy} run={run} />}
+        <CardTitle item={item} onOpen={onOpen} className={`text-[13px] leading-snug ${active?.state === "done" ? "text-muted line-through" : item.active ? "text-ink" : "text-muted"}`} />
+      </div>
       <p className="min-w-0 truncate text-[11px] text-muted" title={`${describeSchedule(item)} (${item.timezone})`}>
         {describeSchedule(item)}
         {!item.active && " · paused"}
       </p>
       {item.notes.trim() && <p className="line-clamp-3 min-w-0 whitespace-pre-line break-words text-[11px] text-ink-2 [overflow-wrap:anywhere]">{item.notes}</p>}
       {now.map((d) => (
-        <OccurrenceRow key={d.periodKey} due={d} busy={busy} run={run} />
+        <OccurrenceRow key={d.periodKey} due={d} busy={busy} run={run} toggle={d !== active} />
       ))}
       {!now.length && next && <p className="truncate text-[11px] text-muted">Next: {periodLabel(next.periodKey, next.today)}</p>}
       <div className="flex min-w-0 items-center gap-0.5">
@@ -326,7 +385,7 @@ function ItemCard({ item, due, busy, acted, run, onChanged }: { item: RecurringI
   );
 }
 
-function Failed({ message, onRetry }: { message: string; onRetry: () => void }) {
+export function Failed({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div role="alert" className="flex min-w-0 items-center gap-2 text-[11px] text-danger">
       <span className="min-w-0 flex-1 break-words">{message}</span>
@@ -338,9 +397,16 @@ function Failed({ message, onRetry }: { message: string; onRetry: () => void }) 
 }
 
 /** The project board's lane beside the status columns: recurring items are never tasks. */
-export function RecurringLane({ projectId, items, onChanged }: { projectId: string; items: RecurringItem[]; onChanged: () => void }) {
+export function RecurringLane({ projectId, items: loaded, onChanged, onOpen }: { projectId: string; items: RecurringItem[]; onChanged: () => void; onOpen?: OpenRecurring }) {
   const [adding, setAdding] = useState(false);
-  const { due, failed, busy, acted, generation, load, run } = useDue(projectId, items);
+  // The items come along with what is due, so a card never pairs a new occurrence with old details.
+  const fetch = async () => {
+    const [due, items] = await Promise.all([api.recurringDue("week", projectId), api.recurringItems(projectId)]);
+    return { due, items };
+  };
+  const { data, failed, busy, acted, generation, load, run } = useRecurring(fetch, projectId, loaded);
+  const due = data?.due;
+  const items = data?.items ?? loaded;
   const overdue = due?.filter((d) => d.state === "overdue").length ?? 0;
   return (
     <section aria-label="Recurring" data-recurring-lane className="flex w-full min-w-0 shrink-0 flex-col self-start rounded-xl border border-line bg-surface/40 p-2 xl:w-72">
@@ -368,7 +434,7 @@ export function RecurringLane({ projectId, items, onChanged }: { projectId: stri
         )}
         {failed !== null && <Failed message={`Couldn’t load what’s due: ${failed}`} onRetry={() => void load()} />}
         {items.map((i) => (
-          <ItemCard key={`${generation}|${i.id}`} item={i} due={due?.filter((d) => d.item.id === i.id) ?? []} busy={busy} acted={acted} run={run} onChanged={onChanged} />
+          <ItemCard key={`${generation}|${i.id}`} item={i} due={due?.filter((d) => d.item.id === i.id) ?? []} busy={busy} acted={acted} run={run} onChanged={onChanged} onOpen={onOpen} />
         ))}
         {!items.length && !adding && <p className="rounded-lg border border-dashed border-line/70 px-2 py-6 text-center text-[11px] text-muted">Nothing repeats here yet</p>}
       </div>
@@ -384,7 +450,21 @@ const GROUPS: { title: string; states: DueState[] }[] = [
 ];
 
 /** The list itself, by state: what the cross-project view shows once loaded. */
-export function DueGroups({ due, projects, busy, run, onOpenProject }: { due: DueOccurrence[]; projects: Project[]; busy: boolean; run: Run; onOpenProject: (id: string) => void }) {
+export function DueGroups({
+  due,
+  projects,
+  busy,
+  run,
+  onOpenProject,
+  onOpen,
+}: {
+  due: DueOccurrence[];
+  projects: Project[];
+  busy: boolean;
+  run: Run;
+  onOpenProject: (id: string) => void;
+  onOpen?: OpenRecurring;
+}) {
   const nameOf = new Map(projects.map((p) => [p.id, p.name]));
   if (!due.length) return <Empty icon={Repeat}>Nothing due. Add recurring items from a project’s board.</Empty>;
   return (
@@ -399,16 +479,15 @@ export function DueGroups({ due, projects, busy, run, onOpenProject }: { due: Du
             </h2>
             <ul className="space-y-1.5">
               {rows.map((d) => (
-                <li key={`${d.item.id}|${d.periodKey}`} className="min-w-0 space-y-1.5 overflow-hidden rounded-lg border border-line bg-surface-2/60 px-3 py-2">
+                <li key={`${d.item.id}|${d.periodKey}`} className={`${CARD} bg-surface-2/60 ${onOpen ? CLICKABLE : ""}`} onClick={(e) => onOpen && openOnClick(e, d.item.id, onOpen)}>
                   <div className="flex min-w-0 items-start gap-2">
-                    <p title={d.item.title} className="line-clamp-2 min-w-0 flex-1 break-words text-sm [overflow-wrap:anywhere]">
-                      {d.item.title}
-                    </p>
+                    <OccurrenceToggle due={d} busy={busy} run={run} />
+                    <CardTitle item={d.item} onOpen={onOpen} className={`text-sm ${d.state === "done" ? "text-muted line-through" : ""}`} />
                     <button className="min-w-0 max-w-[40%] truncate text-[11px] text-muted hover:text-cyan" onClick={() => onOpenProject(d.item.projectId)}>
                       {nameOf.get(d.item.projectId) ?? d.item.projectId}
                     </button>
                   </div>
-                  <OccurrenceRow due={d} busy={busy} run={run} />
+                  <OccurrenceRow due={d} busy={busy} run={run} toggle={false} />
                 </li>
               ))}
             </ul>
@@ -420,9 +499,9 @@ export function DueGroups({ due, projects, busy, run, onOpenProject }: { due: Du
 }
 
 /** Every project's recurring items: today, or the coming week. */
-export function RecurringDueView({ projects, rev, onOpenProject }: { projects: Project[]; rev: unknown; onOpenProject: (id: string) => void }) {
+export function RecurringDueView({ projects, rev, onOpenProject, onOpen }: { projects: Project[]; rev: unknown; onOpenProject: (id: string) => void; onOpen?: OpenRecurring }) {
   const [week, setWeek] = useState(false);
-  const { due, failed, busy, load, run } = useDue(undefined, rev);
+  const { data: due, failed, busy, load, run } = useRecurring(() => api.recurringDue("week"), undefined, rev);
   const shown = due?.filter((d) => week || d.periodKey <= d.today);
   return (
     <div className="space-y-5">
@@ -434,7 +513,7 @@ export function RecurringDueView({ projects, rev, onOpenProject }: { projects: P
         ))}
       </div>
       {failed !== null && <Failed message={`Couldn’t load what’s due: ${failed}`} onRetry={() => void load()} />}
-      {shown ? <DueGroups due={shown} projects={projects} busy={busy} run={run} onOpenProject={onOpenProject} /> : failed === null && <Empty icon={Repeat}>Loading…</Empty>}
+      {shown ? <DueGroups due={shown} projects={projects} busy={busy} run={run} onOpenProject={onOpenProject} onOpen={onOpen} /> : failed === null && <Empty icon={Repeat}>Loading…</Empty>}
     </div>
   );
 }

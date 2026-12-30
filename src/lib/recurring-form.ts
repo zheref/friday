@@ -20,6 +20,15 @@ export const recurringForm = (item: RecurringItem | null): RecurringFormValue =>
   active: item?.active ?? true,
 });
 
+/** Why this schedule can't be saved, in the form's words; null when it can. The server has the last word. */
+export function formProblem({ cadence, monthDay, weekdays, timezone }: RecurringFormValue): string | null {
+  const day = Number(monthDay);
+  if (cadence === "monthly" && !(Number.isInteger(day) && day >= 1 && day <= 31)) return "The day of the month is 1 to 31";
+  if (cadence === "weekly" && !weekdays.length) return "Pick at least one weekday";
+  // The server knows which zones exist; this browser may not.
+  return timezone.trim() ? null : "The timezone is a name like America/Bogota";
+}
+
 /**
  * What to send. A new item (`opened` null) sends everything; an edit sends only the fields that
  * differ from what the form opened with, so it never undoes a change made elsewhere meanwhile. The

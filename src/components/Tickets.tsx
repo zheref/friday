@@ -4,6 +4,7 @@ import { Plus, X } from "lucide-react";
 import { useState } from "react";
 
 import { api } from "@/lib/client";
+import { clearSent } from "@/lib/draft";
 import { EXTERNAL_LINK } from "@/lib/external-url";
 import type { Task, TaskTicket } from "@/lib/storage/types";
 import { MAX_TICKET_TITLE, parseTicketReference, TICKET_HINT } from "@/lib/tickets";
@@ -61,8 +62,8 @@ export function TicketEditor({ task, onChanged }: { task: Task; onChanged: () =>
     if (!input.trim() || busy) return;
     if (!ref) return toast(`Paste ${TICKET_HINT}`, "error");
     if (await run("add", () => api.addTicket(task.id, { input: input.trim(), title: title.trim() || undefined }), `${ref.key} linked`)) {
-      setInput("");
-      setTitle("");
+      setInput(clearSent(input)); // not a ticket typed meanwhile
+      setTitle(clearSent(title));
     }
   }
   const onEnter = (e: React.KeyboardEvent) => {

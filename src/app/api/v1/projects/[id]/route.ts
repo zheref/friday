@@ -21,13 +21,14 @@ export const GET = handle<P>(async (req, { id: ref }) => {
 
 export const PATCH = handle<P>(async (req, { id: ref }) => {
   const id = await projectParam(ref);
-  const b = await readJson(req, { allowed: ["name", "codename", "description", "status", "metadata"] });
+  const b = await readJson(req, { allowed: ["name", "codename", "description", "status", "metadata", "viewMode"] });
   const p = await getStorage().updateProject(id, {
     name: requiredIfPresent(b, "name", 200),
     codename: codename(b),
     description: str(b, "description"),
     status: oneOf(b, "status", ENUMS.PROJECT_STATUSES),
     metadata: metadata(b),
+    viewMode: oneOf(b, "viewMode", ENUMS.VIEW_MODES),
   });
   if (!p) throw notFound("Project");
   return ok(p);

@@ -9,9 +9,10 @@ import { BACKUP_FORMAT, BACKUP_VERSION, BackupValidationError, type ImportReport
 import { CODENAME_RULE, deriveAllowedCodename, deriveCodename, isCodename } from "../codename";
 import { APP_VERSION } from "../config";
 import { assertAllowedByDenylist, denylistTest, eventPrivacy, holdsProtectedName, PROTECTED_NAME } from "../denylist";
-import { describeTaskChanges, formerStatusNote, prEvent, sessionEvent, ticketEvent } from "../history";
+import { describeTaskChanges, formerStatusNote, prEvent, sessionEvent, subtaskEvent, ticketEvent } from "../history";
 import { isSafeFilename, toSafeFilename } from "../limits";
 import { SYMMETRIC_LINK_KINDS } from "../links";
+import { MAX_SUBTASKS, moveSubtask } from "../subtasks";
 import { spellOutHost } from "../external-url";
 import { DEFAULT_TIMEZONE, isScheduledOn, mergeSchedule, restartsSchedule, scheduleProblem } from "../recurring";
 import { DEFAULT_TASK_STATUS, parseTaskStatus, TASK_LIST_ORDER, TASK_STATUSES } from "../task-status.mjs";
@@ -48,6 +49,9 @@ import {
   type StorageAdapter,
   StorageError,
   type StorageHealth,
+  type Subtask,
+  type SubtaskCreate,
+  type SubtaskUpdate,
   type Task,
   type TaskCreate,
   type TaskFilter,
@@ -289,6 +293,22 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
     const relative = db.prepare("SELECT id, url FROM task_tickets WHERE url IS NOT NULL AND url NOT LIKE 'http://%' AND url NOT LIKE 'https://%'").all() as { id: string; url: string }[];
     for (const { id, url } of relative) db.prepare("UPDATE task_tickets SET url = $url WHERE id = $id").run({ id, url: spellOutHost(url) });
   },
+  // v9 — Milestone 10: each project's task layout, and subtasks.
+  (db) => {
+    const have = (db.prepare("PRAGMA table_info(projects)").all() as { name: string }[]).some((c) => c.name === "view_mode");
+    if (!have) db.exec("ALTER TABLE projects ADD COLUMN view_mode TEXT NOT NULL DEFAULT 'list' CHECK (view_mode IN ('list','board'))");
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS task_subtasks (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+        position INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_subtasks_task ON task_subtasks(task_id, position);`);
+  },
 ];
 
 /** The denylist's test, or null when the list can't be read (for work that can't be refused). */
@@ -337,6 +357,7 @@ const DETAIL_TABLES: Record<OptionalCollection, string> = {
   prs: "task_prs",
   recurringItems: "recurring_items",
   recurringOccurrences: "recurring_occurrences",
+  subtasks: "task_subtasks",
 };
 
 /** SQLite's bound-parameter ceiling is 32,766 here; stay far below it. */
@@ -473,6 +494,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       description: String(r.description),
       status: r.status as ProjectStatus,
       metadata: parseJson(r.metadata, {}),
+      viewMode: r.view_mode as Project["viewMode"],
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -527,8 +549,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
   private insertProject(input: ProjectCreate): string {
     const id = newId("prj");
     this.run(
-      `INSERT INTO projects (id, codename, name, description, status, metadata, created_at, updated_at)
-       VALUES ($id, $codename, $name, $description, $status, $metadata, $ts, $ts)`,
+      `INSERT INTO projects (id, codename, name, description, status, metadata, view_mode, created_at, updated_at)
+       VALUES ($id, $codename, $name, $description, $status, $metadata, $view, $ts, $ts)`,
       {
         id,
         codename: this.codenameFor(input.codename, input.name),
@@ -536,6 +558,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         description: input.description ?? "",
         status: input.status ?? "active",
         metadata: JSON.stringify(input.metadata ?? {}),
+        view: input.viewMode ?? "list",
         ts: now(),
       },
     );
@@ -551,10 +574,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
       this.tx(() => {
         const cur = this.readProject(id);
         if (!cur) return null;
-        const next = { ...cur, ...stripUndefined(input) };
+        const change = stripUndefined(input);
+        const next = { ...cur, ...change };
+        // Switching List/Board isn't an edit: the project doesn't move up the list or look changed.
+        const viewOnly = Object.keys(change).every((k) => k === "viewMode") && "viewMode" in change;
         this.run(
-          `UPDATE projects SET codename=$codename, name=$name, description=$description, status=$status, metadata=$metadata, updated_at=$ts WHERE id=$id`,
-          { id, codename: this.codenameFor(next.codename, next.name, id), name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: laterThan(cur.updatedAt) },
+          `UPDATE projects SET view_mode=$view, codename=$codename, name=$name, description=$description, status=$status, metadata=$metadata, updated_at=$ts WHERE id=$id`,
+          { id, view: next.viewMode, codename: this.codenameFor(next.codename, next.name, id), name: next.name, description: next.description, status: next.status, metadata: JSON.stringify(next.metadata ?? {}), ts: viewOnly ? cur.updatedAt : laterThan(cur.updatedAt) },
         );
         return this.readProject(id);
       }),
@@ -638,13 +664,31 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return this.detailsFor("task_prs", taskIds, (r) => this.toPr(r));
   }
 
-  /** Each task's rows of one of its link tables, oldest first. */
-  private detailsFor<T extends { taskId: string }>(table: "task_tickets" | "task_sessions" | "task_prs", taskIds: string[], read: (r: Row) => T): Map<string, T[]> {
+  private toSubtask(r: Row): Subtask {
+    return {
+      id: String(r.id),
+      taskId: String(r.task_id),
+      title: String(r.title),
+      done: Number(r.done) === 1,
+      position: Number(r.position),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+  /** In order, numbered from 0 (a restored backup may have gaps). */
+  private subtasksFor(taskIds: string[]) {
+    const map = this.detailsFor("task_subtasks", taskIds, (r) => this.toSubtask(r), "position, created_at, id");
+    for (const list of map.values()) list.forEach((s, i) => (s.position = i));
+    return map;
+  }
+
+  /** Each task's rows of one of its own tables, oldest first unless `order` says otherwise. */
+  private detailsFor<T extends { taskId: string }>(table: "task_tickets" | "task_sessions" | "task_prs" | "task_subtasks", taskIds: string[], read: (r: Row) => T, order = "created_at, id"): Map<string, T[]> {
     const map = new Map<string, T[]>();
     for (let start = 0; start < taskIds.length; start += PARAM_BATCH) {
       const params: Row = {};
       const keys = taskIds.slice(start, start + PARAM_BATCH).map((t, i) => ((params[`t${i}`] = t), `$t${i}`));
-      for (const r of this.all(`SELECT * FROM ${table} WHERE task_id IN (${keys.join(",")}) ORDER BY task_id, created_at, id`, params)) {
+      for (const r of this.all(`SELECT * FROM ${table} WHERE task_id IN (${keys.join(",")}) ORDER BY task_id, ${order}`, params)) {
         const t = read(r);
         const list = map.get(t.taskId);
         if (list) list.push(t);
@@ -660,6 +704,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const tickets = this.ticketsFor(ids);
     const sessions = this.sessionsFor(ids);
     const prs = this.prsFor(ids);
+    const subtasks = this.subtasksFor(ids);
     return rows.map((r) => ({
       id: String(r.id),
       projectId: String(r.project_id),
@@ -676,6 +721,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       tickets: tickets.get(String(r.id)) ?? [],
       sessions: sessions.get(String(r.id)) ?? [],
       prs: prs.get(String(r.id)) ?? [],
+      subtasks: subtasks.get(String(r.id)) ?? [],
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     }));
@@ -945,6 +991,97 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
   async removePr(taskId: string, prId: string): Promise<boolean> {
     return this.removeTaskUrl("task_prs", prId, taskId, (r, redact) => prEvent("unlinked", this.toPr(r), redact));
+  }
+
+  // ---- subtasks -------------------------------------------------------------
+
+  private readSubtasks(taskId: string): Subtask[] {
+    return this.subtasksFor([taskId]).get(taskId) ?? [];
+  }
+
+  private numberSubtasks(list: Subtask[]) {
+    list.forEach((s, i) => this.run("UPDATE task_subtasks SET position = $i WHERE id = $id AND position <> $i", { id: s.id, i }));
+  }
+
+  private writeSubtaskEvent(taskId: string, action: Parameters<typeof subtaskEvent>[0], titles: string[]) {
+    const privacy = eventPrivacy();
+    this.writeEvent(taskId, privacy.line(subtaskEvent(action, titles, privacy.redact)));
+  }
+
+  async listSubtasks(taskId: string): Promise<Subtask[] | null> {
+    return this.taskExists(taskId) ? this.readSubtasks(taskId) : null;
+  }
+
+  async addSubtasks(taskId: string, items: SubtaskCreate[]): Promise<Subtask[] | null> {
+    return this.guard(() =>
+      this.tx(() => {
+        if (!this.taskExists(taskId)) return null;
+        const before = this.readSubtasks(taskId);
+        if (before.length + items.length > MAX_SUBTASKS) throw new StorageError(`A task holds at most ${MAX_SUBTASKS} subtasks (this one has ${before.length})`, "invalid");
+        if (!items.length) return [];
+        this.numberSubtasks(before);
+        const ts = now();
+        const ids = items.map((s, i) => {
+          const id = newId("sub");
+          this.run("INSERT INTO task_subtasks (id, task_id, title, done, position, created_at, updated_at) VALUES ($id, $taskId, $title, $done, $position, $ts, $ts)", {
+            id, taskId, title: s.title, done: s.done ? 1 : 0, position: before.length + i, ts,
+          });
+          return id;
+        });
+        this.writeSubtaskEvent(taskId, "added", items.map((s) => s.title));
+        this.touchTask(taskId);
+        return this.readSubtasks(taskId).filter((s) => ids.includes(s.id));
+      }),
+    );
+  }
+
+  async updateSubtask(taskId: string, subtaskId: string, input: SubtaskUpdate): Promise<Subtask | null> {
+    return this.guard(() =>
+      this.tx(() => {
+        const list = this.readSubtasks(taskId);
+        const cur = list.find((s) => s.id === subtaskId);
+        if (!cur) return null;
+        const { title = cur.title, done = cur.done, position = cur.position } = input;
+        const moved = moveSubtask(list, subtaskId, position);
+        const same = title === cur.title && done === cur.done && moved.every((s, i) => s.id === list[i].id);
+        if (same) return cur; // ticking a ticked one is no news
+        this.run("UPDATE task_subtasks SET title = $title, done = $done, updated_at = $ts WHERE id = $id", { id: subtaskId, title, done: done ? 1 : 0, ts: laterThan(cur.updatedAt) });
+        this.numberSubtasks(moved);
+        if (done !== cur.done) this.writeSubtaskEvent(taskId, done ? "done" : "reopened", [title]);
+        this.touchTask(taskId);
+        return this.readSubtasks(taskId).find((s) => s.id === subtaskId)!;
+      }),
+    );
+  }
+
+  async removeSubtask(taskId: string, subtaskId: string): Promise<boolean> {
+    return this.tx(() => {
+      const list = this.readSubtasks(taskId);
+      const cur = list.find((s) => s.id === subtaskId);
+      if (!cur) return false;
+      this.run("DELETE FROM task_subtasks WHERE id = $id", { id: subtaskId });
+      this.numberSubtasks(list.filter((s) => s !== cur));
+      this.writeSubtaskEvent(taskId, "removed", [cur.title]);
+      this.touchTask(taskId);
+      return true;
+    });
+  }
+
+  async reorderSubtasks(taskId: string, ids: string[]): Promise<Subtask[] | null> {
+    return this.guard(() =>
+      this.tx(() => {
+        if (!this.taskExists(taskId)) return null;
+        const list = this.readSubtasks(taskId);
+        const byId = new Map(list.map((s) => [s.id, s]));
+        if (ids.length !== list.length || new Set(ids).size !== ids.length || !ids.every((id) => byId.has(id))) {
+          throw new StorageError(`"ids" must list each of the task's ${list.length} subtasks exactly once`, "invalid");
+        }
+        if (ids.every((id, i) => id === list[i].id)) return list;
+        this.numberSubtasks(ids.map((id) => byId.get(id)!));
+        this.touchTask(taskId);
+        return this.readSubtasks(taskId);
+      }),
+    );
   }
 
   // ---- recurring items ------------------------------------------------------
@@ -1583,8 +1720,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
       exportedAt: now(),
       app: { name: "friday", version: appVersion, schemaVersion: Number(user_version) },
       projects: this.all("SELECT * FROM projects ORDER BY created_at, id").map((r) => this.toProject(r)),
-      // Tickets, sessions and pull requests have their own collections.
-      tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")).map(({ tickets: _t, sessions: _s, prs: _p, ...t }) => t),
+      // Tickets, sessions, pull requests and subtasks have their own collections.
+      tasks: this.toTasks(this.all("SELECT * FROM tasks ORDER BY created_at, id")).map(({ tickets: _t, sessions: _s, prs: _p, subtasks: _c, ...t }) => t),
       notes: this.all("SELECT * FROM notes ORDER BY created_at, id").map((r) => this.toNote(r)),
       decisions: this.all("SELECT * FROM decisions ORDER BY created_at, id").map((r) => this.toDecision(r)),
       links: this.all("SELECT * FROM project_links ORDER BY created_at, id").map((r) => this.toLink(r)),
@@ -1595,6 +1732,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       prs: this.all("SELECT * FROM task_prs ORDER BY created_at, id").map((r) => this.toPr(r)),
       recurringItems: this.all("SELECT * FROM recurring_items ORDER BY created_at, id").map((r) => this.toRecurring(r)),
       recurringOccurrences: this.all("SELECT * FROM recurring_occurrences ORDER BY period_key, id").map((r) => this.toOccurrence(r)),
+      subtasks: this.all("SELECT * FROM task_subtasks ORDER BY task_id, position, created_at, id").map((r) => this.toSubtask(r)),
     };
   }
 
@@ -1674,9 +1812,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
           const codename = p.codename ?? this.derivedCodename(p.name, (c) => codenames.has(c));
           codenames.add(codename);
           this.run(
-            `INSERT INTO projects (id, codename, name, description, status, metadata, created_at, updated_at)
-             VALUES ($id, $codename, $name, $description, $status, $metadata, $c, $u)`,
-            { id: p.id, codename, name: p.name, description: p.description, status: p.status, metadata: JSON.stringify(p.metadata), c: p.createdAt, u: p.updatedAt },
+            `INSERT INTO projects (id, codename, name, description, status, metadata, view_mode, created_at, updated_at)
+             VALUES ($id, $codename, $name, $description, $status, $metadata, $view, $c, $u)`,
+            { id: p.id, codename, name: p.name, description: p.description, status: p.status, metadata: JSON.stringify(p.metadata), view: p.viewMode ?? "list", c: p.createdAt, u: p.updatedAt },
           );
         }
         // Backups from before the six statuses hold old ones.
@@ -1708,6 +1846,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
           this.run(
             "INSERT INTO task_prs (id, task_id, provider, key, url, title, created_at) VALUES ($id, $t, $provider, $key, $url, $title, $c)",
             { id: p.id, t: p.taskId, provider: p.provider, key: p.key, url: p.url, title: p.title, c: p.createdAt },
+          );
+        }
+        for (const s of snap.subtasks ?? []) {
+          this.run(
+            "INSERT INTO task_subtasks (id, task_id, title, done, position, created_at, updated_at) VALUES ($id, $t, $title, $done, $position, $c, $u)",
+            { id: s.id, t: s.taskId, title: s.title, done: s.done ? 1 : 0, position: s.position, c: s.createdAt, u: s.updatedAt },
           );
         }
         for (const i of snap.recurringItems ?? []) this.writeRecurring({ ...i, scheduledSince: i.scheduledSince ?? i.createdAt });
