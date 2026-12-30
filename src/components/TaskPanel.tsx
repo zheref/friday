@@ -335,7 +335,8 @@ export function TaskPanel({ task, shownStatus, attachments, categories = [], age
         ))}
       </div>
       {uploader.items.length > 0 && (
-        <div className="shrink-0 border-b border-line px-5 py-2">
+        // Bounded: it sits outside the scrolling tabs, and failed files stay listed.
+        <div data-uploads className="max-h-40 shrink-0 overflow-y-auto border-b border-line px-5 py-2">
           <UploadQueue items={uploader.items} onDismiss={uploader.dismiss} />
         </div>
       )}

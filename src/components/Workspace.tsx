@@ -427,7 +427,7 @@ function WorkspaceInner() {
     if (!selectedId && projects?.length) nav({ p: projects[0].id });
   }, [projects, selectedId, nav]);
   useEffect(() => {
-    const on = () => (setOffline(false), setIndexRev((r) => r + 1));
+    const on = () => (setOffline(false), setIndexRev((r) => r + 1), modes.retry());
     // The browser lost its network: only "offline" if the server isn't this machine (a loopback
     // workspace keeps working — real request failures still flag it).
     const off = () => !serverMaybeReachable() && setOffline(true);
@@ -437,7 +437,7 @@ function WorkspaceInner() {
       window.removeEventListener("online", on);
       window.removeEventListener("offline", off);
     };
-  }, []);
+  }, [modes]);
 
   // ---- optimistic task updates -------------------------------------------------------
   /**

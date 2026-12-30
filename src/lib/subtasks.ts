@@ -28,6 +28,12 @@ export function taskProgress(task: { status: Task["status"]; subtasks: readonly 
   return { done, total, percent: Math.round((done / total) * 100), label: `${done}/${total}` };
 }
 
+/** The same in words, for a tooltip or a screen reader. */
+export function progressText(task: Parameters<typeof taskProgress>[0]): string {
+  const { total, label } = taskProgress(task);
+  return total ? `${label} subtasks done` : `${label} done`;
+}
+
 /** `list` with `id` moved to index `to` (clamped); the same list when that changes nothing. */
 export function moveSubtask<T extends { id: string }>(list: readonly T[], id: string, to: number): T[] {
   const from = list.findIndex((s) => s.id === id);
@@ -47,14 +53,32 @@ export function closeSent(drafts: Record<string, string>, id: string, sent: stri
   return rest;
 }
 
+/**
+ * Whether a title has to be sent. `shown` may be a rename still on its way, and `stored` the title
+ * before it: only one that equals both changes nothing.
+ */
+export const mustRename = (title: string, shown: string, stored: string | undefined): boolean => title !== shown || title !== stored;
+
+/** The workspace as the client knows it (WorkspaceEpoch). */
+export interface WorkspaceNow {
+  generation: number;
+  /** Replaced, and not reloaded yet: what is on screen belongs to the old one. */
+  stale: boolean;
+}
+
 export interface SubtaskEditsIO {
+  workspace: () => WorkspaceNow;
   /** The checklist of the newest server copy of the task. */
   server: () => readonly Subtask[];
   changed: () => void;
   /** Reload the task: a change was stored, or one failed and what the server holds is unknown. */
   refresh: () => void;
+  /** A change was refused, or couldn't be stored. */
   failed: (e: Error) => void;
 }
+
+const RESTORED = "the workspace was just restored from a backup. Wait for it to load, then try again";
+const REPLACED = "the workspace was replaced while it was waiting";
 
 /**
  * The checklist as the panel shows it: each change at once, sent one at a time in the order made.
@@ -76,12 +100,17 @@ export class SubtaskEdits {
 
   /** `now` shows the change before it is sent; `then` adds what only the answer tells (a new id). */
   run<T>(send: () => Promise<T>, on: { now?: (list: readonly Subtask[]) => Subtask[]; then?: (list: readonly Subtask[], answer: T) => Subtask[] }): Promise<boolean> {
+    // The list on screen is the old workspace's: a change to it must reach nothing in the new one.
+    if (this.io.workspace().stale) return this.io.failed(new Error(RESTORED)), Promise.resolve(false);
+    const { generation } = this.io.workspace();
+    const replaced = () => generation !== this.io.workspace().generation;
     const round = this.round;
     if (on.now) this.overlay = on.now(this.shown);
     this.pending++;
     this.io.changed();
     const job = this.tail.then(async () => {
       try {
+        if (replaced()) return this.io.failed(new Error(REPLACED)), false;
         if (round !== this.round) return false; // reset, or an earlier change failed: not sent
         const answer = await send();
         if (round !== this.round) return false;
@@ -96,7 +125,8 @@ export class SubtaskEdits {
       } finally {
         this.pending--;
         this.io.changed();
-        if (!this.pending) this.io.refresh();
+        // After a replacement the app is reloading everything, and another load would supersede that.
+        if (!this.pending && !replaced()) this.io.refresh();
       }
     });
     this.tail = job;

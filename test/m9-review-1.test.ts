@@ -112,7 +112,7 @@ describe("P1 · a replaced workspace takes its rows away", () => {
     const src = read("src/components/Recurring.tsx");
     assert.ok(src.includes("workspaceEpoch.subscribe(() => void list.replaced())"));
     assert.ok(src.includes('if (!list.ready) return toast(REPLACED, "error"), false;'));
-    assert.ok(src.includes("busy: busy || !list.ready"));
+    assert.ok(src.includes("busy: busy || signal.writing || !list.ready"));
   });
 });
 

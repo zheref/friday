@@ -1,5 +1,7 @@
 // The recurring item form's values, and what saving them sends. Pure, so tests cover it directly.
 import { DEFAULT_TIMEZONE, type RecurringItem } from "./recurring";
+import type { Draft, SaveGate } from "./draft";
+import type { InlineField } from "./inline-edit";
 import type { RecurringUpdate } from "./storage/types";
 
 export type RecurringFormValue = Pick<RecurringItem, "title" | "notes" | "cadence" | "weekdays" | "timezone" | "active"> & {
@@ -47,4 +49,36 @@ export function recurringChanges(opened: RecurringFormValue | null, form: Recurr
     ...(differs("timezone") && { timezone: form.timezone.trim() }),
     ...(differs("active") && { active: form.active }),
   };
+}
+
+type TextDraft = Draft<{ title: string; body: string }>;
+export interface SaveTextIO {
+  /** The draft now, as of its latest render. */
+  draft: () => TextDraft;
+  gate: SaveGate;
+  /** PATCH the item; false when it was refused or failed. */
+  send: (input: RecurringUpdate) => Promise<boolean>;
+  refused: (why: string) => void;
+}
+
+/**
+ * Save the title and notes being edited in an item's pane. The fields that follow the server again;
+ * null when nothing was saved. While a save is on its way nothing counts as unchanged: the draft may
+ * equal the copy from before it, and be the correction of what it is storing.
+ */
+export async function saveText(fields: readonly InlineField[], { draft, gate, send, refused }: SaveTextIO): Promise<InlineField[] | null> {
+  if (gate.busy) return null;
+  const { value, base, revs } = draft();
+  const title = value.title.trim();
+  if (fields.includes("title") && !title) return refused("Title can’t be empty"), null;
+  const input: RecurringUpdate = {
+    ...(fields.includes("title") && title !== base.title && { title }),
+    ...(fields.includes("body") && value.body !== base.body && { notes: value.body }),
+  };
+  if (Object.keys(input).length) {
+    gate.tryStart();
+    if (!(await send(input).finally(() => gate.end()))) return null;
+  }
+  // Stored, or never different; not what was typed in since.
+  return fields.filter((f) => draft().revs[f] === revs[f]);
 }

@@ -183,6 +183,12 @@ export function activeOccurrence<T extends Pick<DueOccurrence, "periodKey" | "to
   return due.filter((d) => d.periodKey <= d.today).reduce<T | null>((a, d) => (!a || d.periodKey > a.periodKey ? d : a), null);
 }
 
+/**
+ * A record of a day the schedule no longer includes. It is only shown: undoing it would delete it
+ * for good, since such a day can't be marked again.
+ */
+export const recordIsFinal = ({ item, periodKey, occurrence }: Pick<DueOccurrence, "item" | "periodKey" | "occurrence">): boolean => occurrence !== null && !isScheduledOn(item, periodKey);
+
 /** Missed occurrences listed in an item's own history (the due list shows only the latest). */
 export const TIMELINE_MISSED = 7;
 

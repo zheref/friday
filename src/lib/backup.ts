@@ -130,7 +130,8 @@ const metadataCheck: Check = (v) =>
       : metadataBytes(v) > MAX_METADATA_BYTES ? `exceeds ${MAX_METADATA_BYTES} bytes` : null;
 const safeFilename: Check = (v) =>
   isSafeFilename(v) ? null : "must be a plain file name (no path separators, control characters, '.' or '..'; ≤255 chars)";
-const nonNegInt: Check = (v) => (Number.isInteger(v) && (v as number) >= 0 ? null : "must be a non-negative integer");
+/** Safe: SQLite would store a larger one, and then refuse to read it back as a number. */
+const nonNegInt: Check = (v) => (Number.isSafeInteger(v) && (v as number) >= 0 ? null : "must be a non-negative integer");
 const sha: Check = (v) => (typeof v === "string" && /^[a-f0-9]{64}$/.test(v) ? null : "must be a sha256 hex digest");
 const assigneesCheck: Check = (v) => {
   if (!Array.isArray(v)) return "must be an array";

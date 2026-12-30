@@ -6,6 +6,7 @@ import { adjacentColumn, BOARD_COLUMNS, type BoardColumn, groupForBoard, isMove 
 import { edgeStep } from "@/lib/board-scroll";
 import { deadlineLabel } from "@/lib/dates";
 import type { Task } from "@/lib/storage/types";
+import { progressText } from "@/lib/subtasks";
 import { isFinished, TASK_STATUS_INFO } from "@/lib/task-status.mjs";
 
 import { BoardScroll } from "./BoardScroll";
@@ -150,7 +151,7 @@ export function Board({ tasks, onMove, onOpen }: Props) {
                     draggable
                     data-task-id={t.id}
                     aria-roledescription="draggable task"
-                    aria-label={`${t.title}, ${TASK_STATUS_LABEL[t.status]}, ${t.priority} priority`}
+                    aria-label={`${t.title}, ${TASK_STATUS_LABEL[t.status]}, ${t.priority} priority, ${progressText(t)}`}
                     onDragStart={(e) => {
                       e.dataTransfer.setData(DRAG_TYPE, t.id);
                       e.dataTransfer.setData("text/plain", t.title);

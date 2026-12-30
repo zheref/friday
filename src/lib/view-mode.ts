@@ -70,6 +70,11 @@ export class ViewModes {
     }
   }
 
+  /** The network is back: send what couldn't be sent. (An older workspace's choices wait for seen(), which drops them.) */
+  retry() {
+    for (const [id, l] of this.local) if (l?.unsaved && l.epoch === this.io.epoch()) void this.send(id);
+  }
+
   /** The workspace was replaced: restored projects bring their own layouts. */
   reset() {
     this.round++;
@@ -94,7 +99,7 @@ export class ViewModes {
         } catch (e) {
           if (round !== this.round) return;
           if (refused(e)) this.write(id, null);
-          return; // otherwise (offline, a server restarting) it stays, and seen() sends it again
+          return; // otherwise (offline, a server restarting) it stays, and seen() or retry() sends it again
         }
       }
     } finally {

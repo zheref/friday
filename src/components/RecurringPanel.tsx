@@ -7,7 +7,7 @@ import { api } from "@/lib/client";
 import { draftReducer, openDraft, SaveGate } from "@/lib/draft";
 import { INLINE_FIELDS, InlineEdit, type InlineField, panelKeys, saveOpen, VIEWING } from "@/lib/inline-edit";
 import { describeSchedule, type DueOccurrence } from "@/lib/recurring";
-import { formProblem, recurringChanges, recurringForm } from "@/lib/recurring-form";
+import { formProblem, recurringChanges, recurringForm, saveText } from "@/lib/recurring-form";
 import type { Project, RecurringItem, RecurringUpdate } from "@/lib/storage/types";
 
 import { Glyph } from "./icons";
@@ -113,24 +113,18 @@ export function RecurringDetails({ item, timeline, projectName, busy, run, onSav
   const [saving, setSaving] = useState(false);
   const gate = useRef(new SaveGate()).current;
 
-  /** The fields that follow the server again; null when it was refused or failed. */
-  async function saveText(fields: readonly InlineField[]): Promise<InlineField[] | null> {
-    const { value, base, revs } = d;
-    if (fields.includes("title") && !value.title.trim()) return toast("Title can’t be empty", "error"), null;
-    const input: RecurringUpdate = {
-      ...(fields.includes("title") && value.title.trim() !== base.title && { title: value.title.trim() }),
-      ...(fields.includes("body") && value.body !== base.body && { notes: value.body }),
-    };
-    if (Object.keys(input).length) {
-      if (!gate.tryStart()) return null;
-      setSaving(true);
-      const ok = await onSave(input, "Recurring item saved").finally(() => gate.end());
-      setSaving(false);
-      if (!ok) return null;
-    }
-    // Stored, or never different: these follow the server again, unless typed in since.
-    const settled = fields.filter((f) => latest.current.revs[f] === revs[f]);
-    dispatch({ t: "revert", fields: settled });
+  /** The fields that follow the server again; null when nothing was saved. */
+  async function save(fields: readonly InlineField[]): Promise<InlineField[] | null> {
+    const settled = await saveText(fields, {
+      draft: () => latest.current,
+      gate,
+      send: async (input) => {
+        setSaving(true);
+        return onSave(input, "Recurring item saved").finally(() => setSaving(false));
+      },
+      refused: (why) => toast(why, "error"),
+    });
+    if (settled) dispatch({ t: "revert", fields: settled });
     return settled;
   }
   const inline = new InlineEdit({
@@ -138,7 +132,7 @@ export function RecurringDetails({ item, timeline, projectName, busy, run, onSav
     setEditing: (next) => setEditing((editingNow.current = next)),
     saving: () => gate.busy,
     revert: (field) => dispatch({ t: "revert", fields: [field] }),
-    save: async (fields) => (await saveText(fields))?.length === fields.length,
+    save: async (fields) => (await save(fields))?.length === fields.length,
   });
 
   const [schedule, setSchedule] = useState(false);
@@ -164,7 +158,7 @@ export function RecurringDetails({ item, timeline, projectName, busy, run, onSav
   saveKey.current = () => {
     // Anything opened or typed while it was on its way stays as it is.
     const now = () => ({ revs: latest.current.revs, editing: editingNow.current, estimateText: null });
-    void saveOpen(now, async (open) => (await saveText(open)) !== null).then((still) => still && setEditing((editingNow.current = still)));
+    void saveOpen(now, async (open) => (await save(open)) !== null).then((still) => still && setEditing((editingNow.current = still)));
   };
   const props = (field: InlineField) => ({
     editing: editing[field],

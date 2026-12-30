@@ -48,7 +48,7 @@ describe("1 [P1] · a card's toggle never means a coming day", () => {
 const subtask = (n: number, done = false): Subtask => ({ id: `sub_aaaa000${n}`, taskId: "tsk_aaaa1111", title: `Step ${n}`, done, position: n, createdAt: TS, updatedAt: TS });
 function setup() {
   const s = { list: [subtask(0), subtask(1)], refreshed: 0 };
-  const edits = new SubtaskEdits({ server: () => s.list, changed: noop, refresh: () => void s.refreshed++, failed: noop });
+  const edits = new SubtaskEdits({ workspace: () => ({ generation: 1, stale: false }), server: () => s.list, changed: noop, refresh: () => void s.refreshed++, failed: noop });
   const tickIt = (id: string) => (l: readonly Subtask[]) => l.map((x) => (x.id === id ? { ...x, done: true } : x));
   return { s, edits, tickIt };
 }
@@ -137,8 +137,8 @@ describe("5, 11 · a change on another recurring screen", () => {
   test("every recurring screen hears it that way, and an open History follows the count", () => {
     const src = read("components/Recurring.tsx");
     assert.match(src, /const hear = useCallback\(\(\) => void list\.changed\(\), \[list\]\);/);
-    assert.match(src, /signal\.subscribe\(hear\)/);
-    assert.match(src, /signal\.announce\(hear\);\s*await list\.changed\(\);/);
+    assert.match(src, /signal\.subscribe\(hear, changed\)/);
+    assert.match(src, /await signal\.write\(hear, job\);[\s\S]*finally \{\s*await list\.changed\(\);/);
     assert.match(src, /acted: list\.revision/);
     assert.match(src, /<History item=\{item\} rev=\{acted\} \/>/);
   });
@@ -264,5 +264,5 @@ describe("10 · a shortcut save keeps what was opened or typed since", () => {
     assert.equal((await run(noop, false)).still, null);
     assert.equal(await saveOpen(() => ({ revs: {}, editing: VIEWING, estimateText: null }), async () => true), null);
   });
-  test("the pane saves through it", () => assert.match(read("components/RecurringPanel.tsx"), /saveOpen\(now, async \(open\) => \(await saveText\(open\)\) !== null\)/));
+  test("the pane saves through it", () => assert.match(read("components/RecurringPanel.tsx"), /saveOpen\(now, async \(open\) => \(await save\(open\)\) !== null\)/));
 });

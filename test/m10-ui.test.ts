@@ -75,7 +75,7 @@ describe("the task panel's tabs", () => {
 describe("SubtaskEdits", () => {
   const setup = (list = [subtask(0), subtask(1)]) => {
     const s = { list: list as Subtask[], refreshed: 0, errors: [] as string[] };
-    const edits = new SubtaskEdits({ server: () => s.list, changed: noop, refresh: () => s.refreshed++, failed: (e) => s.errors.push(e.message) });
+    const edits = new SubtaskEdits({ workspace: () => ({ generation: 1, stale: false }), server: () => s.list, changed: noop, refresh: () => s.refreshed++, failed: (e) => s.errors.push(e.message) });
     return { s, edits };
   };
   const tickIt = (id: string) => (l: readonly Subtask[]) => l.map((x) => (x.id === id ? { ...x, done: true } : x));

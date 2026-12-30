@@ -7,7 +7,7 @@ import { api, workspaceEpoch } from "@/lib/client";
 import { clearSent } from "@/lib/draft";
 import { isComposing } from "@/lib/keys";
 import type { Subtask, Task } from "@/lib/storage/types";
-import { closeSent, MAX_SUBTASK_TITLE, moveSubtask, SubtaskEdits, withSubtask } from "@/lib/subtasks";
+import { closeSent, MAX_SUBTASK_TITLE, moveSubtask, mustRename, SubtaskEdits, withSubtask } from "@/lib/subtasks";
 
 import { Glyph } from "./icons";
 import { useToast } from "./ui";
@@ -21,6 +21,7 @@ export function useSubtasks(task: Task, onChanged: () => void) {
   const edits = useMemo(
     () =>
       new SubtaskEdits({
+        workspace: () => workspaceEpoch,
         server: () => now.current.server,
         changed,
         refresh: () => now.current.onChanged(),
@@ -34,6 +35,8 @@ export function useSubtasks(task: Task, onChanged: () => void) {
   const set = (id: string, patch: Partial<Subtask>) => (list: readonly Subtask[]) => list.map((s) => (s.id === id ? { ...s, ...patch } : s));
   return {
     list: edits.shown,
+    /** The title as last loaded: the one on screen may be a rename still on its way. */
+    storedTitle: (id: string) => task.subtasks.find((s) => s.id === id)?.title,
     add: (title: string) => edits.run(() => api.addSubtask(task.id, title), { then: withSubtask }),
     toggle: (s: Subtask) => edits.run(() => api.updateSubtask(task.id, s.id, { done: !s.done }), { now: set(s.id, { done: !s.done }) }),
     rename: (id: string, title: string) => edits.run(() => api.updateSubtask(task.id, id, { title }), { now: set(id, { title }) }),
@@ -74,7 +77,7 @@ export function SubtaskSection({ subtasks }: { subtasks: Subtasks }) {
     const sent = drafts[s.id];
     const text = sent.trim();
     if (!text) return;
-    if (text !== s.title && !(await subtasks.rename(s.id, text))) return; // the editor keeps what was typed
+    if (mustRename(text, s.title, subtasks.storedTitle(s.id)) && !(await subtasks.rename(s.id, text))) return; // the editor keeps what was typed
     refocus.current = `[data-subtask="${s.id}"] [data-edit]`;
     setDrafts((d) => closeSent(d, s.id, sent));
   }

@@ -4,6 +4,8 @@ import type { DueOccurrence } from "./recurring";
 
 export const REPLACED = "This list may be out of date. Wait for it to reload, then try again.";
 
+export const WRITING = "Another change is still being saved. Try again in a moment.";
+
 export interface DueListIO<T = DueOccurrence[]> {
   fetch: () => Promise<T>;
   /** The workspace generation (WorkspaceEpoch.generation): bumped when the workspace is replaced. */
@@ -80,15 +82,37 @@ export const closePane =
   <T extends { id: string }>(open: T | null): T | null =>
     open?.id === id ? null : open;
 
-/** Tells the other recurring screens (a project's lane, the due view, an open pane) to reload. */
+/**
+ * What the recurring screens on a page (a project's lane, the due view, an open pane) share: one
+ * write at a time between them, and the news of it. Two at once could be about the same day, and
+ * the later would erase the note of the earlier.
+ */
 export class RecurringSignal {
-  private readonly listeners = new Set<() => void>();
-  subscribe(fn: () => void): () => void {
-    this.listeners.add(fn);
+  private readonly listeners = new Map<() => void, () => void>();
+  /** A write is on its way: no screen may start another. */
+  writing = false;
+
+  /** `fn`: something changed, reload. `started`: a write began, show the controls disabled. */
+  subscribe(fn: () => void, started: () => void = () => {}): () => void {
+    this.listeners.set(fn, started);
     return () => void this.listeners.delete(fn);
   }
-  /** Something changed; `source` has already reloaded. */
+
+  /** Run `job` as the one write, then announce it (failed or not: what was stored is unknown). */
+  async write<T>(source: () => void, job: () => Promise<T>): Promise<T> {
+    if (this.writing) throw new Error(WRITING);
+    this.writing = true;
+    for (const started of [...this.listeners.values()]) started();
+    try {
+      return await job();
+    } finally {
+      this.writing = false;
+      this.announce(source);
+    }
+  }
+
+  /** Something changed; `source` reloads by itself. */
   announce(source: () => void) {
-    for (const fn of [...this.listeners]) if (fn !== source) fn();
+    for (const fn of [...this.listeners.keys()]) if (fn !== source) fn();
   }
 }

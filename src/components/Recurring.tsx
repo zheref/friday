@@ -16,9 +16,10 @@ import {
   type DueState,
   MAX_OCCURRENCE_NOTE,
   MAX_RECURRING_NOTES,
+  recordIsFinal,
   WEEKDAY_LABEL,
 } from "@/lib/recurring";
-import { DueList, RecurringSignal, REPLACED } from "@/lib/recurring-due";
+import { DueList, RecurringSignal, REPLACED, WRITING } from "@/lib/recurring-due";
 import { formProblem, recurringChanges, recurringForm, type RecurringFormValue } from "@/lib/recurring-form";
 import type { Project, RecurringItem, RecurringOccurrence, RecurringUpdate } from "@/lib/storage/types";
 
@@ -57,7 +58,7 @@ export function useRecurring<T>(fetch: () => Promise<T>, key: string | undefined
     void list.load();
     const timer = setInterval(() => document.visibilityState === "visible" && void list.load(), 60_000);
     const unsubscribe = workspaceEpoch.subscribe(() => void list.replaced());
-    const unhear = signal.subscribe(hear);
+    const unhear = signal.subscribe(hear, changed);
     return () => {
       list.stop();
       unhear();
@@ -68,24 +69,24 @@ export function useRecurring<T>(fetch: () => Promise<T>, key: string | undefined
 
   const run = useCallback(
     async (job: () => Promise<unknown>, done: string) => {
+      if (signal.writing) return toast(WRITING, "error"), false;
       if (!list.ready) return toast(REPLACED, "error"), false;
       setBusy(true);
       try {
-        await job();
+        await signal.write(hear, job);
         toast(done);
         return true;
       } catch (e) {
         toast((e as Error).message, "error");
         return false;
       } finally {
-        signal.announce(hear);
         await list.changed();
         setBusy(false);
       }
     },
     [list, hear, toast],
   );
-  return { data: list.due, failed: list.failed, busy: busy || !list.ready, acted: list.revision, generation: list.loadedUnder, load: () => list.load(), run };
+  return { data: list.due, failed: list.failed, busy: busy || signal.writing || !list.ready, acted: list.revision, generation: list.loadedUnder, load: () => list.load(), run };
 }
 type Run = ReturnType<typeof useRecurring>["run"];
 /** Opens an item's pane; `opener` is where focus goes back to. */
@@ -119,6 +120,12 @@ function CardTitle({ item, onOpen, className }: { item: RecurringItem; onOpen?: 
 export function OccurrenceToggle({ due, busy, run }: { due: DueOccurrence; busy: boolean; run: Run }) {
   const { item, periodKey, occurrence, today, state } = due;
   const what = `${item.title}, ${periodLabel(periodKey, today)}`;
+  if (recordIsFinal(due))
+    return (
+      <span className="grid size-5 shrink-0 place-items-center text-muted">
+        <Glyph icon={state === "skipped" ? SkipForward : CircleCheck} md />
+      </span>
+    );
   const label = state === "skipped" ? `Reopen ${what} (skipped)` : `Done: ${what}`;
   return (
     <button
@@ -158,7 +165,11 @@ export function OccurrenceRow({ due, busy, run, toggle = true }: { due: DueOccur
           {item.timeOfDay ? ` · ${item.timeOfDay}` : ""}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
-          {occurrence ? (
+          {recordIsFinal(due) ? (
+            <span className="text-[11px] text-muted" title="The schedule no longer includes this day, so reopening it would erase the record for good">
+              Earlier schedule
+            </span>
+          ) : occurrence ? (
             <button className="btn-ghost px-1.5 py-0.5 text-[11px]" disabled={busy} aria-label={`Undo: ${what}`} onClick={() => run(() => api.undoOccurrence(item.id, periodKey), "Open again")}>
               <Glyph icon={Undo2} /> Undo
             </button>
