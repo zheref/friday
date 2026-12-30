@@ -15,6 +15,7 @@ import type {
   Subtask,
   SubtaskUpdate,
   Task,
+  HistorySummary,
   TaskHistoryEntry,
   TaskPr,
   TaskSession,
@@ -240,6 +241,7 @@ export const api = {
     call<RecurringOccurrence>(`/recurring/${id}/occurrences`, { method: "POST", body: body(input) }),
   undoOccurrence: (id: string, periodKey: string) => call(`/recurring/${id}/occurrences/${periodKey}`, { method: "DELETE" }),
   history: (taskId: string, limit: number) => call<TaskHistoryEntry[]>(`/tasks/${taskId}/history?limit=${limit}`),
+  historySummary: (taskId: string) => call<HistorySummary>(`/tasks/${taskId}/history?summary=1`),
   addHistory: (taskId: string, input: { kind: UserHistoryKind; body: string }) => call<TaskHistoryEntry>(`/tasks/${taskId}/history`, { method: "POST", body: body(input) }),
   updateHistory: (taskId: string, id: string, input: { kind?: UserHistoryKind; body?: string }) =>
     call<TaskHistoryEntry>(`/tasks/${taskId}/history/${id}`, { method: "PATCH", body: body(input) }),

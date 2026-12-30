@@ -175,9 +175,12 @@ export function describeSchedule(item: Schedule & { timeOfDay: string | null }):
   return item.timeOfDay ? `${when} · ${item.timeOfDay}` : when;
 }
 
-/** The occurrence a card's one toggle is about: the latest one whose day has come. */
-export function activeOccurrence<T extends Pick<DueOccurrence, "periodKey" | "state">>(due: readonly T[]): T | null {
-  return due.filter((d) => d.state !== "upcoming").reduce<T | null>((a, d) => (!a || d.periodKey > a.periodKey ? d : a), null);
+/**
+ * The occurrence a card's one toggle is about: the latest one whose day has come. The state doesn't
+ * tell: a coming day that was marked ahead of time is "done" or "skipped", not "upcoming".
+ */
+export function activeOccurrence<T extends Pick<DueOccurrence, "periodKey" | "today">>(due: readonly T[]): T | null {
+  return due.filter((d) => d.periodKey <= d.today).reduce<T | null>((a, d) => (!a || d.periodKey > a.periodKey ? d : a), null);
 }
 
 /** Missed occurrences listed in an item's own history (the due list shows only the latest). */

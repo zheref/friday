@@ -7,7 +7,7 @@ import { api, workspaceEpoch } from "@/lib/client";
 import { clearSent } from "@/lib/draft";
 import { isComposing } from "@/lib/keys";
 import type { Subtask, Task } from "@/lib/storage/types";
-import { MAX_SUBTASK_TITLE, moveSubtask, SubtaskEdits } from "@/lib/subtasks";
+import { closeSent, MAX_SUBTASK_TITLE, moveSubtask, SubtaskEdits, withSubtask } from "@/lib/subtasks";
 
 import { Glyph } from "./icons";
 import { useToast } from "./ui";
@@ -34,7 +34,7 @@ export function useSubtasks(task: Task, onChanged: () => void) {
   const set = (id: string, patch: Partial<Subtask>) => (list: readonly Subtask[]) => list.map((s) => (s.id === id ? { ...s, ...patch } : s));
   return {
     list: edits.shown,
-    add: (title: string) => edits.run(() => api.addSubtask(task.id, title), { then: (list, s) => [...list, s] }),
+    add: (title: string) => edits.run(() => api.addSubtask(task.id, title), { then: withSubtask }),
     toggle: (s: Subtask) => edits.run(() => api.updateSubtask(task.id, s.id, { done: !s.done }), { now: set(s.id, { done: !s.done }) }),
     rename: (id: string, title: string) => edits.run(() => api.updateSubtask(task.id, id, { title }), { now: set(id, { title }) }),
     move: (id: string, position: number) => edits.run(() => api.updateSubtask(task.id, id, { position }), { now: (list) => moveSubtask(list, id, position) }),
@@ -57,7 +57,8 @@ export function SubtaskSection({ subtasks }: { subtasks: Subtasks }) {
   const refocus = useRef<string | null>(null);
   useEffect(() => {
     if (!refocus.current) return;
-    root.current?.querySelector<HTMLElement>(refocus.current)?.focus();
+    // Only when focus was lost with the old element: the user may be typing somewhere else by now.
+    if (!document.activeElement || document.activeElement === document.body) root.current?.querySelector<HTMLElement>(refocus.current)?.focus();
     refocus.current = null;
   });
   const close = (id: string) => setDrafts(({ [id]: _, ...rest }) => rest);
@@ -70,11 +71,12 @@ export function SubtaskSection({ subtasks }: { subtasks: Subtasks }) {
     setAdding(false);
   }
   async function rename(s: Subtask) {
-    const text = drafts[s.id].trim();
+    const sent = drafts[s.id];
+    const text = sent.trim();
     if (!text) return;
     if (text !== s.title && !(await subtasks.rename(s.id, text))) return; // the editor keeps what was typed
     refocus.current = `[data-subtask="${s.id}"] [data-edit]`;
-    close(s.id);
+    setDrafts((d) => closeSent(d, s.id, sent));
   }
   function move(s: Subtask, to: number, button: string) {
     if (to < 0 || to >= list.length) return;

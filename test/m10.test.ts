@@ -237,7 +237,7 @@ describe("recurring: what a card toggles, and an item's timeline", () => {
   const occ = (periodKey: string, status: "done" | "skipped"): RecurringOccurrence => ({ id: `occ_${periodKey}`, recurringItemId: item.id, periodKey, status, note: null, actedAt: "2026-12-29T00:00:00.000Z" }) as RecurringOccurrence;
 
   test("a card acts on the latest period that has come, never on an upcoming one", () => {
-    const row = (periodKey: string, state: "overdue" | "due" | "upcoming" | "done") => ({ periodKey, state });
+    const row = (periodKey: string, state: "overdue" | "due" | "upcoming" | "done") => ({ periodKey, state, today: "2026-12-29" });
     assert.equal(activeOccurrence([row("2026-12-28", "overdue"), row("2026-12-29", "due"), row("2026-12-30", "upcoming")])!.periodKey, "2026-12-29");
     assert.equal(activeOccurrence([row("2026-12-30", "upcoming")]), null);
     assert.equal(activeOccurrence([]), null);

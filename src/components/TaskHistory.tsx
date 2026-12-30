@@ -5,9 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, workspaceEpoch } from "@/lib/client";
 import { Generation } from "@/lib/client-store";
-import { HISTORY_LABEL, type HistoryKind, MAX_HISTORY_BODY, openBlockers, USER_HISTORY_KINDS, type UserHistoryKind } from "@/lib/history";
+import { HISTORY_LABEL, type HistoryKind, MAX_HISTORY_BODY, openBlockers, USER_HISTORY_KINDS, type UserHistoryKind, withBlockers } from "@/lib/history";
 import { isComposing } from "@/lib/keys";
-import type { Task, TaskHistoryEntry } from "@/lib/storage/types";
+import type { HistorySummary, Task, TaskHistoryEntry } from "@/lib/storage/types";
 
 import { Glyph, HISTORY_ICON } from "./icons";
 import { MarkdownView } from "./Markdown";
@@ -61,7 +61,8 @@ export interface HistoryCounts {
 
 export function TaskHistory({ task, onCounts }: { task: Task; onCounts?: (c: HistoryCounts) => void }) {
   const toast = useToast();
-  const [entries, setEntries] = useState<TaskHistoryEntry[] | null>(null);
+  // The latest entries, and a summary of all of them: a blocker stays open however much follows it.
+  const [loaded, setLoaded] = useState<{ latest: TaskHistoryEntry[]; summary: HistorySummary } | null>(null);
   const [failed, setFailed] = useState(false);
   const [body, setBody] = useState("");
   const [kind, setKind] = useState<UserHistoryKind>("comment");
@@ -73,9 +74,9 @@ export function TaskHistory({ task, onCounts }: { task: Task; onCounts?: (c: His
   const load = useCallback(async () => {
     const mine = loads.next();
     try {
-      const xs = await api.history(task.id, SHOWN);
+      const [latest, summary] = await Promise.all([api.history(task.id, SHOWN), api.historySummary(task.id)]);
       if (!loads.isCurrent(mine)) return;
-      setEntries(xs);
+      setLoaded({ latest, summary });
       setFailed(false);
     } catch {
       if (loads.isCurrent(mine)) setFailed(true);
@@ -86,8 +87,9 @@ export function TaskHistory({ task, onCounts }: { task: Task; onCounts?: (c: His
   useEffect(() => workspaceEpoch.subscribe(() => void load()), [load]);
   useEffect(() => () => void loads.next(), [loads]);
 
-  const blockers = openBlockers(entries ?? [], task.status);
-  const counts = { entries: entries?.length ?? 0, blockers: blockers.length };
+  const blockers = openBlockers(loaded?.summary.blockers ?? [], task.status);
+  const entries = loaded && withBlockers(loaded.latest, blockers);
+  const counts = { entries: loaded?.summary.entries ?? 0, blockers: blockers.length };
   useEffect(() => onCounts?.(counts), [onCounts, counts.entries, counts.blockers]);
 
   async function post() {
@@ -214,7 +216,11 @@ export function TaskHistory({ task, onCounts }: { task: Task; onCounts?: (c: His
           ),
         )}
       </ol>
-      {entries?.length === SHOWN && <p className="text-[11px] text-muted">Showing the latest {SHOWN} entries.</p>}
+      {loaded && loaded.summary.entries > SHOWN && (
+        <p className="text-[11px] text-muted">
+          Showing the latest {SHOWN} of {loaded.summary.entries} entries{entries!.length > loaded.latest.length && ", and the older open blockers"}.
+        </p>
+      )}
     </section>
   );
 }

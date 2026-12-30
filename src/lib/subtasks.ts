@@ -37,6 +37,16 @@ export function moveSubtask<T extends { id: string }>(list: readonly T[], id: st
   return next;
 }
 
+/** `list` with a stored subtask in it: a reload may have brought it before its own answer did. */
+export const withSubtask = <T extends { id: string }>(list: readonly T[], added: T): T[] => (list.some((s) => s.id === added.id) ? [...list] : [...list, added]);
+
+/** The titles being edited once `sent` was stored for `id`: its editor closes, unless more was typed meanwhile. */
+export function closeSent(drafts: Record<string, string>, id: string, sent: string): Record<string, string> {
+  if (drafts[id] !== sent) return drafts;
+  const { [id]: _, ...rest } = drafts;
+  return rest;
+}
+
 export interface SubtaskEditsIO {
   /** The checklist of the newest server copy of the task. */
   server: () => readonly Subtask[];
@@ -71,8 +81,8 @@ export class SubtaskEdits {
     this.pending++;
     this.io.changed();
     const job = this.tail.then(async () => {
-      if (round !== this.round) return false; // reset, or an earlier change failed: not sent
       try {
+        if (round !== this.round) return false; // reset, or an earlier change failed: not sent
         const answer = await send();
         if (round !== this.round) return false;
         if (on.then) this.overlay = on.then(this.shown, answer);

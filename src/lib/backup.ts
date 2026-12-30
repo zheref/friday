@@ -49,7 +49,7 @@ import {
   type TaskTicket,
   VIEW_MODES,
 } from "./storage/types";
-import { MAX_SUBTASK_TITLE } from "./subtasks";
+import { MAX_SUBTASK_TITLE, MAX_SUBTASKS } from "./subtasks";
 import { EFFORTS, isEstimate, MAX_AGENT, MAX_CATEGORY } from "./task-fields";
 import { parseTaskStatus } from "./task-status.mjs";
 import { isTicketKey, isTicketUrl, MAX_TICKET_TITLE, TICKET_PROVIDERS } from "./tickets";
@@ -294,9 +294,12 @@ export function validateBackup(input: unknown, { anyTimezone = false } = {}): Wo
   snap.history?.forEach((h, i) => {
     if (!taskProject.has(h.taskId)) add(`history[${i}] references unknown task ${h.taskId}`);
   });
+  const checklists = new Map<string, number>();
   snap.subtasks?.forEach((s, i) => {
     if (!taskProject.has(s.taskId)) add(`subtasks[${i}] references unknown task ${s.taskId}`);
+    checklists.set(s.taskId, (checklists.get(s.taskId) ?? 0) + 1);
   });
+  for (const [taskId, n] of checklists) if (n > MAX_SUBTASKS) add(`task ${taskId} has ${n} subtasks (limit ${MAX_SUBTASKS})`);
   for (const collection of ["sessions", "prs"] as const) {
     const urls = new Set<string>();
     snap[collection]?.forEach((x, i) => {

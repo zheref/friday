@@ -167,7 +167,7 @@ describe("remembered layouts", () => {
     const kv = new Map(Object.entries(stored));
     const calls: string[] = [];
     const storage = { getItem: (k: string) => kv.get(k) ?? null, setItem: (k: string, v: string) => void kv.set(k, v), removeItem: (k: string) => void kv.delete(k) };
-    const modes = new ViewModes({ storage: () => storage, save: (id, m) => (calls.push(`${id}:${m}`), save(id, m)), changed: noop });
+    const modes = new ViewModes({ storage: () => storage, save: (id, m) => (calls.push(`${id}:${m}`), save(id, m)), epoch: () => "1", changed: noop });
     return { kv, calls, modes };
   }
   test("?mode= counts only when it names a layout", () => assert.deepEqual(["list", "board", "grid", null].map(viewModeParam), ["list", "board", null, null]));
@@ -212,7 +212,7 @@ describe("remembered layouts", () => {
     modes.mode("a");
     modes.reset();
     assert.equal(modes.mode("a"), "list");
-    const broken = new ViewModes({ storage: () => { throw new Error("denied"); }, save: async () => {}, changed: noop });
+    const broken = new ViewModes({ storage: () => { throw new Error("denied"); }, save: async () => {}, epoch: () => null, changed: noop });
     void broken.choose("a", "board");
     assert.equal(broken.mode("a"), "board");
   });

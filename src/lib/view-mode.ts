@@ -13,6 +13,8 @@ export interface ViewModesIO {
   storage: () => Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
   /** PATCH the project. */
   save: (projectId: string, mode: ViewMode) => Promise<unknown>;
+  /** The workspace epoch in force; null before any answer. */
+  epoch: () => string | null;
   changed: () => void;
 }
 
@@ -20,6 +22,8 @@ interface Local {
   mode: ViewMode;
   /** Chosen here and not yet confirmed by the server. */
   unsaved: boolean;
+  /** For an unsaved choice: the workspace epoch it was made in. In any other, it is about another project. */
+  epoch?: string | null;
 }
 
 const KEY = "friday:view:";
@@ -46,7 +50,7 @@ export class ViewModes {
 
   /** The user switched: shown and kept here at once, then saved to the project. */
   choose(id: string, mode: ViewMode): Promise<void> {
-    this.write(id, { mode, unsaved: true });
+    this.write(id, { mode, unsaved: true, epoch: this.io.epoch() });
     this.io.changed();
     return this.send(id);
   }
@@ -60,7 +64,8 @@ export class ViewModes {
     for (const { id, viewMode } of projects) {
       if (at < (this.server.get(id)?.at ?? 0)) continue;
       this.server.set(id, { mode: viewMode, at });
-      if (this.read(id)?.unsaved) void this.send(id);
+      const l = this.read(id);
+      if (l?.unsaved && l.epoch === this.io.epoch()) void this.send(id);
       else this.write(id, { mode: viewMode, unsaved: false });
     }
   }
@@ -106,8 +111,9 @@ export class ViewModes {
       } catch {
         /* storage refused: memory only */
       }
-      const mode = viewModeParam(raw?.replace(/\*$/, "") ?? null);
-      this.local.set(id, mode && { mode, unsaved: raw!.endsWith("*") });
+      const [saved, epoch] = raw?.split("*") ?? [];
+      const mode = viewModeParam(saved ?? null);
+      this.local.set(id, mode && { mode, unsaved: epoch !== undefined, epoch: epoch || null });
     }
     return this.local.get(id)!;
   }
@@ -116,7 +122,7 @@ export class ViewModes {
     this.local.set(id, l);
     try {
       const s = this.io.storage();
-      if (l) s?.setItem(KEY + id, l.mode + (l.unsaved ? "*" : ""));
+      if (l) s?.setItem(KEY + id, l.mode + (l.unsaved ? `*${l.epoch ?? ""}` : ""));
       else s?.removeItem(KEY + id);
     } catch {
       /* storage full or refused: memory only */

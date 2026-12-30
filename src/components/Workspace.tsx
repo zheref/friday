@@ -66,6 +66,7 @@ import { PROJECT_STATUSES, type Project, type ProjectContext, type Task, type Vi
 import { TASK_STATUS_INFO, toggledStatus } from "@/lib/task-status.mjs";
 import { draftReducer, openDraft } from "@/lib/draft";
 import { isComposing, isInteractive } from "@/lib/keys";
+import { closePane } from "@/lib/recurring-due";
 import { viewModeParam, ViewModes } from "@/lib/view-mode";
 import { cursorIndex, type DeepLink, filterKey, moveCursor, seeAllResults } from "@/lib/workspace-state";
 
@@ -125,6 +126,7 @@ function WorkspaceInner() {
   viewModes.current ??= new ViewModes({
     storage: () => (typeof window === "undefined" ? null : window.localStorage),
     save: (id, viewMode) => api.updateProject(id, { viewMode }),
+    epoch: () => workspaceEpoch.current,
     changed: modesChanged,
   });
   const modes = viewModes.current;
@@ -655,6 +657,8 @@ function WorkspaceInner() {
     [nav],
   );
   const closeRecurring = useCallback(() => setRecurring(null), []);
+  const recurringId = recurring?.id;
+  const closeOpened = useCallback(() => void (recurringId && setRecurring(closePane(recurringId))), [recurringId]);
   useEffect(() => closeRecurring(), [selectedId, view, closeRecurring]);
   useEffect(() => {
     if (openTaskId) closeRecurring();
@@ -1236,7 +1240,7 @@ function WorkspaceInner() {
         )}
       </main>
 
-      {recurring && !openTaskObj && <RecurringPanel key={recurring.id} id={recurring.id} opener={recurring.opener} projects={projects ?? []} onClose={closeRecurring} onChanged={refresh} />}
+      {recurring && !openTaskObj && <RecurringPanel key={recurring.id} id={recurring.id} opener={recurring.opener} projects={projects ?? []} onClose={closeOpened} onChanged={refresh} />}
       {openTaskObj && (
         <TaskPanel
           shownStatus={store.view(openTaskObj).status}

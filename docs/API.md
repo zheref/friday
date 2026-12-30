@@ -518,6 +518,7 @@ Newest first.
 | `kind` | Comma-separated history kinds |
 | `limit` | 1–500 (default: every entry) |
 | `includeDeleted=1` | Also entries that were deleted (`deletedAt` set) |
+| `summary=1` | Returns `{ data: { entries, blockers } }` instead: how many entries there are, and every `blocker` one. Deleted entries don't count, and the other parameters are ignored |
 
 Returns `{ data: TaskHistoryEntry[] }`.
 

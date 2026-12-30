@@ -69,6 +69,12 @@ export const sessionEvent = (action: "linked" | "unlinked", s: { label: string |
 export const openBlockers = <T extends { kind: HistoryKind; deletedAt: string | null }>(entries: readonly T[], status: TaskStatus): T[] =>
   isFinished(status) ? [] : entries.filter((h) => h.kind === "blocker" && !h.deletedAt);
 
+/** The latest entries, with open blockers older than those after them: they are still to be resolved. */
+export function withBlockers<T extends { id: string }>(latest: readonly T[], blockers: readonly T[]): T[] {
+  const ids = new Set(latest.map((h) => h.id));
+  return [...latest, ...blockers.filter((h) => !ids.has(h.id))];
+}
+
 const LISTED = 5;
 /** Adding several at once is one entry, which names the first few. */
 export function subtaskEvent(action: "added" | "done" | "reopened" | "removed", titles: readonly string[], redact = asIs) {

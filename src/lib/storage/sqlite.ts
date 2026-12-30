@@ -26,6 +26,7 @@ import {
   type FormerStatus,
   type HistoryCreate,
   type HistoryFilter,
+  type HistorySummary,
   type HistoryKind,
   type HistoryUpdate,
   type LinkCreate,
@@ -1282,6 +1283,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
     if (filter.kind?.length) where.push(`kind IN (${filter.kind.map((k, i) => ((params[`k${i}`] = k), `$k${i}`)).join(",")})`);
     params.limit = filter.limit ?? -1; // SQLite: a negative LIMIT is no limit
     return this.all(`SELECT * FROM task_history WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id LIMIT $limit`, params).map((r) => this.toHistory(r));
+  }
+
+  async historySummary(taskId: string): Promise<HistorySummary | null> {
+    const blockers = await this.listHistory(taskId, { kind: ["blocker"] });
+    if (!blockers) return null;
+    const [row] = this.all("SELECT COUNT(*) AS n FROM task_history WHERE task_id = $taskId AND deleted_at IS NULL", { taskId });
+    return { entries: Number(row.n), blockers };
   }
 
   async addHistory(taskId: string, input: HistoryCreate): Promise<TaskHistoryEntry | null> {

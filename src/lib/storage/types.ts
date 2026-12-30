@@ -224,6 +224,12 @@ export interface HistoryCreate {
   body: string;
 }
 export type HistoryUpdate = Partial<HistoryCreate>;
+/** What a task's history amounts to, however long it is. Deleted entries don't count. */
+export interface HistorySummary {
+  entries: number;
+  /** Every blocker entry, newest first. */
+  blockers: TaskHistoryEntry[];
+}
 
 export type NoteCreate = Pick<Note, "projectId" | "title"> & Partial<Pick<Note, "body">>;
 export type NoteUpdate = Partial<Pick<Note, "title" | "body">>;
@@ -324,6 +330,8 @@ export interface StorageAdapter {
 
   /** Newest first, without soft-deleted entries unless asked. */
   listHistory(taskId: string, filter?: HistoryFilter): Promise<TaskHistoryEntry[] | null>;
+  /** Null: no such task. */
+  historySummary(taskId: string): Promise<HistorySummary | null>;
   addHistory(taskId: string, input: HistoryCreate): Promise<TaskHistoryEntry | null>;
   /** Refuses (invalid) `event` entries; a deleted entry is null. */
   updateHistory(taskId: string, entryId: string, input: HistoryUpdate): Promise<TaskHistoryEntry | null>;

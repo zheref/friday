@@ -23,6 +23,14 @@ export function afterSave(start: PanelState, end: PanelState): Pick<PanelState, 
   return { editing: { title: open("title"), body: open("body") }, estimateText: end.estimateText === start.estimateText ? null : end.estimateText };
 }
 
+/** Save every open field. What is open afterwards, or null when nothing was saved. */
+export async function saveOpen(now: () => PanelState, save: (fields: readonly InlineField[]) => Promise<boolean>): Promise<Editing | null> {
+  const start = now();
+  const open = INLINE_FIELDS.filter((f) => start.editing[f]);
+  if (!open.length || !(await save(open))) return null;
+  return afterSave(start, now()).editing;
+}
+
 type PanelKey = Parameters<typeof isComposing>[0] & { key: string; metaKey: boolean; ctrlKey: boolean; preventDefault(): void; stopPropagation(): void };
 /** The panel's own shortcuts. Keys of an IME composition are the IME's: they stop here. */
 export function panelKeys(e: PanelKey, on: { save: () => void; escape: () => void }) {

@@ -50,22 +50,21 @@ const signal = new RecurringSignal();
 export function useRecurring<T>(fetch: () => Promise<T>, key: string | undefined, rev?: unknown) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
-  const [acted, setActed] = useState(0);
   const [, changed] = useReducer((n: number) => n + 1, 0);
   const list = useMemo(() => new DueList<T>({ fetch, generation: () => workspaceEpoch.generation, changed }), [key]);
-  const reload = useCallback(() => void list.load(), [list]);
+  const hear = useCallback(() => void list.changed(), [list]);
   useEffect(() => {
     void list.load();
     const timer = setInterval(() => document.visibilityState === "visible" && void list.load(), 60_000);
     const unsubscribe = workspaceEpoch.subscribe(() => void list.replaced());
-    const unhear = signal.subscribe(reload);
+    const unhear = signal.subscribe(hear);
     return () => {
       list.stop();
       unhear();
       clearInterval(timer);
       unsubscribe();
     };
-  }, [list, reload, rev]);
+  }, [list, hear, rev]);
 
   const run = useCallback(
     async (job: () => Promise<unknown>, done: string) => {
@@ -79,15 +78,14 @@ export function useRecurring<T>(fetch: () => Promise<T>, key: string | undefined
         toast((e as Error).message, "error");
         return false;
       } finally {
-        signal.announce(reload);
-        await list.load();
-        setActed((n) => n + 1);
+        signal.announce(hear);
+        await list.changed();
         setBusy(false);
       }
     },
-    [list, reload, toast],
+    [list, hear, toast],
   );
-  return { data: list.due, failed: list.failed, busy: busy || !list.ready, acted, generation: list.loadedUnder, load: () => list.load(), run };
+  return { data: list.due, failed: list.failed, busy: busy || !list.ready, acted: list.revision, generation: list.loadedUnder, load: () => list.load(), run };
 }
 type Run = ReturnType<typeof useRecurring>["run"];
 /** Opens an item's pane; `opener` is where focus goes back to. */
@@ -368,7 +366,7 @@ function ItemCard({ item, due, busy, acted, run, onChanged, onOpen }: { item: Re
       {now.map((d) => (
         <OccurrenceRow key={d.periodKey} due={d} busy={busy} run={run} toggle={d !== active} />
       ))}
-      {!now.length && next && <p className="truncate text-[11px] text-muted">Next: {periodLabel(next.periodKey, next.today)}</p>}
+      {!active && next && <p className="truncate text-[11px] text-muted">Next: {periodLabel(next.periodKey, next.today)}</p>}
       <div className="flex min-w-0 items-center gap-0.5">
         <button className="btn-ghost -ml-1.5 px-1.5 py-0.5 text-[11px]" aria-expanded={history} onClick={() => setHistory((h) => !h)}>
           <Glyph icon={history ? ChevronDown : ChevronRight} /> History
